@@ -1,0 +1,52 @@
+# Dorf Ketal AP Portal. One image: API server + web pages (+ Oracle Instant Client for the read-back).
+# Debian-based image: Vite's Rollup parser fails on Alpine ("Code is nested too deeply", seen 18-Nov on Docker Desktop)
+FROM node:22-slim AS web
+WORKDIR /src/web
+COPY web/package*.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+FROM node:22-slim AS server
+WORKDIR /src/server
+COPY server/package*.json ./
+RUN npm ci
+COPY server/ ./
+RUN npm run build && npm prune --omit=dev
+
+# Oracle Instant Client 21 (Thick mode). EBS_TEST's XXDK_PORTAL password has only the old 10G verifier,
+# which node-oracledb Thin mode cannot use (NJS-116, 19-Nov). Instant Client 21 can, when sqlnet.ora allows
+# logon version 10. (Instant Client 23 no longer supports 10G verifiers, so it is pinned to 21.)
+# The zip is downloaded from Oracle at build time; without internet, put the zip in deploy/instantclient/.
+FROM node:22-slim AS ic
+ARG IC_URL=https://download.oracle.com/otn_software/linux/instantclient/2123000/instantclient-basic-linux.x64-21.23.0.0.0dbru.zip
+RUN apt-get update && apt-get install -y --no-install-recommends unzip curl ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY deploy/instantclient/ /tmp/ic/
+RUN set -e; cd /tmp/ic; Z=$(ls instantclient-basic*.zip 2>/dev/null | head -1); \
+    if [ -z "$Z" ]; then curl -fSL -o ic.zip "$IC_URL"; Z=ic.zip; fi; \
+    unzip -q "$Z" -d /opt/oracle && mv /opt/oracle/instantclient_* /opt/oracle/instantclient && \
+    mkdir -p /opt/oracle/instantclient/network/admin && \
+    printf 'SQLNET.ALLOWED_LOGON_VERSION_CLIENT=10\n' > /opt/oracle/instantclient/network/admin/sqlnet.ora
+
+FROM node:22-slim
+ENV NODE_ENV=production WEB_DIR=/app/web MIGRATIONS_DIR=/app/db/migrations SEED_DIR=/app/db/seed PORT=8080 \
+    ORACLE_CLIENT_LIB_DIR=/opt/oracle/instantclient TNS_ADMIN=/opt/oracle/instantclient/network/admin
+RUN apt-get update && (apt-get install -y --no-install-recommends libaio1 || \
+      (apt-get install -y --no-install-recommends libaio1t64 && ln -s /usr/lib/x86_64-linux-gnu/libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1)) \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ic /opt/oracle/instantclient /opt/oracle/instantclient
+# On Linux the Instant Client libraries must be on the system library path (libclntsh needs libnnz21 next to it);
+# node-oracledb's libDir alone is not enough (DPI-1047, 19-Nov)
+RUN echo /opt/oracle/instantclient > /etc/ld.so.conf.d/oracle-instantclient.conf && ldconfig
+ENV LD_LIBRARY_PATH=/opt/oracle/instantclient NLS_LANG=AMERICAN_AMERICA.AL32UTF8
+WORKDIR /app
+COPY --from=server /src/server/node_modules ./node_modules
+COPY --from=server /src/server/dist ./dist
+COPY --from=server /src/server/package.json ./
+COPY server/db ./db
+COPY --from=web /src/web/dist ./web
+USER node
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+# migrations run at every start (each applied once); then the server starts
+CMD ["sh", "-c", "node dist/src/migrate.js && node dist/src/index.js"]

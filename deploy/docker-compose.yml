@@ -1,0 +1,39 @@
+# UAT / PROD on the Linux server. Put the values in deploy/.env (copy .env.example). Never commit .env.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dkap
+      POSTGRES_USER: dkap
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes: [ "dkap_pg:/var/lib/postgresql/data" ]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U dkap -d dkap"], interval: 10s, retries: 10 }
+  app:
+    image: dkap-portal:${RELEASE:-r1}
+    build: { context: .., dockerfile: Dockerfile }
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      APP_ENV: ${APP_ENV:-uat}
+      BASE_URL: ${BASE_URL:?set BASE_URL in .env}
+      DATABASE_URL: postgres://dkap:${DB_PASSWORD}@db:5432/dkap
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      MAIL_LOG_ONLY: ${MAIL_LOG_ONLY:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-25}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-ap.portal@dorfketal.com}
+      AUTH_RATE_MAX: ${AUTH_RATE_MAX:-10}
+      ADMIN_WITH_FINANCE: ${ADMIN_WITH_FINANCE:-false}
+      # Oracle read-back (Release 2): read-only user XXDK_PORTAL. Empty password = Oracle features off.
+      ORACLE_CONNECT: ${ORACLE_CONNECT:-172.25.25.112:1531/EBS_TEST}
+      ORACLE_USER: ${ORACLE_USER:-XXDK_PORTAL}
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD:-}
+      DATA_KEY: ${DATA_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+    ports: [ "127.0.0.1:8080:8080" ]   # reached only through the HTTPS reverse proxy on the same server
+volumes:
+  dkap_pg:

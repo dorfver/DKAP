@@ -1,0 +1,30 @@
+# Local test version on a PC (Docker Desktop). Not for UAT / PROD.
+# No real e-mail: codes and links appear in the test mailbox at http://localhost:8080/dev/mail
+name: dkap-local
+services:
+  db:
+    image: postgres:16-alpine
+    environment: { POSTGRES_DB: dkap, POSTGRES_USER: dkap, POSTGRES_PASSWORD: localtest }
+    volumes: [ "dkap_local_pg:/var/lib/postgresql/data" ]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U dkap -d dkap"], interval: 5s, retries: 20 }
+  app:
+    image: dkap-portal:local
+    build: { context: .., dockerfile: Dockerfile }
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      APP_ENV: dev
+      BASE_URL: http://localhost:8080
+      DATABASE_URL: postgres://dkap:localtest@db:5432/dkap
+      COOKIE_SECURE: "false"
+      MAIL_LOG_ONLY: "true"
+      # same as UAT: Admin may also hold AP Finance (never in PROD)
+      ADMIN_WITH_FINANCE: "true"
+      # Oracle read-back: only when started with start-local-oracle.cmd (asks for the XXDK_PORTAL password)
+      ORACLE_CONNECT: ${ORACLE_CONNECT:-172.25.25.112:1531/EBS_TEST}
+      ORACLE_USER: ${ORACLE_USER:-XXDK_PORTAL}
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD:-}
+      # AI reading on this PC: put one line ANTHROPIC_API_KEY=... in deploy\.env (never send that file), then Masters > Settings > ai_reading enabled
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports: [ "127.0.0.1:8080:8080" ]
+volumes:
+  dkap_local_pg:

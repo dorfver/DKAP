@@ -1,0 +1,127 @@
+[
+{
+"business_line": "RMSEQ",
+"product_code": "9914",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Refinery",
+"product_code": "1101",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Fuel Additives",
+"product_code": "1311",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Petrochemicals",
+"product_code": "1201",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Oil Field",
+"product_code": "3711",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Speciality Catalysts",
+"product_code": "3011",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Catalysts and Adsorbents",
+"product_code": "3521",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Lubricant Additives",
+"product_code": "1411",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "OBA",
+"product_code": "1711",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Plastics",
+"product_code": "2011",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Coating Chemicals",
+"product_code": "3512",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Aftermarket",
+"product_code": "1321",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Pulp and Paper",
+"product_code": "1711",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Intermediates",
+"product_code": "9914",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Filtra - Other",
+"product_code": "3512",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "PVF & PIC",
+"product_code": "3511",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "NBD",
+"product_code": "1811",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Fluid",
+"product_code": "1911",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Organic Chemicals",
+"product_code": "3513",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Acid",
+"product_code": "1911",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Washing Products",
+"product_code": "1911",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Impact",
+"product_code": "3711",
+"note": "Mitesh 12-Nov, DK_AP_P3.2_BusinessLine_Product_Map.xlsx"
+},
+{
+"business_line": "Fixed Assets",
+"product_code": null,
+"note": "Not sold"
+},
+{
+"business_line": "Expense Item",
+"product_code": null,
+"note": "Not sold"
+},
+{
+"business_line": "Default",
+"product_code": null,
+"note": "Mixed items \u2013 Master Data to fix item categories"
+}
+]

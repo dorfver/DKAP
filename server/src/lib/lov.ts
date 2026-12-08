@@ -1,0 +1,112 @@
+import { pool, type Q } from '../db.js';
+
+export type LovItem = { code: string; meaning: string; parent: string | null; attrs: Record<string, unknown> };
+
+/** Lists that the portal builds from its own masters (the rest are rows of lov_value). */
+const DYNAMIC: Record<string, (db: Q, parent?: string) => Promise<LovItem[]>> = {
+  employee: async db => (await db.query(
+    `SELECT code, name AS meaning, unit AS parent,
+            json_build_object('unit', unit, 'location', location, 'department', department) AS attrs
+       FROM employee WHERE status = 'ACTIVE' ORDER BY name`)).rows,
+  unit: async db => distinct(db, 'unit'),
+  emp_location: async db => distinct(db, 'location'),
+  department: async db => distinct(db, 'department'),
+  emp_business_line: async db => distinct(db, 'business_line'),
+  employee_name: async db => (await db.query(
+    `SELECT DISTINCT ON (name) name AS code, name || ' (' || code || ')' AS meaning, NULL AS parent, '{}'::jsonb AS attrs
+       FROM employee WHERE status = 'ACTIVE' ORDER BY name, code`)).rows,
+  business_line: async db => (await db.query(
+    `SELECT business_line AS code, business_line || COALESCE(' → ' || product_code, ' (not mapped)') AS meaning, NULL AS parent, '{}'::jsonb AS attrs
+       FROM business_line_map ORDER BY business_line`)).rows,
+  // portal users who hold an active role; code = employee code (advance requesters, D32)
+  user_requester: async db => usersWithRole(db, 'REQUESTER'),
+  user_approver: async db => usersWithRole(db, 'APPROVER'),
+  // approvers by portal login (matrix levels 1-5; Mitesh 23-Nov: approvers are portal users, never typed)
+  user_approver_email: async db => (await db.query(
+    `SELECT DISTINCT u.login_id AS code, u.full_name || ' (' || u.employee_code || ')' AS meaning, NULL AS parent,
+            jsonb_build_object('name', u.full_name, 'employeeCode', u.employee_code, 'ouAccess', u.ou_access) AS attrs
+       FROM app_user u JOIN role_grant g ON g.app_user_id = u.id AND g.status = 'ACTIVE' AND g.role_code = 'APPROVER'
+      WHERE u.status IN ('ACTIVE','INVITED') AND u.employee_code IS NOT NULL ORDER BY 2`)).rows,
+  // Oracle suppliers (nightly V11 list) plus suppliers linked on the portal (so a supplier just linked is there at once)
+  supplier: async db => (await db.query(
+    `SELECT code, max(meaning) AS meaning, NULL AS parent, '{}'::jsonb AS attrs FROM (
+       SELECT code, meaning FROM lov_value WHERE set_code = 'oracle_supplier' AND enabled
+       UNION ALL SELECT supplier_number, legal_name FROM supplier_case WHERE supplier_number IS NOT NULL AND status = 'ACTIVE') x
+      GROUP BY code ORDER BY 2`)).rows,
+  // sites of one supplier (parent = supplier number): nightly V11 list plus the portal's own linked sites
+  supplier_site: async (db, parent) => (await db.query(
+    `SELECT code, max(meaning) AS meaning, max(parent) AS parent, (array_agg(attrs))[1] AS attrs FROM (
+       SELECT code, meaning, parent, attrs FROM lov_value WHERE set_code = 'oracle_site' AND enabled AND ($1::text IS NULL OR parent = $1)
+       UNION ALL
+       SELECT o.vendor_site_id::text, o.site_code || ' · OU ' || o.org_id, c.supplier_number,
+              jsonb_build_object('orgId', o.org_id, 'siteCode', o.site_code, 'supplierNumber', c.supplier_number)
+         FROM supplier_oracle_site o JOIN supplier_case c ON c.id = o.case_id
+        WHERE o.vendor_site_id IS NOT NULL AND c.supplier_number IS NOT NULL AND ($1::text IS NULL OR c.supplier_number = $1)) x
+      GROUP BY code ORDER BY 2`, [parent ?? null])).rows,
+  // agreements (recurring bills are set up from one; Mitesh 23-Nov)
+  agreement: async db => (await db.query(
+    `SELECT id::text AS code, agreement_no || ' · ' || title AS meaning, supplier_number AS parent,
+            jsonb_build_object('supplierNumber', supplier_number, 'orgId', org_id, 'validFrom', valid_from::text, 'validTo', valid_to::text,
+                               'monthly', monthly_amount) AS attrs
+       FROM agreement WHERE status = 'ACTIVE' ORDER BY agreement_no`)).rows,
+  // Oracle TDS sections (nightly TDS tax list) plus those already mapped (so the list is never empty off-line)
+  tds_section: async db => (await db.query(
+    `SELECT DISTINCT code, code AS meaning, NULL AS parent, '{}'::jsonb AS attrs FROM (
+       SELECT attrs->>'section' AS code FROM lov_value WHERE set_code = 'ora_tds' AND attrs->>'section' IS NOT NULL
+       UNION ALL SELECT oracle_section FROM tds_section_map WHERE status = 'ACTIVE') x WHERE code IS NOT NULL ORDER BY 1`)).rows,
+  // GL product, plus BY_PRODUCT = coded by the product sold (freight outward / detention, business line map)
+  gl_product_by: async db => [{ code: 'BY_PRODUCT', meaning: 'By the product sold (business line map)', parent: null, attrs: {} },
+    ...(await db.query(`SELECT code, meaning, parent, attrs FROM lov_value WHERE set_code='gl_product' AND enabled ORDER BY code`)).rows],
+  // expense groups of the supporting-document checklist (D35)
+  expense_group: async db => (await db.query(
+    `SELECT id::text AS code, name AS meaning, NULL AS parent, jsonb_build_object('accounts', accounts) AS attrs
+       FROM expense_group WHERE active ORDER BY name`)).rows,
+  // Dorf Ketal locations of an OU (OU and location master), parent = ORG_ID
+  ou_location: async (db, parent) => (await db.query(
+    `SELECT id::text AS code, dashboard_location || ' · ' || location_code || ' · ' || dk_gstin AS meaning, org_id::text AS parent,
+            jsonb_build_object('company', company_segment, 'location', location_segment, 'gstin', dk_gstin) AS attrs
+       FROM ou_location WHERE active AND ($1::text IS NULL OR org_id::text = $1) ORDER BY org_id, id`, [parent ?? null])).rows,
+  // the dashboard locations of one OU (parent = ORG_ID), e.g. Taloja OU → Jamnagar, Malad HO, Taloja (Mitesh 24-Nov)
+  // (the whole location list while the OU and location master has no row for the OU yet)
+  ou_dashboard_location: async (db, parent) => {
+    const r = (await db.query(`SELECT DISTINCT dashboard_location AS code, dashboard_location AS meaning, org_id::text AS parent, '{}'::jsonb AS attrs
+                                 FROM ou_location WHERE active AND ($1::text IS NULL OR org_id::text = $1) ORDER BY 1`, [parent ?? null])).rows;
+    return r.length ? r : (await db.query(`SELECT code, meaning, $1::text AS parent, attrs FROM lov_value WHERE set_code='dashboard_location' AND enabled ORDER BY meaning`, [parent ?? null])).rows;
+  },
+  // agreement types (prototype Agreements page)
+  contract_type: async () => ['Period contract', 'Rate contract', 'Service agreement', 'Rate card', 'Rate letter', 'Lane rate contract', 'Lease / rent agreement']
+    .map(t => ({ code: t, meaning: t, parent: null, attrs: {} })),
+};
+
+async function distinct(db: Q, col: string): Promise<LovItem[]> {
+  return (await db.query(
+    `SELECT DISTINCT ${col} AS code, ${col} AS meaning, NULL AS parent, '{}'::jsonb AS attrs
+       FROM employee WHERE ${col} IS NOT NULL AND ${col} <> '' ORDER BY 1`)).rows;
+}
+
+async function usersWithRole(db: Q, role: string): Promise<LovItem[]> {
+  return (await db.query(
+    `SELECT DISTINCT u.employee_code AS code, u.full_name || ' (' || u.employee_code || ')' AS meaning, NULL AS parent,
+            jsonb_build_object('login_id', u.login_id, 'ou_access', u.ou_access, 'userId', u.id) AS attrs
+       FROM app_user u JOIN role_grant g ON g.app_user_id = u.id AND g.status = 'ACTIVE' AND g.role_code = $1
+      WHERE u.status IN ('ACTIVE','INVITED') AND u.employee_code IS NOT NULL ORDER BY 2`, [role])).rows;
+}
+
+export async function lovList(db: Q, set: string, parent?: string): Promise<LovItem[] | null> {
+  if (DYNAMIC[set]) return DYNAMIC[set](db, parent);
+  const r = await db.query(
+    `SELECT code, meaning, parent, attrs FROM lov_value
+      WHERE set_code = $1 AND enabled AND ($2::text IS NULL OR parent = $2) ORDER BY code`, [set, parent ?? null]);
+  return r.rowCount ? r.rows : (await db.query('SELECT 1 FROM lov_value WHERE set_code=$1 LIMIT 1', [set])).rowCount ? [] : null;
+}
+
+/** True when the value is in the list (a blank value is checked by the field's own required rule). */
+export async function inLov(db: Q, set: string, value: unknown, parent?: string): Promise<boolean> {
+  if (value === null || value === undefined || value === '') return true;
+  const list = await lovList(db, set, parent);
+  return !!list && list.some(i => i.code === String(value));
+}
+
+export const lovSets = async () =>
+  (await pool.query(`SELECT set_code, count(*)::int AS values, max(source) AS source, max(loaded_at) AS loaded_at
+                       FROM lov_value GROUP BY set_code ORDER BY set_code`)).rows;

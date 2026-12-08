@@ -1,0 +1,91 @@
+// Access to Oracle EBS as XXDK_PORTAL: SELECT on the XXDK_AP_PORTAL_* views, and (from v18) EXECUTE on
+// APPS.XXDK_AP_PORTAL_PKG only - the package loads the open interfaces and calls the public APIs. The
+// portal never writes to an Oracle table itself. Connection details come only from environment
+// variables on the server (ORACLE_CONNECT / ORACLE_USER / ORACLE_PASSWORD); when the password is
+// not set the Oracle features are switched off and the screens say so.
+import oracledb from 'oracledb';
+
+export type Row = Record<string, any>;
+
+/** What the sync jobs need from Oracle: run a SELECT and get rows with lower-case keys. */
+export interface OracleSource {
+  select(sql: string, binds?: Record<string, unknown>): Promise<Row[]>;
+  /** Runs one XXDK_AP_PORTAL_PKG call. outs: names of OUT binds (strings, CLOB read as text). */
+  call?(plsql: string, binds: Record<string, unknown>, outs: string[]): Promise<Record<string, any>>;
+}
+
+export const oracleSettings = () => ({
+  connectString: process.env.ORACLE_CONNECT ?? '172.25.25.112:1531/EBS_TEST',
+  user: process.env.ORACLE_USER ?? 'XXDK_PORTAL',
+  password: process.env.ORACLE_PASSWORD ?? '',
+});
+
+let override: OracleSource | null = null;
+let pool: oracledb.Pool | null = null;
+
+/** Thick mode (Oracle Instant Client) when the image has it: needed because the XXDK_PORTAL
+ *  password on EBS uses the 10G verifier, which Thin mode rejects (NJS-116). */
+export function initClient() {
+  const libDir = process.env.ORACLE_CLIENT_LIB_DIR;
+  if (!libDir || process.env.ORACLE_THICK === 'false' || !oracledb.thin) return;
+  // Linux: the libraries are found through ldconfig / LD_LIBRARY_PATH (set in the image), not libDir
+  oracledb.initOracleClient(process.platform === 'linux' ? {} : { libDir });
+}
+
+/** Tests put a fake Oracle in place with this. */
+export function setOracleSource(s: OracleSource | null) { override = s; }
+
+export function oracleConfigured(): boolean {
+  return !!override || !!oracleSettings().password;
+}
+
+export async function oracle(): Promise<OracleSource> {
+  if (override) return override;
+  const s = oracleSettings();
+  if (!s.password) throw new Error('Oracle is not configured on this server (ORACLE_PASSWORD not set)');
+  initClient();
+  pool ??= await oracledb.createPool({ ...s, poolMin: 0, poolMax: 4, poolTimeout: 120, stmtCacheSize: 30 });
+  return {
+    async select(sql, binds = {}) {
+      const c = await pool!.getConnection();
+      try {
+        const r = await c.execute(sql, binds as oracledb.BindParameters,
+          { outFormat: oracledb.OUT_FORMAT_OBJECT, fetchArraySize: 1000, maxRows: 0 });
+        return (r.rows as Row[] ?? []).map(lowerKeys);
+      } finally {
+        await c.close();
+      }
+    },
+    async call(plsql, binds, outs) {
+      if (!packageCallAllowed(plsql)) throw new Error('Only XXDK_AP_PORTAL_PKG may be called');
+      const c = await pool!.getConnection();
+      try {
+        const b: Record<string, any> = { ...binds };
+        for (const o of outs) b[o] = { dir: oracledb.BIND_OUT, type: o.endsWith('_clob') ? oracledb.CLOB : oracledb.STRING, maxSize: 32767 };
+        const r = await c.execute(plsql, b, { autoCommit: true });
+        const ob = (r.outBinds ?? {}) as Record<string, any>;
+        for (const k of Object.keys(ob)) if (ob[k] && typeof ob[k] === 'object' && 'getData' in ob[k]) ob[k] = await ob[k].getData();
+        return ob;
+      } finally {
+        await c.close();
+      }
+    },
+  };
+}
+
+/** The portal may only run one XXDK_AP_PORTAL_PKG procedure or function per call, with bind variables only:
+ *  "BEGIN pkg.proc(p_x => :x, …); END;" or "BEGIN :res := pkg.func(…); END;" (the function form was refused
+ *  before v28, which stopped load_result at WAIT_SUPPLIER on EBS_TEST, 21-Nov). */
+export function packageCallAllowed(plsql: string): boolean {
+  return /^\s*BEGIN\s+(:\w+\s*:=\s*)?(apps\.)?xxdk_ap_portal_pkg\.\w+\s*\((\s*p_\w+\s*=>\s*:\w+\s*,?)*\s*\)\s*;\s*END;\s*$/i.test(plsql);
+}
+
+export async function closeOracle() {
+  if (pool) { await pool.close(5); pool = null; }
+}
+
+function lowerKeys(r: Row): Row {
+  const o: Row = {};
+  for (const k of Object.keys(r)) o[k.toLowerCase()] = r[k];
+  return o;
+}

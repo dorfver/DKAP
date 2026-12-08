@@ -1,0 +1,33 @@
+// Saved forms (Mitesh 24-Nov, Document2 points 20 and 25): "Save" keeps a part-filled form for the user; the saved forms are
+// listed on the same page with Open / Delete. Attached files are not kept in a saved form: attach them before sending.
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '../api';
+
+export type Draft<T> = { id: number; title: string; data: T; updated_at: string };
+
+/** Keeps the id of the saved form being worked on, saves, lists and deletes. Call done() after the form is sent. */
+export function useDrafts<T extends object>(form: string) {
+  const [list, setList] = useState<Draft<T>[]>([]); const [id, setId] = useState<number | null>(null); const [note, setNote] = useState('');
+  const load = useCallback(() => api<Draft<T>[]>(`/api/drafts?form=${encodeURIComponent(form)}`).then(setList).catch(() => setList([])), [form]);
+  useEffect(() => { load(); }, [load]);
+  const save = async (title: string, data: T) => {
+    setNote('');
+    try { const r = await api<{ id: number }>('/api/drafts', { id: id ?? undefined, form, title: title.trim() || 'Untitled', data }, 'PUT'); setId(r.id); await load();
+      setNote(`Saved ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}. It is listed under "Saved, not sent" on this page.`); }
+    catch (e) { setNote((e as Error).message); }
+  };
+  const remove = async (d: number) => { await api(`/api/drafts/${d}`, undefined, 'DELETE').catch(() => {}); if (d === id) setId(null); load(); };
+  const done = async () => { if (id) await remove(id); setId(null); setNote(''); };
+  return { list, id, setId, save, remove, done, note, reload: load };
+}
+
+/** "Saved, not sent" list: Open puts the saved values back into the form. */
+export function DraftList<T>({ d, onOpen, what = 'form' }: { d: { list: Draft<T>[]; id: number | null; setId: (n: number | null) => void; remove: (n: number) => void }; onOpen: (data: T) => void; what?: string }) {
+  if (!d.list.length) return null;
+  return <div className="card"><h3>Saved, not sent ({d.list.length})</h3>
+    <p className="hint">Your saved {what}s. Open one to finish and send it. Attached files are not kept in a saved {what}.</p>
+    <div className="wrap"><table className="tbl compact"><tbody>{d.list.map(x => <tr key={x.id} className={x.id === d.id ? 'sel' : ''}>
+      <td>{x.title}</td><td className="small nw">saved {new Date(x.updated_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+      <td className="nw" style={{ textAlign: 'right' }}><button className="btn sm" onClick={() => { d.setId(x.id); onOpen(x.data); window.scrollTo(0, 0); }}>{x.id === d.id ? 'Open again' : 'Open'}</button>{' '}
+        <button className="btn sm ghost" onClick={() => { if (confirm(`Delete the saved ${what} "${x.title}"?`)) d.remove(x.id); }}>Delete</button></td></tr>)}</tbody></table></div></div>;
+}

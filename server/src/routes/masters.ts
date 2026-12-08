@@ -1,0 +1,459 @@
+import type { FastifyInstance } from 'fastify';
+import { z, type ZodTypeAny } from 'zod';
+import type pg from 'pg';
+import { pool, tx } from '../db.js';
+import { audit } from '../lib/audit.js';
+import { hasRole, requireUser } from '../lib/auth.js';
+import { inLov, lovList } from '../lib/lov.js';
+import { zeroSegmentErrors, zeroSegmentFields } from '../lib/gl.js';
+
+const seg = (n: number) => z.string().trim().regex(new RegExp(`^\\d{1,${n}}$`), `up to ${n} digits`);
+const opt = (s: ZodTypeAny) => s.optional().nullable();
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date as YYYY-MM-DD');
+
+type Master = {
+  table: string; key: string; keyIsNumber?: boolean; label: string;
+  listFrom?: string;   // list query source when the page shows more than the table (e.g. names)
+  editRoles: string[];                  // who may request a change
+  schema: z.ZodObject<z.ZodRawShape>;   // fields a change may set
+  search: string[];                     // columns searched by ?q=
+  order: string;
+  end: (c: pg.PoolClient, key: string) => Promise<void>;
+  validate?: (c: pg.PoolClient, v: Record<string, unknown>) => Promise<string | null>;
+  /** fields the portal fills from the picked values (names, e-mails, descriptions) – never typed (Mitesh 23-Nov) */
+  fill?: (c: pg.PoolClient, v: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /** field → list of values it must come from (checked for every field the request sets) */
+  lov?: Record<string, string | ((v: Record<string, unknown>) => { set: string; parent?: string; value?: unknown })>;
+};
+
+const UNIT_COMPANY: Record<string, string> = { Taloja: '11', Dadra: '12', Dahej: '13', Lote: '14', Mundra: '21' };
+
+export const MASTERS: Record<string, Master> = {
+  employee: {
+    table: 'employee', key: 'code', label: 'Employee master', editRoles: ['AP_FINANCE'], order: 'name',
+    search: ['code', 'name', 'department', 'location', 'unit'],
+    schema: z.object({
+      code: z.string().trim().min(2).max(20), name: z.string().trim().min(2).max(120),
+      unit: opt(z.string().max(60)), location: opt(z.string().max(60)), department: opt(z.string().max(80)),
+      business_line: opt(z.string().max(80)), seg_company: opt(seg(2)), seg_product: opt(seg(4)), seg_client: opt(seg(4)),
+      seg_cost_centre: opt(seg(3)), seg_location: opt(seg(3)), seg_intercompany: opt(seg(2)), seg_future1: opt(seg(4)),
+      seg_future2: opt(seg(3)), reporting_manager: opt(z.string().max(120)),
+    }),
+    lov: { unit: 'unit', location: 'emp_location', department: 'department', business_line: 'emp_business_line',
+           seg_company: 'gl_company', seg_product: 'gl_product', seg_client: 'gl_client', seg_cost_centre: 'gl_cost_centre',
+           seg_location: 'gl_location', seg_intercompany: 'gl_intercompany', seg_future1: 'gl_future1', seg_future2: 'gl_future2',
+           reporting_manager: 'employee_name' },
+    validate: async (_c, v) => {
+      const want = UNIT_COMPANY[String(v.unit ?? '')];
+      if (want && v.seg_company && v.seg_company !== want) return `Company ${v.seg_company} does not match unit ${v.unit} (expected ${want})`;
+      if (v.reporting_manager && v.reporting_manager === v.name) return 'An employee cannot be their own reporting manager';
+      return zeroSegmentFields(v, { seg_product: 'Product', seg_client: 'Client', seg_cost_centre: 'Cost centre', seg_location: 'Location' });
+    },
+    end: async (c, k) => { await c.query(`UPDATE employee SET status='ENDED', end_date=CURRENT_DATE, updated_at=now() WHERE code=$1`, [k]); },
+  },
+  business_line_map: {
+    table: 'business_line_map', key: 'business_line', label: 'Business line map', editRoles: ['AP_FINANCE'], order: 'business_line',
+    search: ['business_line', 'product_code', 'note'],
+    schema: z.object({ business_line: z.string().trim().min(2).max(80), product_code: opt(seg(4)), note: opt(z.string().max(200)) }),
+    validate: async (_c, v) => zeroSegmentFields(v, { product_code: 'Product' }),
+    lov: { product_code: 'gl_product' },
+    end: async (c, k) => { await c.query('DELETE FROM business_line_map WHERE business_line=$1', [k]); },
+  },
+  ineligible_hsn: {
+    table: 'ineligible_hsn', key: 'code', label: 'Ineligible HSN / SAC (Sec 17(5))', editRoles: ['AP_FINANCE'], order: 'code',
+    listFrom: `(SELECT i.*, COALESCE(l.meaning, 'Not in the government HSN / SAC list') AS description
+                  FROM ineligible_hsn i LEFT JOIN lov_value l ON l.set_code = lower(i.kind) AND l.code = i.code) x`,
+    search: ['code', 'kind', 'note', 'description'],
+    schema: z.object({ code: z.string().trim().regex(/^\d{4,8}$/, '4 to 8 digits'), kind: z.enum(['HSN', 'SAC']), note: opt(z.string().max(200)) }),
+    lov: { code: v => ({ set: v.kind === 'SAC' ? 'sac' : 'hsn' }) },
+    end: async (c, k) => { await c.query('DELETE FROM ineligible_hsn WHERE code=$1', [k]); },
+  },
+  ou_location: {
+    table: 'ou_location', key: 'id', keyIsNumber: true, label: 'OU and location master', editRoles: ['AP_FINANCE'], order: 'org_id, location_code',
+    search: ['ou_name', 'location_code', 'dashboard_location', 'dk_gstin'],
+    schema: z.object({
+      org_id: z.number().int(), ou_name: z.string().min(3).max(80), company_segment: seg(2), inv_org_id: z.number().int(),
+      location_id: z.number().int(), location_code: z.string().min(2).max(80), dashboard_location: z.string().min(3).max(40),
+      dk_gstin: z.string().regex(/^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/, 'valid GSTIN'), state_code: z.string().regex(/^\d{2}$/),
+      location_segment: seg(3), sez: z.boolean(), isd: z.boolean(), note: opt(z.string().max(400)),
+    }),
+    lov: {
+      org_id: 'ou',
+      inv_org_id: v => ({ set: 'inv_org', parent: String(v.org_id) }),
+      location_id: v => ({ set: 'location', parent: String(v.inv_org_id), value: `${v.inv_org_id}:${v.location_id}` }),
+      dk_gstin: v => ({ set: 'dk_gstin', parent: String(v.inv_org_id), value: `${v.inv_org_id}:${v.dk_gstin}` }),
+      dashboard_location: 'dashboard_location', location_segment: 'gl_location', company_segment: 'gl_company',
+    },
+    validate: async (c, v) => {
+      const ou = (await c.query(`SELECT attrs->>'company' AS company FROM lov_value WHERE set_code='ou' AND code=$1`, [String(v.org_id)])).rows[0];
+      if (ou && v.company_segment !== ou.company) return `Company segment for ORG_ID ${v.org_id} is ${ou.company}`;
+      if (typeof v.dk_gstin === 'string' && v.state_code !== v.dk_gstin.slice(0, 2)) return 'State code must be the first two digits of the GSTIN';
+      return null;
+    },
+    end: async (c, k) => { await c.query('UPDATE ou_location SET active=false WHERE id=$1', [Number(k)]); },
+  },
+  advance_requester: {
+    table: 'advance_requester', key: 'id', keyIsNumber: true, label: 'Advance requesters (D32)', editRoles: ['AP_FINANCE'], order: 'employee_code',
+    listFrom: `(SELECT a.*, re.name AS requester_name, ap.name AS approver_name FROM advance_requester a
+                 LEFT JOIN employee re ON re.code = a.employee_code LEFT JOIN employee ap ON ap.code = a.approver_code) x`,
+    search: ['employee_code', 'approver_code', 'purpose', 'location', 'requester_name', 'approver_name'],
+    schema: z.object({
+      employee_code: z.string().trim().min(2).max(20), org_id: z.number().int(), location: opt(z.string().max(60)),
+      purpose: opt(z.string().trim().max(120)), approver_code: z.string().trim().min(2).max(20),
+      value_limit_inr: opt(z.number().positive()), valid_from: date, valid_to: opt(date),
+    }),
+    lov: { employee_code: 'user_requester', approver_code: 'user_approver', org_id: 'ou', location: (v: any) => ({ set: 'ou_dashboard_location', parent: v.org_id != null ? String(v.org_id) : undefined }), purpose: 'advance_purpose' },
+    validate: async (c, v) => {
+      if (v.employee_code === v.approver_code) return 'A requester cannot be their own approver';
+      const u = (await c.query(`SELECT ou_access FROM app_user WHERE employee_code=$1 AND status='ACTIVE'`, [v.employee_code])).rows[0];
+      if (u && u.ou_access.length && !u.ou_access.includes(Number(v.org_id))) return `The requester has no access to ORG_ID ${v.org_id} (see Users)`;
+      if (v.valid_to && String(v.valid_to) < String(v.valid_from)) return 'Valid to is before valid from';
+      return null;
+    },
+    end: async (c, k) => { await c.query('UPDATE advance_requester SET valid_to = CURRENT_DATE WHERE id=$1', [Number(k)]); },
+  },
+  approval_matrix: {
+    table: 'approval_matrix', key: 'id', keyIsNumber: true, label: 'Approval & GL matrix (D33)', editRoles: ['AP_FINANCE'],
+    order: 'org_id, supplier_number, expense_type, value_to NULLS LAST',
+    search: ['supplier_number', 'supplier_name', 'expense_type', 'natural_account', 'approver1_name', 'approver1_email', 'approver2_name', 'approver2_email'],
+    // v40 (Mitesh 23-Nov): every value is picked from a list – supplier from Oracle, GL values from the ledger, approvers are
+    // portal users with the Approver role (their name and e-mail come from the user); type of expense = the account's name.
+    schema: z.object({
+      org_id: z.number().int(), supplier_number: z.string().trim().regex(/^\d{3,10}$/, 'Oracle supplier number'),
+      natural_account: seg(6), product: opt(z.string().regex(/^(\d{4}|BY_PRODUCT)$/, '4 digits or BY_PRODUCT')),
+      client: seg(4), cost_centre: opt(seg(3)), location: opt(seg(3)),
+      approver1_email: z.string().trim().email(), approver2_email: opt(z.string().trim().email()), approver3_email: opt(z.string().trim().email()),
+      approver4_email: opt(z.string().trim().email()), approver5_email: opt(z.string().trim().email()),
+      value_from: opt(z.number().nonnegative()), value_to: opt(z.number().positive()), default_tds: opt(z.string().max(40)),
+    }),
+    lov: { org_id: 'ou', supplier_number: 'supplier', natural_account: 'gl_account', client: 'gl_client', cost_centre: 'gl_cost_centre', location: 'gl_location',
+           approver1_email: 'user_approver_email', approver2_email: 'user_approver_email', approver3_email: 'user_approver_email',
+           approver4_email: 'user_approver_email', approver5_email: 'user_approver_email', default_tds: 'tds_section' },
+    validate: async (c, v) => {
+      if (v.product && !(await inLov(c, 'gl_product_by', v.product))) return `Product ${v.product} is not in the list of values`;
+      const z0 = zeroSegmentFields(v, { product: 'Product', client: 'Client', cost_centre: 'Cost centre', location: 'Location' });
+      if (z0) return z0;
+      if (v.value_from != null && v.value_to != null && Number(v.value_to) <= Number(v.value_from)) return 'Value to must be above value from';
+      const em = [1, 2, 3, 4, 5].map(k => String(v[`approver${k}_email`] ?? '').toLowerCase()).filter(Boolean);
+      if (new Set(em).size !== em.length) return 'The same approver appears twice';
+      for (let k = 2; k <= 5; k++) if (v[`approver${k}_email`] && !v[`approver${k - 1}_email`]) return `Fill approver ${k - 1} before approver ${k}`;
+      for (const e of em) {
+        const u = (await c.query(`SELECT ou_access FROM app_user WHERE lower(login_id)=$1`, [e])).rows[0];
+        if (u && u.ou_access?.length && !u.ou_access.includes(Number(v.org_id))) return `Approver ${e} has no access to ORG_ID ${v.org_id} (see Users)`;
+      }
+      return null;
+    },
+    fill: async (c, v) => {
+      const out: Record<string, unknown> = { source: 'Portal (picked from lists)' };
+      out.supplier_name = (await c.query(`SELECT meaning FROM lov_value WHERE set_code='oracle_supplier' AND code=$1
+                                          UNION ALL SELECT legal_name FROM supplier_case WHERE supplier_number=$1 LIMIT 1`, [v.supplier_number])).rows[0]?.meaning ?? null;
+      out.expense_type = (await c.query(`SELECT meaning FROM lov_value WHERE set_code='gl_account' AND code=$1`, [v.natural_account])).rows[0]?.meaning ?? String(v.natural_account);
+      for (let k = 1; k <= 5; k++) {
+        const e = v[`approver${k}_email`];
+        out[`approver${k}_name`] = e ? (await c.query(`SELECT full_name FROM app_user WHERE lower(login_id)=lower($1)`, [e])).rows[0]?.full_name ?? null : null;
+      }
+      return out;
+    },
+    end: async (c, k) => { await c.query(`UPDATE approval_matrix SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  expense_group: {
+    table: 'expense_group', key: 'id', keyIsNumber: true, label: 'Expense groups (D35)', editRoles: ['AP_FINANCE'], order: 'name',
+    search: ['name', 'accounts', 'note'],
+    // a group = its GL natural accounts; a bill's account picks the group, the group's documents are required (Mitesh 23-Nov)
+    schema: z.object({ name: z.string().trim().min(3).max(120),
+      accounts: z.string().trim().regex(/^\d{6}(-\d{6})?(\s*,\s*\d{6}(-\d{6})?)*$/, 'GL accounts, e.g. 612208, 624208 or 612201-612206'),
+      note: opt(z.string().max(300)) }),
+    validate: async (c, v) => {
+      for (const t of String(v.accounts).split(/\s*,\s*/)) {
+        const [a, b] = t.split('-');
+        if (b && b < a) return `Range ${t}: the second account is lower than the first`;
+        for (const x of [a, b].filter(Boolean)) if (!(await inLov(c, 'gl_account', x))) return `GL account ${x} is not in the list of values`;
+      }
+      return null;
+    },
+    end: async (c, k) => { await c.query('UPDATE expense_group SET active=false, updated_at=now() WHERE id=$1', [Number(k)]); },
+  },
+  doc_checklist: {
+    table: 'doc_checklist', key: 'id', keyIsNumber: true, label: 'Supporting-document checklist (D35)', editRoles: ['AP_FINANCE'], order: 'expense_group, document',
+    search: ['expense_group', 'document'],
+    schema: z.object({ expense_group_id: z.number().int(), document: z.string().trim().min(2).max(160), level: z.enum(['M', 'W']) }),
+    lov: { expense_group_id: 'expense_group' },
+    fill: async (c, v) => ({ expense_group: (await c.query('SELECT name FROM expense_group WHERE id=$1', [v.expense_group_id])).rows[0]?.name ?? null }),
+    end: async (c, k) => { await c.query('UPDATE doc_checklist SET active=false, updated_at=now() WHERE id=$1', [Number(k)]); },
+  },
+  agreement: {
+    table: 'agreement', key: 'id', keyIsNumber: true, label: 'Agreements & rate contracts (D31)', editRoles: ['AP_FINANCE'], order: 'supplier_number, agreement_no',
+    // prototype columns: booked to date and invoices = portal bills of the supplier in the OU dated inside the agreement
+    listFrom: `(SELECT a.*, COALESCE(s.meaning, c.legal_name) AS supplier_name,
+                       COALESCE(b.booked, 0) AS booked, COALESCE(b.n, 0) AS invoices
+                  FROM agreement a
+                  LEFT JOIN lov_value s ON s.set_code = 'oracle_supplier' AND s.code = a.supplier_number
+                  LEFT JOIN LATERAL (SELECT legal_name FROM supplier_case k WHERE k.supplier_number = a.supplier_number ORDER BY k.id DESC LIMIT 1) c ON true
+                  LEFT JOIN LATERAL (SELECT sum(i.taxable_total * CASE WHEN i.doc_type = 'Credit Note' THEN -1 ELSE 1 END) AS booked, count(*) AS n
+                                       FROM invoice i JOIN supplier_case k ON k.id = i.case_id
+                                      WHERE k.supplier_number = a.supplier_number AND i.org_id = a.org_id AND i.kind IN ('NONPO','RECURRING')
+                                        AND i.invoice_date >= a.valid_from AND (a.valid_to IS NULL OR i.invoice_date <= a.valid_to) AND i.status NOT IN ('REJECTED','CANCELLED')) b ON true) x`,
+    search: ['supplier_number', 'supplier_name', 'agreement_no', 'title', 'contract_type'],
+    schema: z.object({ supplier_number: z.string().trim().regex(/^\d{3,10}$/, 'Oracle supplier number'), org_id: z.number().int(), agreement_no: z.string().trim().min(1).max(40),
+      title: z.string().trim().min(3).max(200), contract_type: z.string().trim().min(3).max(60), billing_basis: opt(z.string().max(300)),
+      valid_from: date, valid_to: date, value_cap: opt(z.number().positive()), monthly_amount: opt(z.number().positive()),
+      escalation_pct: opt(z.number().min(0).max(100)), note: opt(z.string().max(300)) }),
+    lov: { org_id: 'ou', supplier_number: 'supplier', contract_type: 'contract_type' },
+    validate: async (_c, v) => String(v.valid_to) < String(v.valid_from) ? 'Valid to is before valid from' : null,
+    end: async (c, k) => { await c.query(`UPDATE agreement SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  agreement_rate: {
+    table: 'agreement_rate', key: 'id', keyIsNumber: true, label: 'Agreement rates (D31)', editRoles: ['AP_FINANCE'], order: 'agreement_no, item',
+    listFrom: `(SELECT r.*, a.agreement_no, a.supplier_number FROM agreement_rate r JOIN agreement a ON a.id=r.agreement_id) x`,
+    search: ['agreement_no', 'supplier_number', 'item', 'hsn_sac'],
+    schema: z.object({ agreement_id: z.number().int(), item: z.string().trim().min(2).max(200), hsn_sac: opt(z.string().regex(/^\d{4,8}$/, '4 to 8 digits')), uom: opt(z.string().max(20)), rate: z.number().positive() }),
+    validate: async (c, v) => (await c.query(`SELECT 1 FROM agreement WHERE id=$1 AND status='ACTIVE'`, [v.agreement_id])).rowCount ? null : 'Agreement not found or ended',
+    end: async (c, k) => { await c.query(`UPDATE agreement_rate SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  recurring_schedule: {
+    table: 'recurring_schedule', key: 'id', keyIsNumber: true, label: 'Recurring bills', editRoles: ['AP_FINANCE'], order: 'supplier_number, description',
+    // v40 (Mitesh 23-Nov): a recurring bill is set up only from an agreement; supplier and OU come from it
+    listFrom: `(SELECT r.*, a.agreement_no, a.title AS agreement_title, COALESCE(s.meaning, a.supplier_number) AS supplier_name,
+                       ol.dashboard_location, ol.location_code, st.meaning AS site, st.attrs->>'tds' AS tds_section
+                  FROM recurring_schedule r LEFT JOIN agreement a ON a.id = r.agreement_id
+                  LEFT JOIN lov_value s ON s.set_code = 'oracle_supplier' AND s.code = r.supplier_number
+                  LEFT JOIN ou_location ol ON ol.id = r.ou_location_id
+                  LEFT JOIN lov_value st ON st.set_code = 'oracle_site' AND st.code = r.vendor_site_id::text) x`,
+    search: ['supplier_number', 'supplier_name', 'description', 'gl_account', 'agreement_no'],
+    schema: z.object({ agreement_id: z.number().int(), ou_location_id: z.number().int(), vendor_site_id: z.number().int(),
+      description: z.string().trim().min(3).max(200), hsn_sac: opt(z.string().regex(/^\d{4,8}$/)), amount: z.number().positive(), gst_type: z.enum(['IGST', 'CGST+SGST', 'NONE']),
+      gst_rate: z.number().min(0).max(28), reverse_charge: z.boolean(), gl_account: z.string().trim().regex(/^\d{2}\.\d{6}\.\d{4}\.\d{4}\.\d{3}\.\d{3}\.\d{2}\.\d{4}\.\d{3}$/, 'full 9-segment account'),
+      day_of_month: z.number().int().min(1).max(28), valid_from: date, valid_to: date }),
+    lov: { agreement_id: 'agreement', hsn_sac: 'sac' },
+    fill: async (c, v) => {
+      const a = (await c.query('SELECT supplier_number, org_id FROM agreement WHERE id=$1', [v.agreement_id])).rows[0];
+      return { supplier_number: a?.supplier_number, org_id: a?.org_id };
+    },
+    validate: async (c, v) => {
+      const a = (await c.query(`SELECT supplier_number, org_id, valid_from::text AS vf, valid_to::text AS vt FROM agreement WHERE id=$1 AND status='ACTIVE'`, [v.agreement_id])).rows[0];
+      if (!a) return 'Agreement not found or ended';
+      if (String(v.valid_to) < String(v.valid_from)) return 'Valid to is before valid from';
+      if (String(v.valid_from) < a.vf || (a.vt && String(v.valid_to) > a.vt)) return `The schedule must stay inside the agreement (${a.vf} to ${a.vt ?? 'open-ended'})`;
+      if (v.reverse_charge && v.gst_type !== 'NONE') return 'Reverse charge: the supplier charges no GST (set GST type NONE, rate = RCM rate)';
+      if (!(await inLov(c, 'supplier_site', String(v.vendor_site_id), a.supplier_number))) return 'That Oracle site is not a site of the agreement\'s supplier';
+      const site = (await lovList(c, 'supplier_site', a.supplier_number))?.find(i => i.code === String(v.vendor_site_id));
+      if (site && Number(site.attrs.orgId) !== Number(a.org_id)) return 'That Oracle site is in another OU than the agreement';
+      if (!(await c.query('SELECT 1 FROM ou_location WHERE id=$1 AND org_id=$2', [v.ou_location_id, a.org_id])).rowCount) return 'The location is not in the agreement\'s OU';
+      const segs = String(v.gl_account).split('.');
+      const sets = ['gl_company', 'gl_account', 'gl_product', 'gl_client', 'gl_cost_centre', 'gl_location', 'gl_intercompany', 'gl_future1', 'gl_future2'];
+      for (let i = 0; i < 9; i++) if (!(await inLov(c, sets[i], segs[i]))) return `GL account segment ${i + 1} (${segs[i]}) is not in the list of values`;
+      const zs = zeroSegmentErrors(String(v.gl_account)); if (zs.length) return zs[0];
+      return null;
+    },
+    end: async (c, k) => { await c.query(`UPDATE recurring_schedule SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  tds_section_map: {
+    table: 'tds_section_map', key: 'id', keyIsNumber: true, label: 'TDS Sec 393 code mapping (D23)', editRoles: ['AP_FINANCE'], order: 'oracle_section, payee_type',
+    search: ['oracle_section', 'sec393_code', 'description'],
+    lov: { oracle_section: 'tds_section' },
+    schema: z.object({ oracle_section: z.string().trim().min(4).max(40), payee_type: z.enum(['ANY', 'INDIVIDUAL/HUF', 'OTHERS']), sec393_code: opt(z.string().regex(/^\d{3,5}$/, 'the new code')),
+      description: opt(z.string().max(160)), note: opt(z.string().max(300)), effective_from: opt(date) }),
+    end: async (c, k) => { await c.query(`UPDATE tds_section_map SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  setting: {
+    table: 'setting', key: 'key', label: 'Settings', editRoles: ['AP_FINANCE', 'ADMIN'], order: 'key',
+    search: ['key', 'description'],
+    schema: z.object({ key: z.string(), value: z.union([z.number(), z.string(), z.boolean(), z.array(z.any()), z.record(z.string(), z.any())]) }),
+    // a setting keeps its type: a list setting (JSON object) cannot be replaced by plain text and vice versa
+    validate: async (c, row) => {
+      const cur = (await c.query('SELECT value FROM setting WHERE key=$1', [row.key])).rows[0]?.value;
+      const kind = (v: unknown) => v !== null && typeof v === 'object' ? 'object' : typeof v;
+      return cur !== undefined && kind(cur) !== kind(row.value) && !(kind(cur) === 'number' && !isNaN(Number(row.value)))
+        ? `This setting holds ${kind(cur) === 'object' ? 'a list of values' : `a ${kind(cur)}`}; enter the same kind of value` : null;
+    },
+    end: async () => { throw new Error('Settings cannot be removed'); },
+  },
+};
+
+const requestBody = z.object({
+  action: z.enum(['CREATE', 'UPDATE', 'END']),
+  key: z.union([z.string(), z.number()]).optional(),
+  values: z.record(z.string(), z.unknown()).default({}),
+  reason: z.string().trim().min(3).max(400),
+});
+
+async function currentRow(db: { query: typeof pool.query }, m: Master, key: string) {
+  return (await db.query(`SELECT * FROM ${m.table} WHERE ${m.key} = $1`, [m.keyIsNumber ? Number(key) : key])).rows[0];
+}
+
+/** Applies an approved change inside the approving transaction. */
+async function apply(c: pg.PoolClient, m: Master, cr: { action: string; entity_key: string; payload: Record<string, unknown> }, actorId: number) {
+  if (cr.action === 'END') return m.end(c, cr.entity_key);
+  if (m.table === 'setting') {
+    await c.query(`UPDATE setting SET value=$2, updated_by=$3, updated_at=now() WHERE key=$1`, [cr.entity_key, JSON.stringify(cr.payload.value), actorId]);
+    return;
+  }
+  const cols = Object.keys(cr.payload).filter(k => k !== m.key || !m.keyIsNumber);
+  const vals = cols.map(k => cr.payload[k]);
+  const hasUpdatedAt = ['employee', 'business_line_map', 'ineligible_hsn', 'approval_matrix', 'doc_checklist', 'expense_group', 'agreement', 'agreement_rate', 'recurring_schedule', 'tds_section_map'].includes(m.table);
+  if (cr.action === 'CREATE') {
+    await c.query(`INSERT INTO ${m.table}(${cols.join(',')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(',')})`, vals);
+  } else {
+    const sets = cols.filter(k => k !== m.key).map((k, i) => `${k} = $${i + 2}`);
+    if (hasUpdatedAt) sets.push('updated_at = now()');
+    const v2 = cols.filter(k => k !== m.key).map(k => cr.payload[k]);
+    await c.query(`UPDATE ${m.table} SET ${sets.join(', ')} WHERE ${m.key} = $1`, [m.keyIsNumber ? Number(cr.entity_key) : cr.entity_key, ...v2]);
+  }
+}
+
+export default async function masterRoutes(app: FastifyInstance) {
+  app.get('/api/masters', { preHandler: requireUser() }, async () =>
+    Object.entries(MASTERS).map(([k, m]) => ({ entity: k, label: m.label, editRoles: m.editRoles })));
+
+  app.get('/api/masters/:entity', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'MASTER_DATA') }, async (req, reply) => {
+    const m = MASTERS[(req.params as { entity: string }).entity];
+    if (!m) return reply.code(404).send({ error: 'Unknown master' });
+    const { q = '', limit = '200', offset = '0' } = req.query as Record<string, string>;
+    const where = q ? `WHERE ${m.search.map(s => `${s}::text ILIKE '%' || $1 || '%'`).join(' OR ')}` : 'WHERE $1 = $1';
+    const lim = Math.min(Number(limit) || 200, 1000), off = Number(offset) || 0;
+    const src = m.listFrom ?? m.table;
+    const rows = (await pool.query(`SELECT * FROM ${src} ${where} ORDER BY ${m.order} LIMIT ${lim} OFFSET ${off}`, [q])).rows;
+    const total = (await pool.query(`SELECT count(*)::int n FROM ${src} ${where}`, [q])).rows[0].n;
+    const pending = (await pool.query(`SELECT entity_key FROM change_request WHERE entity=$1 AND status='PENDING'`, [m.table])).rows.map(r => r.entity_key);
+    return { rows, total, pending };
+  });
+
+  app.post('/api/masters/:entity/requests', { preHandler: requireUser() }, async (req, reply) => {
+    const entity = (req.params as { entity: string }).entity;
+    const m = MASTERS[entity];
+    if (!m) return reply.code(404).send({ error: 'Unknown master' });
+    if (!hasRole(req.user, ...m.editRoles)) return reply.code(403).send({ error: 'Your role does not allow this' });
+    const b = requestBody.safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: 'Action and reason are required' });
+    const { action, reason } = b.data;
+    let key = b.data.key !== undefined ? String(b.data.key) : undefined;
+    let values: Record<string, unknown> = {};
+    let before: unknown = null;
+
+    if (action !== 'END') {
+      const shape = action === 'UPDATE' ? m.schema.partial() : m.schema;
+      const v = shape.safeParse(b.data.values);
+      if (!v.success) return reply.code(400).send({ error: v.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') });
+      values = v.data;
+      if (action === 'CREATE' && !m.keyIsNumber) key = String(values[m.key]);
+      if (action === 'CREATE' && m.keyIsNumber) key = 'new';
+    }
+    if (m.table === 'setting' && action !== 'UPDATE') return reply.code(400).send({ error: 'Settings can only be changed' });
+    if (!key) return reply.code(400).send({ error: 'Key is required' });
+    if (action !== 'CREATE') {
+      before = await currentRow(pool, m, key);
+      if (!before) return reply.code(404).send({ error: 'Row not found' });
+    } else if (!m.keyIsNumber && await currentRow(pool, m, key)) {
+      return reply.code(409).send({ error: 'This entry already exists; request a change instead' });
+    }
+    if (m.table === 'setting') values = { value: values.value };
+    const dup = await pool.query(`SELECT 1 FROM change_request WHERE entity=$1 AND entity_key=$2 AND status='PENDING' AND $2 <> 'new'`, [m.table, key]);
+    if (dup.rowCount) return reply.code(409).send({ error: 'A change for this entry is already waiting for approval' });
+
+    const id = await tx(async c => {
+      if (action !== 'END' && m.lov) {
+        const merged = { ...(before as object ?? {}), ...values };
+        for (const [field, rule] of Object.entries(m.lov)) {
+          if (!(field in values)) continue;                     // only fields this request sets
+          const r = typeof rule === 'string' ? { set: rule } : rule(merged);
+          const val = r.value ?? merged[field];
+          if (!(await inLov(c, r.set, val, r.parent)))
+            throw Object.assign(new Error(`${field}: ${merged[field]} is not in the list of values`), { statusCode: 400 });
+        }
+      }
+      if (m.validate && action !== 'END') {
+        const merged = { ...(before as object ?? {}), ...values };
+        const err = await m.validate(c, merged);
+        if (err) throw Object.assign(new Error(err), { statusCode: 400 });
+      }
+      if (m.fill && action !== 'END') Object.assign(values, await m.fill(c, { ...(before as object ?? {}), ...values }));
+      const r = await c.query(
+        `INSERT INTO change_request(entity, entity_key, action, payload, before_value, reason, requested_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+        [m.table, key, action, JSON.stringify(values), before ? JSON.stringify(before) : null, reason, req.user!.id]);
+      await audit(c, { actorId: req.user!.id, action: 'CHANGE_REQUESTED', entity: m.table, entityKey: key,
+                       oldValue: before ?? undefined, newValue: { action, values, reason }, ip: req.ip });
+      return r.rows[0].id;
+    });
+    return { id, status: 'PENDING' };
+  });
+
+  app.get('/api/change-requests', { preHandler: requireUser('AP_FINANCE', 'ADMIN') }, async (req) => {
+    const { status = 'PENDING', entity = '' } = req.query as Record<string, string>;
+    return (await pool.query(
+      `SELECT cr.*, u.login_id AS requested_by_login, d.login_id AS decided_by_login
+         FROM change_request cr JOIN app_user u ON u.id = cr.requested_by LEFT JOIN app_user d ON d.id = cr.decided_by
+        WHERE cr.status = $1 AND ($2 = '' OR cr.entity = $2) ORDER BY cr.requested_at DESC LIMIT 500`, [status, entity])).rows;
+  });
+
+  const noteBody = z.object({ note: z.string().trim().max(300).optional() });
+  for (const verdict of ['approve', 'reject'] as const) {
+    app.post(`/api/change-requests/:id/${verdict}`, { preHandler: requireUser('AP_FINANCE') }, async (req, reply) => {
+      const id = Number((req.params as { id: string }).id);
+      const note = noteBody.safeParse(req.body ?? {}).data?.note ?? null;
+      return tx(async c => {
+        const cr = (await c.query(`SELECT * FROM change_request WHERE id=$1 FOR UPDATE`, [id])).rows[0];
+        if (!cr || cr.status !== 'PENDING') return reply.code(400).send({ error: 'Nothing pending with this id' });
+        if (Number(cr.requested_by) === req.user!.id) return reply.code(403).send({ error: 'A second user must approve your own request' });
+        const m = Object.values(MASTERS).find(x => x.table === cr.entity)!;
+        if (verdict === 'approve') {
+          await apply(c, m, cr, req.user!.id);
+          const after = cr.action === 'CREATE' && m.keyIsNumber ? cr.payload : await currentRow(c, m, cr.entity_key);
+          await audit(c, { actorId: req.user!.id, action: 'CHANGE_APPROVED', entity: cr.entity, entityKey: cr.entity_key,
+                           oldValue: cr.before_value ?? undefined, newValue: after, ip: req.ip });
+        } else {
+          await audit(c, { actorId: req.user!.id, action: 'CHANGE_REJECTED', entity: cr.entity, entityKey: cr.entity_key, newValue: { note }, ip: req.ip });
+        }
+        await c.query(`UPDATE change_request SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1`,
+          [id, verdict === 'approve' ? 'APPROVED' : 'REJECTED', req.user!.id, note]);
+        return { ok: true };
+      });
+    });
+  }
+
+  app.post('/api/change-requests/:id/withdraw', { preHandler: requireUser() }, async (req, reply) => {
+    const id = Number((req.params as { id: string }).id);
+    const r = await pool.query(`UPDATE change_request SET status='WITHDRAWN', decided_by=$2, decided_at=now()
+                                 WHERE id=$1 AND status='PENDING' AND requested_by=$2 RETURNING entity, entity_key`, [id, req.user!.id]);
+    if (!r.rowCount) return reply.code(400).send({ error: 'Only your own pending request can be withdrawn' });
+    await audit(pool, { actorId: req.user!.id, action: 'CHANGE_WITHDRAWN', entity: r.rows[0].entity, entityKey: r.rows[0].entity_key, ip: req.ip });
+    return { ok: true };
+  });
+
+  // Audit trail (Admin): newest first, 20 a page; every filter matches part of the text, any case;
+  // date from / to (Mitesh 20-Nov)
+  app.get('/api/audit', { preHandler: requireUser('ADMIN') }, async (req) => {
+    const { q = '', entity = '', key = '', action = '', who = '', from = '', to = '', limit = '20', offset = '0' } = req.query as Record<string, string>;
+    const where = `WHERE ($1 = '' OR a.action ILIKE '%'||$1||'%' OR a.entity ILIKE '%'||$1||'%' OR a.entity_key ILIKE '%'||$1||'%'
+                          OR u.login_id ILIKE '%'||$1||'%' OR a.new_value::text ILIKE '%'||$1||'%' OR a.old_value::text ILIKE '%'||$1||'%')
+                     AND ($2 = '' OR a.entity ILIKE '%'||$2||'%') AND ($3 = '' OR a.entity_key ILIKE '%'||$3||'%')
+                     AND ($4 = '' OR a.action ILIKE '%'||$4||'%') AND ($5 = '' OR COALESCE(u.login_id,'system') ILIKE '%'||$5||'%')
+                     AND ($6 = '' OR a.at >= $6::date) AND ($7 = '' OR a.at < $7::date + 1)`;
+    const args = [q.trim(), entity.trim(), key.trim(), action.trim(), who.trim(), /^\d{4}-\d{2}-\d{2}$/.test(from) ? from : '', /^\d{4}-\d{2}-\d{2}$/.test(to) ? to : ''];
+    const lim = Math.min(Number(limit) || 20, 200), off = Math.max(Number(offset) || 0, 0);
+    const rows = (await pool.query(
+      `SELECT a.id, a.at, a.action, a.entity, a.entity_key, a.old_value, a.new_value, a.ip, u.login_id AS actor
+         FROM audit_event a LEFT JOIN app_user u ON u.id = a.actor_id ${where}
+        ORDER BY a.id DESC LIMIT ${lim} OFFSET ${off}`, args)).rows;
+    const total = (await pool.query(`SELECT count(*)::int n FROM audit_event a LEFT JOIN app_user u ON u.id = a.actor_id ${where}`, args)).rows[0].n;
+    return { rows, total };
+  });
+
+  // History of one record (the "History" button on every master row and every user): requests,
+  // approvals and the values before / after. Masters: whoever can see the master; users: Admin.
+  app.get('/api/history/:entity/:key', { preHandler: requireUser() }, async (req, reply) => {
+    const { entity, key } = req.params as { entity: string; key: string };
+    const isUser = entity === 'app_user';
+    const m = Object.values(MASTERS).find(x => x.table === entity);
+    if (!isUser && !m && entity !== 'supplier_case') return reply.code(404).send({ error: 'Unknown record type' });
+    if (isUser ? !hasRole(req.user, 'ADMIN') : entity === 'supplier_case' ? !hasRole(req.user, 'AP_FINANCE', 'MASTER_DATA') : !hasRole(req.user, 'AP_FINANCE', 'ADMIN', 'MASTER_DATA'))
+      return reply.code(403).send({ error: 'Your role does not allow this' });
+    return (await pool.query(
+      `SELECT a.id, a.at, a.action, a.entity, a.entity_key, a.old_value, a.new_value, u.login_id AS actor, u.full_name AS actor_name
+         FROM audit_event a LEFT JOIN app_user u ON u.id = a.actor_id
+        WHERE (a.entity = $1 AND a.entity_key = $2)
+           OR ($1 = 'app_user' AND a.entity = 'role_grant' AND (a.new_value->>'user' = $2 OR a.old_value->>'user' = $2
+               OR a.entity_key IN (SELECT g.id::text FROM role_grant g JOIN app_user x ON x.id = g.app_user_id WHERE x.login_id = $2)))
+        ORDER BY a.id DESC LIMIT 300`, [entity, key])).rows;
+  });
+}
