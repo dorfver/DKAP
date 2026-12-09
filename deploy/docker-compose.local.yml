@@ -16,13 +16,26 @@ services:
       BASE_URL: http://localhost:8080
       DATABASE_URL: postgres://dkap:localtest@db:5432/dkap
       COOKIE_SECURE: "false"
-      MAIL_LOG_ONLY: "true"
+      # v46i (3.41): mail stays in the test mailbox unless deploy\.env sets MAIL_LOG_ONLY=false and the SMTP relay (UAT server only today)
+      MAIL_LOG_ONLY: ${MAIL_LOG_ONLY:-true}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-25}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-aptest.portal@dorfketal.com}
+      SMTP_TLS: ${SMTP_TLS:-try}
+      # v46i (3.41): invoice mailbox through Microsoft Graph - the four values in deploy\.env (never send that file)
+      GRAPH_TENANT_ID: ${GRAPH_TENANT_ID:-}
+      GRAPH_CLIENT_ID: ${GRAPH_CLIENT_ID:-}
+      GRAPH_CLIENT_SECRET: ${GRAPH_CLIENT_SECRET:-}
+      INTAKE_MAILBOX: ${INTAKE_MAILBOX:-}
       # same as UAT: Admin may also hold AP Finance (never in PROD)
       ADMIN_WITH_FINANCE: "true"
       # Oracle read-back: only when started with start-local-oracle.cmd (asks for the XXDK_PORTAL password)
       ORACLE_CONNECT: ${ORACLE_CONNECT:-172.25.25.112:1531/EBS_TEST}
       ORACLE_USER: ${ORACLE_USER:-XXDK_PORTAL}
       ORACLE_PASSWORD: ${ORACLE_PASSWORD:-}
+      ORACLE_WEB_URL: ${ORACLE_WEB_URL:-}
       # AI reading on this PC: put one line ANTHROPIC_API_KEY=... in deploy\.env (never send that file), then Masters > Settings > ai_reading enabled
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports: [ "127.0.0.1:8080:8080" ]

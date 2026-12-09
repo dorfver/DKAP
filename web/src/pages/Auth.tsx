@@ -3,10 +3,19 @@ import { api } from '../api';
 
 const RULES = 'At least 12 characters, three of: lower case, upper case, digit, symbol; not your user ID; not one of your last 5 passwords.';
 
+/** v44a login page (Option C, Mitesh 26-Nov): full-colour DK green to grey, the logo on a white plate, the sign-in card at the
+ *  right a little above the bottom, milex ("our brand") at the foot of the card. Brand files from Marketing only; no website images. */
 function Shell({ title, children }: { title: string; children: React.ReactNode }) {
-  return <div className="auth"><div className="card">
-    <div className="brand">Dorf Ketal · AP Portal</div><h1 style={{ marginTop: 10 }}>{title}</h1>{children}
-  </div></div>;
+  useEffect(() => { document.documentElement.dataset.theme = 'green'; }, []);
+  return <div className="login">
+    <div className="login-tri" aria-hidden="true" />
+    <div className="login-logo"><img src="/brand/dorf-ketal.png" alt="Dorf Ketal" /></div>
+    <div className="login-hero"><div className="login-tag">Accounts payable</div><h1>Dorf Ketal<br />Supplier Portal</h1>
+      <p>One place for supplier registration, invoices and payments.</p></div>
+    <div className="login-card"><h2>{title}</h2>{children}
+      <div className="login-brand"><span>Our brand</span><img src="/brand/milex.png" alt="milex" /></div></div>
+    <div className="login-foot">© {new Date().getFullYear()} Dorf-Ketal Chemicals India Limited</div>
+  </div>;
 }
 
 function DevMailLink() {
@@ -74,9 +83,18 @@ function NewPassword({ onSubmit, current }: { onSubmit: (pw: string, cur?: strin
 export function SetPassword() {
   const token = new URLSearchParams(location.search).get('token') ?? '';
   const [done, setDone] = useState(false);
-  return <Shell title="Set your password">
+  // v44 (item 1): an invited supplier first enters the code e-mailed to the invited address
+  const [gate, setGate] = useState<{ needed: boolean; sentTo?: string } | null>(null); const [code, setCode] = useState(''); const [err, setErr] = useState('');
+  const send = () => { setErr(''); api<any>('/api/auth/invite-code', { token }).then(setGate).catch(e => { setErr(e.message); setGate({ needed: false }); }); };
+  useEffect(() => { send(); }, []);
+  if (!gate) return <Shell title="Set your password"><p className="small">One moment…</p></Shell>;
+  return <Shell title={gate.needed ? 'Open your supplier registration' : 'Set your password'}>
     {done ? <><div className="msg ok">Password saved. You can now sign in.</div><div className="row"><a className="btn" href="/">Sign in</a></div></>
-      : <NewPassword onSubmit={async pw => { await api('/api/auth/set-password', { token, password: pw }); history.replaceState(null, '', '/set-password'); setDone(true); }} />}
+      : <>{err && <div className="msg err">{err}</div>}
+        {gate.needed && <><p className="small">For your security we sent a 6-digit code to <b>{gate.sentTo}</b>, the address Dorf Ketal invited. Enter it with your new password.</p>
+          <div className="fld"><label>Code from the e-mail</label><input inputMode="numeric" maxLength={6} value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ''))} /></div>
+          <p className="small"><button className="btn ghost sm" type="button" onClick={send}>Send a new code</button></p></>}
+        <NewPassword onSubmit={async pw => { await api('/api/auth/set-password', { token, password: pw, ...(gate.needed ? { code } : {}) }); history.replaceState(null, '', '/set-password'); setDone(true); }} /></>}
   </Shell>;
 }
 

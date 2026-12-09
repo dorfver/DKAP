@@ -1,8 +1,11 @@
+import { IconBuildingStore, IconCash, IconCircleCheck, IconDatabase, IconDatabaseImport, IconFileInvoice, IconHome, IconInbox, IconListCheck, IconSettings, IconUserCircle } from '@tabler/icons-react';
 import { DirectTax } from './pages/DirectTax';
 import { DocExpiry } from './pages/DocExpiry';
+import { MyWork } from './pages/MyWork';
+import { ErsUnclaimed, PurchaseOrders, SupplierPos } from './pages/Po';
 import { installDirtyTracking, isDirty, setDirty, LeaveDialog } from './components/Dirty';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, has, type Me } from './api';
+import { api, has, type Me, setCurrentMe } from './api';
 import { ChangePassword, Login, SetPassword } from './pages/Auth';
 import { DevMail } from './pages/DevMail';
 import { Users } from './pages/Users';
@@ -19,12 +22,23 @@ import { MasterData } from './pages/MasterData';
 import { SupplierHome, SupplierRegistration } from './pages/SupplierPortal';
 import { AccountingPending, BillById, Bills, MyInvoices, UploadInvoices } from './pages/Invoices';
 import { AiService, IndexerQueue } from './pages/Indexer';
+import { AboutModal, EnvLabel, UpdateNote, VersionLine, useAbout } from './components/About';
+import { AdvanceAgeing, Colours, Gstr2b, Recon } from './pages/V47';
+import { ApprovalSetup, SupplierPreload } from './pages/V47g';
 import { AgreementChase, Agreements } from './pages/Agreements';
 import { AdvanceLedger, AdvanceRequests, CompanyDocuments, LdMemos, MyAdvances, NewAdvance, OutOfOffice, Provision, QuestionsToMe, SupplierAdvances, SupplierPayments } from './pages/NonPO';
 
 type Page = { id: string; label: string; group: string; roles: string[] };
+// v46d (Mitesh 30-Nov, option A): line icons (Tabler, MIT licence) with a short label under each in the narrow menu bar
+const I = { size: 20, stroke: 1.75 };
+const ICON: Record<string, React.ReactNode> = { Vendor: <IconBuildingStore {...I} />, 'Master data': <IconDatabaseImport {...I} />, Supplier: <IconBuildingStore {...I} />,
+  Invoices: <IconFileInvoice {...I} />, Approvals: <IconCircleCheck {...I} />, Advances: <IconCash {...I} />, Intake: <IconInbox {...I} />,
+  Administration: <IconSettings {...I} />, Masters: <IconDatabase {...I} />, 'My account': <IconUserCircle {...I} /> };
+const PICON: Record<string, React.ReactNode> = { home: <IconHome {...I} />, mywork: <IconListCheck {...I} /> };
+const SHORT: Record<string, string> = { Administration: 'Admin', 'My account': 'Account', 'Master data': 'Master data' };
 const PAGES: Page[] = [
   { id: 'home', label: 'Home', group: '', roles: [] },
+  { id: 'mywork', label: 'My work', group: '', roles: ['REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'ADMIN', 'INDEXER', 'DIRECT_TAX', 'CFO', 'AP_MANAGER', 'AVP_FINANCE', 'GST_TAX'] },
   // Vendor menu as in the prototype (Finance): Invite supplier, Vendor onboarding, Onboarding fields, Sanction screening, Bank change requests
   { id: 'invite', label: 'Invite supplier', group: 'Vendor', roles: ['AP_FINANCE'] },
   { id: 'onboarding', label: 'Vendor onboarding', group: 'Vendor', roles: ['AP_FINANCE'] },
@@ -36,54 +50,80 @@ const PAGES: Page[] = [
   { id: 'mddone', label: 'Created / linked', group: 'Master data', roles: ['MASTER_DATA'] },
   { id: 'registration', label: 'Registration', group: 'Supplier', roles: ['SUPPLIER'] },
   // Release 3, option A: non-PO invoices (prototype vupload / vinv, inbox / done, apq / allinv)
+  { id: 'vpos', label: 'My POs & GRNs', group: 'Invoices', roles: ['SUPPLIER'] },
   { id: 'vupload', label: 'Submit invoice', group: 'Invoices', roles: ['SUPPLIER'] },
   { id: 'vinv', label: 'My invoices', group: 'Invoices', roles: ['SUPPLIER'] },
-  { id: 'vpay', label: 'Payments & status', group: 'Invoices', roles: ['SUPPLIER'] },
+  { id: 'vpay', label: 'Payments', group: 'Invoices', roles: ['SUPPLIER'] },
   { id: 'vadv', label: 'My advances', group: 'Invoices', roles: ['SUPPLIER'] },
   { id: 'vdocs', label: 'Company documents', group: 'Supplier', roles: ['SUPPLIER'] },
-  { id: 'inbox', label: 'My approvals', group: 'Approvals', roles: ['APPROVER', 'REQUESTER'] },
-  { id: 'done', label: 'Approved by me', group: 'Approvals', roles: ['APPROVER', 'REQUESTER'] },
+  { id: 'inbox', label: 'My approvals', group: 'Approvals', roles: ['APPROVER', 'REQUESTER', 'AP_MANAGER', 'AVP_FINANCE'] },   // v47: repeat advances (3.51)
+  { id: 'done', label: 'Approved by me', group: 'Approvals', roles: ['APPROVER', 'REQUESTER', 'AP_MANAGER', 'AVP_FINANCE'] },
   { id: 'askme', label: 'Questions to me', group: 'Approvals', roles: ['APPROVER', 'REQUESTER', 'AP_FINANCE', 'CFO'] },
   { id: 'ooo', label: 'Out of office', group: 'Approvals', roles: ['APPROVER', 'REQUESTER', 'AP_FINANCE'] },
   { id: 'advnew', label: 'New advance request', group: 'Advances', roles: ['REQUESTER'] },
   { id: 'advmine', label: 'My advance requests', group: 'Advances', roles: ['REQUESTER'] },
   { id: 'advreq', label: 'Advance requests', group: 'Advances', roles: ['AP_FINANCE'] },
-  { id: 'advled', label: 'Advance ledger & ageing', group: 'Advances', roles: ['AP_FINANCE', 'CFO'] },
+  { id: 'advled', label: 'Advance ledger', group: 'Advances', roles: ['AP_FINANCE', 'CFO'] },
+  { id: 'advage', label: 'Advance ageing & closing', group: 'Advances', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO'] },   // v47 (3.53)
   { id: 'indexq', label: 'Indexer queue', group: 'Intake', roles: ['INDEXER', 'AP_FINANCE'] },
   { id: 'apq', label: 'AP review queue', group: 'Invoices', roles: ['AP_FINANCE'] },
   { id: 'acctq', label: 'Accounting pending', group: 'Invoices', roles: ['AP_FINANCE'] },
   { id: 'allinv', label: 'Bills', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
+  // v46a (prototype Purchases): Purchase orders for Finance and the DK Requester; ERS invoices no portal bill claimed
+  { id: 'polook', label: 'Purchase orders', group: 'Invoices', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'REQUESTER'] },
+  { id: 'ersun', label: 'ERS not claimed', group: 'Invoices', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO'] },
   { id: 'agr', label: 'Agreements & rate contracts', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'agrchase', label: 'Bills not received', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'dtax', label: 'Direct Tax review', group: 'Invoices', roles: ['DIRECT_TAX', 'AP_FINANCE'] },
   { id: 'recur', label: 'Recurring bills', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'ld', label: 'Debit notes on suppliers', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'msme', label: 'MSME 45-day tracking', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
+  { id: 'gstr2b', label: 'GSTR-2B match', group: 'Invoices', roles: ['GST_TAX', 'AP_FINANCE', 'AP_MANAGER', 'CFO'] },   // v47 (D19)
   { id: 'prov', label: 'Month-end provision', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'approvals', label: 'Waiting for approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN'] },
   { id: 'users', label: 'Users and roles', group: 'Administration', roles: ['ADMIN'] },
-  ...MASTERS.filter(m => !['agreement', 'agreement_rate'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
+  ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
   { id: 'audit', label: 'Audit trail', group: 'Administration', roles: ['ADMIN'] },
   { id: 'oracle', label: 'Oracle connection', group: 'Administration', roles: ['ADMIN', 'AP_FINANCE'] },
-  { id: 'aisvc', label: 'AI reading service', group: 'Administration', roles: ['ADMIN', 'AP_FINANCE'] },
+  { id: 'recon', label: 'Portal ↔ Oracle reconciliation', group: 'Administration', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'ADMIN'] },   // v47 ITGC A5
+  { id: 'apsetup', label: 'Approval set-up check', group: 'Administration', roles: ['ADMIN', 'AP_MANAGER', 'AP_FINANCE', 'CFO'] },   // v47g point 7
+  { id: 'preload', label: 'Supplier pre-load', group: 'Administration', roles: ['ADMIN'] },   // v47g point 6
+  { id: 'aisvc', label: 'AI reading service', group: 'Administration', roles: ['ADMIN'] },   // v46d: Admin only (Mitesh 30-Nov)
   { id: 'account', label: 'Change password', group: 'My account', roles: [] },
+  { id: 'colours', label: 'Portal colours', group: 'My account', roles: [] },   // v47 (3.47): moved from the top bar
+  { id: 'about', label: 'About the portal', group: 'My account', roles: [] },   // v46f; v47: opens as a pop-up (3.47)
 ];
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const [about, setAbout] = useAbout(!!me);   // v46f: version line, About page, update note
+  const [aboutOpen, setAboutOpen] = useState(false);   // v47 (3.47): About is a pop-up, the page underneath stays as it is
   const [page, setPage] = useState(() => location.hash.slice(1) || 'home');
   const pageRef = useRef(page); pageRef.current = page;
   const [leaveTo, setLeaveTo] = useState<string | null>(null);
   useEffect(() => { installDirtyTracking(); }, []);
+  useEffect(() => { if (page === 'about') { setAboutOpen(true); history.replaceState(null, '', '#home'); setPage('home'); } }, [page]);
   useEffect(() => { setDirty(false); }, [page]);
   const [bill, setBill] = useState<number | null>(null);
+  const billScroll = useRef(0);
+  const openBill = (id: number | null) => { if (id) billScroll.current = window.scrollY; setBill(id); if (id) window.scrollTo(0, 0); };
+  const closeBill = () => { setBill(null); requestAnimationFrame(() => window.scrollTo(0, billScroll.current)); };
   useEffect(() => { setBill(null); }, [page]);
   const [pending, setPending] = useState(0);
   const [vend, setVend] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState<{ all: boolean; last: string | null }>({ all: false, last: null });
+  const [find, setFind] = useState('');
+  // v44a menu: ☰ keeps it open (remembered in this browser); otherwise it opens over the page while the mouse is on it
+  const [pinned, setPinned] = useState(() => { try { return localStorage.getItem('dkap.menu.pinned') === '1'; } catch { return false; } });
+  const setPin = (v: boolean) => { setPinned(v); setOpenMenu(false); try { localStorage.setItem('dkap.menu.pinned', v ? '1' : '0'); } catch { /* private window */ } };
+  const [openMenu, setOpenMenu] = useState(false);
+  const closeT = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const menuKey = () => `dkap-menu-${me?.id ?? 0}`;
   const saveMenu = (m: { all: boolean; last: string | null }) => { setMenu(m); try { localStorage.setItem(menuKey(), JSON.stringify(m)); } catch { /* memory only */ } };
   const refresh = useCallback(() => api<Me>('/api/auth/me').then(setMe).catch(() => setMe(null)), []);
+  useEffect(() => { setCurrentMe(me ?? null); }, [me]);   // v46i: ids only for Admin / Master Data
+  // v44a: the user's colours (default green; the sign-in page is always green)
+  useEffect(() => { document.documentElement.dataset.theme = (me?.theme ?? 'GREEN').toLowerCase(); }, [me]);
   // what waits for THIS user: role grants for an Admin, master changes for AP Finance (not their own requests)
   const count = useCallback(() => {
     if (!me) return;
@@ -135,46 +175,80 @@ export function App() {
   if (location.pathname.startsWith('/set-password')) return <SetPassword />;
   if (location.pathname.startsWith('/dev/mail')) return <DevMail />;
   if (me === undefined) return null;
-  if (!me) return <Login onDone={refresh} />;
+  if (!me) return <><Login onDone={refresh} /><VersionLine a={about} /></>;
   if (me.mustChangePassword) return <ChangePassword forced onDone={refresh} />;
 
   const sup = has(me, 'SUPPLIER');
   const mine = PAGES.filter(p => !p.roles.length || has(me, ...p.roles)).map(p => p.id === 'home' && sup ? { ...p, group: 'Supplier' } : p);
   const cur = mine.find(p => p.id === page) ?? mine[0];
-  const groups = [...new Set(mine.map(p => p.group))];
-  const go = (id: string) => { if (id !== page && isDirty()) { setLeaveTo(id); return; } location.hash = id; };
-  const logout = async () => { if (isDirty()) { setLeaveTo('__logout'); return; } await api('/api/auth/logout', {}).catch(() => {}); setMe(null); };
+  const q = find.trim().toLowerCase();
+  const listed = q ? mine.filter(p => p.label.toLowerCase().includes(q) || p.group.toLowerCase().includes(q)) : mine;
+  const groups = [...new Set(listed.map(p => p.group))];
+  const go = (id: string) => { if (id === 'about') { setAboutOpen(true); return; } if (id !== page && isDirty()) { setLeaveTo(id); return; } location.hash = id; };
+  // v46d (Mitesh 30-Nov): signing out clears the screen; the next person starts on Home (an e-mail link still opens its page)
+  const signOut = async () => { await api('/api/auth/logout', {}).catch(() => {}); history.replaceState(null, '', location.pathname); setPage('home'); setBill(null); setMe(null); };
+  const logout = async () => { if (isDirty()) { setLeaveTo('__logout'); return; } await signOut(); };
   const leave = async () => {
     const to = leaveTo; setLeaveTo(null); setDirty(false);
-    if (to === '__logout') { await api('/api/auth/logout', {}).catch(() => {}); setMe(null); } else if (to) location.hash = to;
+    if (to === '__logout') await signOut(); else if (to) location.hash = to;
   };
 
   const counts: Record<string, number> = { approvals: pending, ...vend };
   const groupCount = (g: string) => mine.filter(p => p.group === g).reduce((n, p) => n + (counts[p.id] ?? 0), 0);
   const folding = mine.length > 9;                     // roles with up to 9 pages keep every section open (v2.7e)
-  const isOpen = (g: string) => !g || !folding || menu.all || g === cur.group || g === menu.last;
-  const toggle = (g: string) => saveMenu(isOpen(g) && g !== cur.group ? { all: false, last: null } : { all: false, last: g });
+  // v46g point 5 (Mitesh 01-Dec, Mockup_Menu_Animation.gif): one group open at a time. menu.last: the group the user opened,
+  // '' = the user closed them all, null = follow the page's group. Clicking the open group closes it.
+  const openGroup = menu.last ?? cur.group;
+  const isOpen = (g: string) => !g || !folding || !!q || g === openGroup;
+  const toggle = (g: string) => saveMenu({ all: false, last: g === openGroup ? '' : g });
 
-  const toggleAll = () => saveMenu(menu.all ? { all: false, last: null } : { all: true, last: null });
 
-  return <div className="shell">
+  const railItems = [...listed.filter(p => !p.group).map(p => ({ key: p.id, icon: PICON[p.id] ?? '•', label: p.label, on: p.id === cur.id, n: counts[p.id] ?? 0, go: () => go(p.id) })),
+    ...groups.filter(Boolean).map(g => ({ key: `g:${g}`, icon: ICON[g] ?? '•', label: g, on: g === cur.group, n: groupCount(g), go: () => setOpenMenu(true) }))];
+  // v47 (3.47 point 3): the colours are chosen in My account › Portal colours
+  const setTheme = async (next: 'GREEN' | 'BLUE') => {
+    document.documentElement.dataset.theme = next.toLowerCase(); setMe({ ...me, theme: next });
+    await api('/api/auth/me/theme', { theme: next }, 'PUT').catch(() => {});
+  };
+  const shownRoles = me.readOnly ? me.grantedRoles ?? [] : me.roles;
+
+  return <div className={`shell ${pinned ? 'pinned' : ''}`}>
     {leaveTo && <LeaveDialog onStay={() => setLeaveTo(null)} onLeave={leave} />}
-    <header className="top"><div className="brand">Dorf Ketal · AP Portal</div>
-      <div className="who"><span><b>{me.fullName}</b> · {[...new Set(me.roles.map(r => roleName(r.role)))].join(', ') || 'No role yet'}</span>
+    <header className="top"><div className="brand">
+        <button className={`pin ${pinned ? 'on' : ''}`} aria-pressed={pinned} title={pinned ? 'Shrink the menu' : 'Keep the menu open'} onClick={() => setPin(!pinned)}>☰</button>
+        <span className="plate"><img src="/brand/dorf-ketal.png" alt="Dorf Ketal" /></span>
+        <span className="ptitle">{sup ? 'Supplier Portal' : 'AP Portal'}</span><EnvLabel a={about} /></div>
+      <div className="who"><span><b>{me.fullName}</b> · {[...new Set(shownRoles.map(r => roleName(r.role)))].join(', ') || 'No role yet'}</span>
         <button className="btn sm" onClick={logout}>Sign out</button></div></header>
-    <nav className="side">
-      {folding && <div className="ntools"><button onClick={toggleAll} title={menu.all ? 'Show only the current group' : 'Open every group'}>{menu.all ? 'Collapse all' : 'Expand all'}</button></div>}
+    <nav className={`side ${openMenu && !pinned ? 'open' : ''}`} onMouseEnter={() => { clearTimeout(closeT.current); if (!pinned) setOpenMenu(true); }}
+      onMouseLeave={() => { closeT.current = setTimeout(() => setOpenMenu(false), 200); }}>
+      {!openMenu && <div className="mrail">{railItems.map(r => <button key={r.key} className={`ri ${r.on ? 'on' : ''}`} title={r.label} aria-label={r.label} onClick={r.go}>
+        {r.icon}<span className="rl">{SHORT[r.label] ?? r.label}</span>{r.n > 0 && <span className="rc">{r.n}</span>}</button>)}</div>}
+      <div className="menu">
+      {mine.length > 9 && <div className="nsearch"><input aria-label="Search the menu" placeholder="🔎 Search the menu" value={find} onChange={e => setFind(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter' && listed[0]) { go(listed[0].id); setFind(''); } if (e.key === 'Escape') setFind(''); }} /></div>}
       {groups.map(g => { const open = isOpen(g); const n = groupCount(g);
         return <div key={g}>
           {g && (folding
-            ? <button className={`grp fold ${g === cur.group ? 'cur' : ''}`} aria-expanded={open} onClick={() => toggle(g)}>
-                <span className="chev">›</span>{g}{!open && n > 0 && <span className="tag PENDING" style={{ marginLeft: 'auto' }}>{n}</span>}</button>
-            : <div className="grp">{g}</div>)}
-          {mine.filter(p => p.group === g).map(p => <button key={p.id} className={`nav ${p.id === cur.id ? 'on' : ''} ${open ? '' : 'hid'} ${g ? '' : 'top-item'}`} onClick={() => go(p.id)}>
-            {p.label}{(counts[p.id] ?? 0) > 0 && <span className="tag PENDING">{counts[p.id]}</span>}</button>)}
+            ? <button className={`grp fold ${g === cur.group ? 'cur' : ''} ${open ? 'open' : ''}`} aria-expanded={open} onClick={() => toggle(g)}>
+                <span className="gico">{ICON[g] ?? '•'}</span>{g}{!open && n > 0 && <span className="tag PENDING" style={{ marginLeft: 'auto' }}>{n}</span>}<span className="chev">⌄</span></button>
+            : <div className="grp"><span className="gico">{ICON[g] ?? '•'}</span>{g}</div>)}
+          {(() => { const items = listed.filter(p => p.group === g).map(p => <button key={p.id} tabIndex={open ? 0 : -1} className={`nav ${p.id === cur.id ? 'on' : ''} ${g ? '' : 'top-item'}`} onClick={() => { go(p.id); if (!pinned) setOpenMenu(false); }}>
+              <span>{!g && <span className="gico">{PICON[p.id] ?? ''}</span>}{p.label}</span>{(counts[p.id] ?? 0) > 0 && <span className="tag PENDING">{counts[p.id]}</span>}</button>);
+            // folding groups: the items slide open as tiles under the heading (v46g point 5)
+            return g && folding ? <div className={`subs ${open ? 'open' : ''}`} aria-hidden={!open}><div className="subs-in">{items}</div></div> : items; })()}
         </div>; })}
+      </div>
     </nav>
     <main id="main">
+      {me.readOnly && <div className="ro-banner" role="note">Auditor access – view and download only. Buttons that change data are refused.</div>}
+      <UpdateNote a={about} onClose={() => setAbout(x => x ? { ...x, showNote: false } : x)} />
+      {aboutOpen && <AboutModal a={about} onClose={() => setAboutOpen(false)} />}
+      {cur.id === 'colours' && <Colours me={me} onChange={setTheme} />}
+      {cur.id === 'apsetup' && <ApprovalSetup />}
+      {cur.id === 'preload' && <SupplierPreload meId={me.id} />}
+      {cur.id === 'recon' && <Recon canExplain={!me.readOnly && me.roles.some(r => r.role === 'AP_MANAGER' || r.role === 'ADMIN')} />}
+      {cur.id === 'advage' && <AdvanceAgeing me={me} />}
       {cur.id === 'home' && (sup ? <SupplierHome go={go} /> : <Home me={me} pending={pending} go={go} />)}
       {cur.id === 'invite' && <VendorInvite me={me} />}
       {cur.id === 'obfields' && <OnboardingFields me={me} />}
@@ -189,6 +263,7 @@ export function App() {
       {cur.id === 'onboarding' && <VendorOnboarding me={me} />}
       {cur.id === 'registration' && <SupplierRegistration />}
       {cur.id === 'vupload' && <UploadInvoices key={page} done={() => go('vinv')} />}
+      {cur.id === 'vpos' && <SupplierPos />}
       {cur.id === 'vinv' && <MyInvoices go={go} />}
       {cur.id === 'inbox' && <Bills key="inbox" me={me} scope="approvals" />}
       {cur.id === 'done' && <Bills key="done" me={me} scope="approved" />}
@@ -200,30 +275,42 @@ export function App() {
       {cur.id === 'vpay' && <SupplierPayments />}
       {cur.id === 'vadv' && <SupplierAdvances />}
       {cur.id === 'vdocs' && <CompanyDocuments />}
-      {bill ? <BillById id={bill} me={me} back={() => setBill(null)} /> : <>
-        {cur.id === 'askme' && <QuestionsToMe open={setBill} />}
-        {cur.id === 'acctq' && <AccountingPending open={setBill} />}
-        {cur.id === 'agr' && <Agreements me={me} openBill={setBill} />}
-        {cur.id === 'agrchase' && <AgreementChase me={me} openBill={setBill} />}
-        {cur.id === 'dtax' && <DirectTax me={me} open={setBill} />}
+      {/* v47h (3.75 point 1): the page a bill was opened from stays behind it (hidden) - Back returns to the same tab, filters and scroll */}
+      {bill && <BillById id={bill} me={me} from={cur.label} back={closeBill} />}
+      <div hidden={!!bill}>
+        {cur.id === 'gstr2b' && <Gstr2b me={me} openBill={openBill} />}
+        {cur.id === 'mywork' && <MyWork me={me} go={go} openBill={openBill} />}
+        {cur.id === 'askme' && <QuestionsToMe open={openBill} />}
+        {cur.id === 'acctq' && <AccountingPending open={openBill} />}
+        {cur.id === 'agr' && <Agreements me={me} openBill={openBill} />}
+        {cur.id === 'agrchase' && <AgreementChase me={me} openBill={openBill} />}
+        {cur.id === 'dtax' && <DirectTax me={me} open={openBill} />}
         {cur.id === 'docexp' && <DocExpiry me={me} />}
-        {cur.id === 'ld' && <LdMemos me={me} open={setBill} />}
-        {cur.id === 'advmine' && <MyAdvances go={go} open={setBill} />}
-        {cur.id === 'advled' && <AdvanceLedger open={setBill} />}
-        {cur.id === 'advreq' && <AdvanceRequests open={setBill} />}</>}
+        {cur.id === 'ld' && <LdMemos me={me} open={openBill} />}
+        {cur.id === 'advmine' && <MyAdvances go={go} open={openBill} />}
+        {cur.id === 'advled' && <AdvanceLedger open={openBill} />}
+        {cur.id === 'advreq' && <AdvanceRequests open={openBill} />}</div>
       {cur.id === 'ooo' && <OutOfOffice me={me} />}
       {cur.id === 'advnew' && <NewAdvance done={() => go('advmine')} />}
       {cur.id === 'recur' && <Recurring key="recur" me={me} />}
       {cur.id === 'msme' && <Bills key="msme" me={me} scope="all" kind="NONPO" msme title={['MSME 45-day tracking', 'Micro and small enterprise bills: pay within 45 days of the invoice date (Sec 43B(h), D22; Tax team to confirm the basis). Filter "MSME not yet paid" for the open ones, earliest due first.']} />}
       {cur.id === 'prov' && <Provision me={me} />}
+      {cur.id === 'polook' && <PurchaseOrders me={me} />}
+      {cur.id === 'ersun' && <ErsUnclaimed />}
       {cur.id === 'm:doc_checklist' && <DocChecklist key={cur.id} me={me} />}
       {cur.id.startsWith('m:') && cur.id !== 'm:doc_checklist' && <Masters key={cur.id} me={me} entity={cur.id.slice(2)} />}
     </main>
+    <VersionLine a={about} onOpen={() => setAboutOpen(true)} />
   </div>;
 }
 
 function Home({ me, pending, go }: { me: Me; pending: number; go: (id: string) => void }) {
   const admin = has(me, 'AP_FINANCE', 'ADMIN');
+  // v47i (3.78 point 7): Sending to Oracle card for AP
+  const [snd, setSnd] = useState<any>(null);
+  useEffect(() => { if (has(me, 'AP_FINANCE', 'AP_MANAGER', 'ADMIN')) api('/api/home/oracle-sending').then(setSnd).catch(() => setSnd(null)); }, [me]);
+  const bills = (status: string) => { try { sessionStorage.setItem('dkap.bills.status', status); } catch { /* private mode */ } go('allinv'); };
+  const hhmm = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
   return <>
     <h1>Welcome, {me.fullName.split(' ')[0]}</h1>
     <p className="sub">{has(me, 'SUPPLIER') ? 'Dorf Ketal supplier portal. Register, then submit your non-PO invoices and follow them to Oracle. Purchase orders and payments follow in the next releases.' : 'Vendor onboarding, non-PO invoices to Oracle, users and roles, masters, audit trail and Oracle read-back. PO invoices come in the next release.'}</p>
@@ -234,6 +321,12 @@ function Home({ me, pending, go }: { me: Me; pending: number; go: (id: string) =
       {has(me, 'ADMIN') && <div className="tile" onClick={() => go('users')}><span className="small">Users and roles</span><b>→</b></div>}
       {has(me, 'AP_FINANCE') && <div className="tile" onClick={() => go('onboarding')}><span className="small">Vendor onboarding</span><b>→</b></div>}
       {has(me, 'AP_FINANCE') && <div className="tile" onClick={() => go('apq')}><span className="small">AP review queue</span><b>→</b></div>}
+      {snd && <div className="tile sendcard" onClick={() => bills('POSTING')} title="Bills being sent to Oracle">
+        <span className="small">Sending to Oracle</span><b>{snd.queued + snd.running}</b>
+        <div className="small">{snd.queued} queued{snd.queued && snd.nextBatchAt ? ` · next batch ${hhmm(snd.nextBatchAt)}` : ''} · {snd.running} importing</div>
+        <div className="small"><a onClick={e => { e.stopPropagation(); bills('ORACLE_ERROR'); }} className={snd.errors ? 'bad' : ''}>{snd.errors} Oracle error{snd.errors === 1 ? '' : 's'}</a>
+          {' · '}<a onClick={e => { e.stopPropagation(); bills('IN_ORACLE'); }}>{snd.today} in Oracle today</a></div>
+        {snd.units.length > 1 && <div className="small hint">{snd.units.map((u: any) => `${u.ou} ${u.queued + u.running}`).join(' · ')}</div>}</div>}
       <div className="tile" onClick={() => go('m:employee')}><span className="small">Employee master</span><b>→</b></div>
       {has(me, 'ADMIN') && <div className="tile" onClick={() => go('audit')}><span className="small">Audit trail</span><b>→</b></div>}
     </div> : has(me, 'SUPPLIER') ? <div className="tiles"><div className="tile" onClick={() => go('registration')}><span className="small">My registration</span><b>→</b></div></div>

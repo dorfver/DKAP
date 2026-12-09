@@ -16,7 +16,9 @@ const num = (x: unknown): number | null => { if (x === null || x === undefined |
 export function isImport(d: Read): boolean {
   const cur = String(d.currency ?? 'INR').trim().toUpperCase();
   const country = String(d.supplier_country ?? '').trim().toUpperCase();
-  return !!d.is_import || !['INR', 'RS', 'RS.', '₹', ''].includes(cur) || !['', 'INDIA', 'IN'].includes(country);
+  // a supplier with an Indian GSTIN is never an import (Mitesh 25-Nov: domestic Wowtruck bills went to Direct Tax)
+  if (/^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/.test(String(d.seller_gstin ?? '').toUpperCase().trim())) return false;
+  return !!d.is_import || !['INR', 'RS', 'RS.', '₹', ''].includes(cur) || !['', 'INDIA', 'IN', 'BHARAT'].includes(country);
 }
 
 /** noRetry: a second reading cannot help (the file holds no supplier invoice). */

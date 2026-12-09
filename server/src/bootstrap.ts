@@ -10,6 +10,7 @@ import { pool, tx } from './db.js';
 import { config } from './config.js';
 import { audit } from './lib/audit.js';
 import { issueSetPasswordLink } from './routes/auth.js';
+import { addToMailAllow } from './lib/mail.js';
 
 const a = process.argv.slice(2);
 if (a.length % 2) { console.error('Give pairs: e-mail "Full name"'); process.exit(1); }
@@ -49,6 +50,9 @@ if (users === 0) {
 }
 
 await tx(async c => {
+  // v47j (3.82): outside PROD these users go on the UAT mail list first, so the set-password e-mail and login codes reach them
+  const added = await addToMailAllow(c, plan.map(p => p[0]), 'Bootstrap at install');
+  if (added.length) console.log(`Added to the UAT mail list (mail_allow_to): ${added.join(', ')}`);
   for (const [email, name, roles] of plan) {
     const id = Number((await c.query(`INSERT INTO app_user(login_id, full_name, user_type, ou_access, request_ref)
        VALUES ($1,$2,'STAFF',ARRAY[722,102,1193,1499,1801],'Bootstrap at install') RETURNING id`, [email, name])).rows[0].id);

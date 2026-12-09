@@ -1,3 +1,4 @@
+import { actorStore } from './db.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
@@ -6,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from './config.js';
 import { pool } from './db.js';
+import aboutRoutes from './routes/about.js';
 import authRoutes from './routes/auth.js';
 import userRoutes from './routes/users.js';
 import masterRoutes from './routes/masters.js';
@@ -20,10 +22,16 @@ import readingRoutes from './routes/reading.js';
 import agreementRoutes from './routes/agreements.js';
 import draftRoutes from './routes/drafts.js';
 import directTaxRoutes from './routes/directTax.js';
+import workRoutes from './routes/work.js';
+import poRoutes from './routes/po.js';
+import v47Routes from './routes/v47.js';
+import v47gRoutes from './routes/v47g.js';
 import { loadCvr } from './lib/gl.js';
 
 export async function buildApp(opts: { logger?: boolean } = {}) {
   const app = Fastify({ logger: opts.logger ?? true, trustProxy: true, bodyLimit: 1_048_576 });
+  // v45: every request carries its actor (set once the session is known) for the database change log
+  app.addHook('onRequest', (req, _reply, done) => { actorStore.run({ userId: null, ip: req.ip ?? null }, done); });
   await app.register(cookie);
   await app.register(rateLimit, { global: false });
 
@@ -56,6 +64,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
       `SELECT id, to_address, subject, body, created_at FROM mail_outbox ORDER BY id DESC LIMIT 50`)).rows);
   }
 
+  await app.register(aboutRoutes);   // v46f
   await app.register(authRoutes);
   await app.register(userRoutes);
   await app.register(masterRoutes);
@@ -70,6 +79,10 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(invoiceRoutes);
   await app.register(readingRoutes);
   await app.register(nonpoRoutes);
+  await app.register(workRoutes);
+  await app.register(poRoutes);
+  await app.register(v47Routes);   // v47
+  await app.register(v47gRoutes);  // v47g
 
   const web = resolve(config.webDir);
   if (existsSync(web)) {

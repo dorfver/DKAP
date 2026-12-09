@@ -20,6 +20,8 @@ export async function resetDb() {
 
 export async function freshApp(): Promise<FastifyInstance> {
   await resetDb();
+  // v46e: the bill tests before v46e test the one-at-a-time path ("Send now"); batch tests (v46e) switch batches on
+  await pool.query(`UPDATE setting SET value='{"enabled":false,"minutes":15}' WHERE key='oracle_batch'`);
   return buildApp({ logger: process.env.TEST_LOG === '1' });
 }
 

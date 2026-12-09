@@ -1,11 +1,13 @@
 import { DraftList, useDrafts } from '../components/Drafts';
 import { PagedRows } from '../components/Paged';
+import { DataTable, type Col } from '../components/DataTable';
+import { download, xlsxBlob } from '../lib/xlsx';
 // Rest of the non-PO scope (Mitesh 22-Nov), built to the prototype pages:
 //   AP: LD debit memos, Advance ledger & ageing, Month-end provision · Requester: New advance request, My advance requests
 //   Approver: Out of office, Questions to me · Supplier: Payments & status, Company documents, My advances
 //   Bill parts used on the review pages: documents (incl. added later), internal queries, payments, TDS / Sec 393, late-GST card.
 import { useCallback, useEffect, useState } from 'react';
-import { api, has, type Me } from '../api';
+import { api, has, type Me, ouName } from '../api';
 import { Field, Pill, Select, fileToUpload, fmtD } from '../components/Ui';
 import { Combo } from '../components/Lov';
 import { AcctPick } from '../components/AcctPick';
@@ -81,12 +83,12 @@ export function LdForm({ fixed, onDone }: { fixed?: { caseId: number; key: strin
       {fixed ? <Field label="Supplier"><input readOnly className="ro" value={fixed.supplier} /></Field>
         : d.mode === 'AGAINST'
           ? <Field label="Supplier" req><Combo items={supplierList.map(s => ({ value: `${s.caseId}:x`, label: `${s.name} (${s.number})` }))} value={d.key ? `${caseId}:x` : ''} onPick={v => setD({ ...blank, mode: 'AGAINST', key: v ?? '', reasonCode: d.reasonCode })} /></Field>
-          : <Field label="Supplier and Oracle site" req><Combo items={setup.suppliers.map(s => ({ value: `${s.caseId}:${s.vendorSiteId}`, label: `${s.name} (${s.number}) · OU ${s.orgId} · ${s.siteCode}` }))} value={d.key} onPick={v => setD({ ...d, key: v ?? '', loc: '' })} /></Field>}
+          : <Field label="Supplier and Oracle site" req><Combo items={setup.suppliers.map(s => ({ value: `${s.caseId}:${s.vendorSiteId}`, label: `${s.name} (${s.number}) · ${ouName(s.orgId)} · ${s.siteCode}` }))} value={d.key} onPick={v => setD({ ...d, key: v ?? '', loc: '' })} /></Field>}
       {d.mode === 'AGAINST' && !fixed && <Field label="Invoice / PO" req hint="Portal bills and the supplier's invoices in Oracle; type the invoice or PO number">
-        <Combo items={invs.map(x => ({ value: x.key, label: `${x.invoiceNum} · ${fmtD(x.invoiceDate)} · OU ${x.orgId}${x.poNumber ? ` · PO ${x.poNumber}` : ''} · ${x.source}${x.ldSoFar ? ` · LD so far ${inr(x.ldSoFar)}` : ''}` }))}
+        <Combo items={invs.map(x => ({ value: x.key, label: `${x.invoiceNum} · ${fmtD(x.invoiceDate)} · ${ouName(x.orgId)}${x.poNumber ? ` · PO ${x.poNumber}` : ''} · ${x.source}${x.ldSoFar ? ` · LD so far ${inr(x.ldSoFar)}` : ''}` }))}
           value={d.against} onPick={v => setD({ ...d, against: v ?? '', loc: '' })} disabled={!caseId} /></Field>}
       {d.mode === 'AGAINST' && f && <>
-        <Field label="Invoice"><input readOnly className="ro" value={`${f.invoiceNum} · ${fmtD(f.invoiceDate)} · OU ${f.orgId} (${f.source})`} /></Field>
+        <Field label="Invoice"><input readOnly className="ro" value={`${f.invoiceNum} · ${fmtD(f.invoiceDate)} · ${ouName(f.orgId)} (${f.source})`} /></Field>
         <Field label="PO number" hint={f.source === 'Oracle' ? 'Not in the Oracle read-back: type it if the debit note relates to a PO' : undefined}>
           {f.poNumber ? <input readOnly className="ro" value={f.poNumber} /> : <input value={d.poNumber} onChange={e => setD({ ...d, poNumber: e.target.value })} />}</Field>
         <Field label="Limit"><input readOnly className="ro" value={`${inr(left ?? 0)} left (${f.capBasis} ${inr(f.cap)}, debit notes so far ${inr(f.ldSoFar)})`} /></Field>
@@ -147,16 +149,17 @@ export function LdOnBill({ v, me, onDone }: { v: any; me: Me; onDone: () => void
 }
 
 /** Compact bill list used by the extra pages. */
-export function BillTable({ rows, open, empty, extra }: { rows: any[]; open?: (id: number) => void; empty: string; extra?: (r: any) => React.ReactNode }) {
-  return <div className="wrap" style={{ marginTop: 12 }}><table className="tbl"><thead><tr><th>Portal ref</th><th>Vendor</th><th>Document</th><th>Date</th><th className="num">Amount</th><th>Status</th>{extra && <th />}</tr></thead>
-    <tbody>{rows.length ? <PagedRows rows={rows} render={r => <tr key={r.id} className={open ? 'click' : ''} tabIndex={open ? 0 : undefined} onClick={() => open?.(r.id)} onKeyDown={e => e.key === 'Enter' && open?.(r.id)}>
-      <td className="mono">{r.portal_ref}</td><td>{r.supplier}</td><td>{r.doc_type} {r.invoice_num}</td><td>{fmtD(r.invoice_date)}</td><td className="num">{inr(r.total ?? r.invoice_total)}</td>
-      <td><Pill k={r.status === 'IN_ORACLE' ? 'ok' : ['REJECTED', 'ORACLE_ERROR'].includes(r.status) ? 'bad' : 'info'}>{r.statusLabel ?? r.status}</Pill></td>{extra && <td>{extra(r)}</td>}</tr>} />
-      : <tr><td colSpan={extra ? 7 : 6} className="empty">{empty}</td></tr>}</tbody></table></div>;
+export function BillTable({ rows, open, empty, extra, id = 'bills.extra' }: { rows: any[]; open?: (id: number) => void; empty: string; extra?: (r: any) => React.ReactNode; id?: string }) {
+  return <div style={{ marginTop: 12 }}><DataTable id={id} title="Bills" rows={rows} sticky={2} onRow={open ? r => open(r.id) : undefined} empty={empty} cols={[
+    { key: 'status', label: 'Status', value: r => r.statusLabel ?? r.status, render: r => <Pill k={r.status === 'IN_ORACLE' ? 'ok' : ['REJECTED', 'ORACLE_ERROR'].includes(r.status) ? 'bad' : 'info'}>{r.statusLabel ?? r.status}</Pill> },
+    { key: 'portal_ref', label: 'Portal ref', render: r => <span className="mono">{r.portal_ref}</span> }, { key: 'supplier', label: 'Vendor' },
+    { key: 'invoice_num', label: 'Document', value: r => `${r.doc_type ?? ''} ${r.invoice_num ?? ''}` }, { key: 'invoice_date', label: 'Date', date: true },
+    { key: 'total', label: 'Amount', num: true, total: true, value: r => Number(r.total ?? r.invoice_total ?? 0) },
+    ...(extra ? [{ key: 'extra', label: '', noFilter: true, value: () => '', render: extra }] : [])]} /></div>;
 }
 
 // ------------------------------------------------------------------ Advances (D32) – as in the prototype (v41, Mitesh 23-Nov)
-const ADV_BLANK = { caseId: '', orgId: '', against: 'PO', poNumber: '', agreementId: '', amount: '', neededBy: '', description: '', abgRef: '' };
+const ADV_BLANK = { caseId: '', orgId: '', against: 'PO', poNumber: '', agreementId: '', amount: '', neededBy: '', expectedInvoiceDate: '', description: '', abgRef: '' };
 export function NewAdvance({ done }: { done: () => void }) {
   const [s, setS] = useState<any>(null); const [d, setD] = useState<any>(ADV_BLANK); const [m, setM] = useState<Msg>(null);
   const [proforma, setProforma] = useState<{ fileName: string; mime: string; base64: string } | null>(null);
@@ -172,7 +175,7 @@ export function NewAdvance({ done }: { done: () => void }) {
     api<any[]>('/api/lov/agreement').then(l => setAgrs(l.filter(x => x.attrs.supplierNumber === sup?.number && String(x.attrs.orgId) === d.orgId))).catch(() => {});
   }, [d.caseId, d.orgId, sup?.number]);
   const body = () => ({ ...d, caseId: sup?.caseId ?? null, supplierNumber: sup && !sup.caseId ? sup.number : null, orgId: Number(d.orgId), amount: Number(d.amount) || 0, agreementId: d.agreementId ? Number(d.agreementId) : null,
-    poNumber: d.poNumber || null, neededBy: d.neededBy || null, abgRef: d.abgRef || null });
+    poNumber: d.poNumber || null, neededBy: d.neededBy || null, abgRef: d.abgRef || null, expectedInvoiceDate: d.expectedInvoiceDate || null });
   useEffect(() => {
     if (!sup || !d.orgId || !(Number(d.amount) > 0)) { setPv(null); return; }
     const t = setTimeout(() => api('/api/advances/preview', { ...body(), hasProforma: !!proforma }).then(setPv).catch(() => setPv(null)), 400);
@@ -196,7 +199,7 @@ export function NewAdvance({ done }: { done: () => void }) {
       <div>
         <div className="card"><div className="form">
           <Field label="Operating unit" req><Select value={d.orgId} onChange={v => setD({ ...d, orgId: v, caseId: '', poNumber: '', agreementId: '' })}
-            options={ous.map(o => { const r = s.rights.find((x: any) => String(x.orgId) === o); return { value: o, label: `${r?.ouName ?? `OU ${o}`}${r?.limit ? ` (up to ${inr(r.limit)})` : ''}` }; })} /></Field>
+            options={ous.map(o => { const r = s.rights.find((x: any) => String(x.orgId) === o); return { value: o, label: `${r?.ouName ?? ouName(o)}${r?.limit ? ` (up to ${inr(r.limit)})` : ''}` }; })} /></Field>
           <Field label="Supplier" req hint={sup && !sup.portal ? 'Not on the portal: the advance is paid on its Oracle site' : undefined}><Combo items={s.suppliers.filter((x: any) => String(x.orgId) === d.orgId).map((x: any) => ({ value: x.key, label: `${x.name} · ${x.number}${x.portal ? '' : ' · Oracle'}` }))}
             value={d.caseId} onPick={v => setD({ ...d, caseId: v ?? '', poNumber: '', agreementId: '' })} disabled={!d.orgId} /></Field>
           <Field label="Against" req><Select placeholder={null} value={d.against} onChange={v => setD({ ...d, against: v, poNumber: '', agreementId: '' })}
@@ -210,6 +213,8 @@ export function NewAdvance({ done }: { done: () => void }) {
                 <Combo items={agrs.map(x => ({ value: x.code, label: x.meaning }))} value={d.agreementId} disabled={!d.caseId} onPick={v => setD({ ...d, agreementId: v ?? '' })} /></Field>}
           <Field label="Advance amount (₹)" req><input inputMode="decimal" placeholder="e.g. 50000" value={d.amount} onChange={e => setD({ ...d, amount: e.target.value })} /></Field>
           <Field label="Needed by"><input type="date" value={d.neededBy} min={today()} onChange={e => setD({ ...d, neededBy: e.target.value })} /></Field>
+          {/* v47 (3.50): reminders 7 days before, on the date and weekly after it; a new advance while one is overdue needs the AP Manager and the AVP / VP Finance */}
+          <Field label="Supplier's invoice expected by" req hint="The date the supplier's invoice should come in; the supplier sees it as &quot;Invoice due by&quot;"><input type="date" value={d.expectedInvoiceDate ?? ''} min={today()} onChange={e => setD({ ...d, expectedInvoiceDate: e.target.value })} /></Field>
           <Field label="Reason / purpose" req><input placeholder="Why the advance is needed" value={d.description} maxLength={300} onChange={e => setD({ ...d, description: e.target.value })} /></Field>
           <Field label={d.against === 'NONPO' ? 'Proforma invoice (PI), if available' : 'Proforma / quotation (mandatory)'} req={d.against !== 'NONPO'}><span className="prow" style={{ gap: 8 }}>
             <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={async e => { const f = e.target.files?.[0]; setProforma(f ? await fileToUpload(f) : null); }} />
@@ -242,14 +247,21 @@ const advStatus = (r: any) => r.status === 'IN_ORACLE' ? (r.paid ? <Pill k="info
 const ageing = (r: any) => r.alert ? <Pill k={r.ageDays >= 180 ? 'bad' : 'warn'}>{r.alert}</Pill> : r.ageDays != null ? <span className="small">{r.ageDays} days</span> : null;
 /** Prototype columns: Request · Oracle no. · Supplier · Against · Advance · TDS · Applied · Remaining · Paid on · Status */
 function AdvTable({ rows, open, who }: { rows: any[]; open?: (id: number) => void; who: 'ap' | 'mine' | 'supplier' }) {
-  return <div className="wrap" style={{ marginTop: 12 }}><table className="tbl"><thead><tr><th>Request</th><th>Oracle no.</th>{who !== 'supplier' && <th>Supplier</th>}{who === 'ap' && <th>Requested by</th>}<th>Against</th>
-    <th className="num">Advance</th><th className="num">TDS</th><th className="num">Applied</th><th className="num">Remaining</th><th>Paid on</th><th>Status</th>{who === 'ap' && <th>Ageing</th>}</tr></thead>
-    <tbody>{rows.length ? <PagedRows rows={rows} render={r => <tr key={r.id} className={open ? 'click' : ''} onClick={() => open?.(r.id)}>
-      <td className="mono">{r.portal_ref}</td><td className="mono">{r.status === 'IN_ORACLE' ? r.invoice_num : '—'}</td>{who !== 'supplier' && <td>{r.supplier}</td>}{who === 'ap' && <td>{r.requester}</td>}
-      <td>{r.against_kind === 'AGREEMENT' ? <>Agreement <span className="mono">{r.agreement_no}</span></> : r.po_number ? <>PO <span className="mono">{r.po_number}</span></> : r.purpose}</td>
-      <td className="num">{inr(r.total)}</td><td className="num small">{r.status === 'IN_ORACLE' ? 'in Oracle' : 'set by AP'}</td><td className="num small">from Oracle later</td>
-      <td className="num"><b>{inr(r.paid ?? 0)}</b></td><td>{r.paid_on ? fmtD(r.paid_on) : '—'}{r.utr && <div className="small mono">{r.utr}</div>}</td><td>{advStatus(r)}</td>{who === 'ap' && <td>{ageing(r)}</td>}</tr>} />
-      : <tr><td colSpan={12} className="empty">No advances.</td></tr>}</tbody></table></div>;
+  const cols: Col<any>[] = [
+    { key: 'status', label: 'Status', value: r => r.status, render: r => advStatus(r) },
+    { key: 'portal_ref', label: 'Request', render: r => <span className="mono">{r.portal_ref}</span> },
+    { key: 'invoice_num', label: 'Oracle no.', value: r => r.status === 'IN_ORACLE' ? r.invoice_num : '' },
+    ...(who !== 'supplier' ? [{ key: 'supplier', label: 'Supplier' }] : []), ...(who === 'ap' ? [{ key: 'requester', label: 'Requested by' }] : []),
+    { key: 'against', label: 'Against', value: r => r.against_kind === 'AGREEMENT' ? `Agreement ${r.agreement_no}` : r.po_number ? `PO ${r.po_number}` : r.purpose },
+    { key: 'total', label: 'Advance', num: true, total: true },
+    { key: 'tds', label: 'TDS', value: r => r.status === 'IN_ORACLE' ? 'in Oracle' : 'set by AP' },
+    // v47 (3.50 / 3.52): what is still to be covered by an invoice (Oracle V56), and by when the invoice is expected
+    { key: 'left_to_apply', label: 'Not yet covered', num: true, value: r => r.status === 'IN_ORACLE' && r.paid ? Number(r.left_to_apply ?? 0) : null },
+    { key: 'expected_invoice_date', label: who === 'supplier' ? 'Invoice due by' : 'Invoice expected', date: true },
+    { key: 'paid', label: 'Paid', num: true, total: true, value: r => Number(r.paid ?? 0) },
+    { key: 'paid_on', label: 'Paid on', date: true, render: r => <>{r.paid_on ? fmtD(r.paid_on) : '—'}{r.utr && <div className="small mono">{r.utr}</div>}</> },
+    ...(who === 'ap' ? [{ key: 'ageDays', label: 'Ageing', render: (r: any) => ageing(r) }] : [])];
+  return <div style={{ marginTop: 12 }}><DataTable id={`adv.${who}`} title="Advances" rows={rows} cols={cols} sticky={2} onRow={open ? r => open(r.id) : undefined} empty="No advances." /></div>;
 }
 export function MyAdvances({ go, open }: { go: (p: string) => void; open: (id: number) => void }) {
   const [rows, setRows] = useState<any[]>([]); const [q, setQ] = useState('');
@@ -277,7 +289,7 @@ export function AdvanceLedger({ open }: { open: (id: number) => void }) {
   const FL: Record<string, [string, (r: any) => boolean]> = { all: ['All', () => true], open: ['To approve / send', r => ['PENDING_APPROVAL', 'AP_REVIEW', 'ORACLE_ERROR'].includes(r.status)],
     paid: ['Paid', r => !!r.paid_on], old: ['90+ days', r => (r.ageDays ?? 0) >= 90] };
   const list = rows.filter(FL[f][1]);
-  return <><div className="head"><div><h1>Advance ledger &amp; ageing</h1><p className="sub">Every supplier advance: approval, Oracle prepayment, payment (UTR) and age since payment. 90 and 180 days flag advances that may still be unapplied; application to the final invoice is done in Oracle (shown here once the read-back carries it).</p></div></div>
+  return <><div className="head"><div><h1>Advance ledger</h1><p className="sub">Every supplier advance raised on the portal: approval, Oracle prepayment, payment (UTR), what is not yet covered by an invoice and when the invoice is expected. Advances are applied in the Oracle Invoice Workbench (the bill page shows the open advances and My work reminds AP); ageing and closing: Advances › Advance ageing &amp; closing.</p></div></div>
     <div className="vf" role="group" aria-label="Filter">{Object.entries(FL).map(([k, [l, fn]]) => <button key={k} aria-pressed={f === k} onClick={() => setF(k)}>{l} ({rows.filter(fn).length})</button>)}</div>
     <dl className="kv kv2" style={{ marginTop: 10 }}><div><dt>Paid, open</dt><dd>{inr(rows.filter(r => r.paid_on).reduce((a, r) => a + r.total, 0))}</dd></div>
       <div><dt>90+ days</dt><dd>{inr(rows.filter(r => (r.ageDays ?? 0) >= 90).reduce((a, r) => a + r.total, 0))}</dd></div></dl>
@@ -286,7 +298,7 @@ export function AdvanceLedger({ open }: { open: (id: number) => void }) {
 export function SupplierAdvances() {
   const [rows, setRows] = useState<any[]>([]);
   useEffect(() => { api<any[]>('/api/supplier/advances').then(setRows).catch(() => {}); }, []);
-  return <><div className="head"><div><h1>My advances</h1><p className="sub">Advances Dorf Ketal booked for you and their payment.</p></div></div><AdvTable rows={rows} who="supplier" /></>;
+  return <><div className="head"><div><h1>My advances</h1><p className="sub">Advances Dorf Ketal booked for you and their payment. "Invoice due by" is the date your invoice for the advance is expected; please submit it on the portal by then.</p></div></div><AdvTable rows={rows} who="supplier" /></>;
 }
 
 // ------------------------------------------------------------------ Month-end provision (I26)
@@ -305,11 +317,11 @@ export function Provision({ me }: { me: Me }) {
     <div className="card prow" style={{ gap: 10, alignItems: 'end' }}>
       <div><Field label="Cut-off date"><input type="date" value={cut} onChange={e => setCut(e.target.value)} /></Field></div>
       {ap && <button className="btn" disabled={busy} onClick={() => run(() => api('/api/provisions', { cutOff: cut }), 'Lines taken for the cut-off')}>Open / refresh</button>}
-      <div style={{ flex: 1 }} /><div className="small">Earlier: {runs.map(r => <button key={r.id} className="btn sm ghost" onClick={() => run(() => api(`/api/provisions/${r.id}`))}>{fmtD(r.cut_off)} · step {r.step}</button>)}</div></div>
+      <div style={{ flex: 1 }} /><div className="small">Earlier: {runs.map(r => <button key={r.id} className="btn sm ghost" onClick={() => run(() => api(`/api/provisions/${r.id}`))}>{r.ref ? `${r.ref} · ` : ''}{fmtD(r.cut_off)} · step {r.step}</button>)}</div></div>
     {v && <>
       <div className="steps" style={{ marginTop: 12 }}>{STEPS.map((s, n) => <button key={s} disabled className={n < v.step + 1 && n <= v.step ? 'done' : ''} aria-current={n === v.step + 1 ? 'step' : undefined}>{s}</button>)}</div>
-      <div className="card"><div className="sec-title"><h3>Cut-off {fmtD(v.cut_off)}: {v.lines.filter((l: any) => !l.removed).length} lines, {inr(v.total)}</h3>
-        <span className="small">{byOu.map(([o, a]: any) => `OU ${o}: ${inr(a)}`).join(' · ')}</span></div>
+      <div className="card"><div className="sec-title"><h3>{v.ref ? <span className="mono">{v.ref} · </span> : null}Cut-off {fmtD(v.cut_off)}: {v.lines.filter((l: any) => !l.removed).length} lines, {inr(v.total)}</h3>
+        <span className="small">{byOu.map(([o, a]: any) => `${ouName(o)}: ${inr(a)}`).join(' · ')}</span></div>
         <dl className="kv kv2"><div><dt>Month closed by</dt><dd>{v.closed_name ?? '—'}</dd></div><div><dt>Finalised by</dt><dd>{v.finalised_name ?? '—'}</dd></div>
           <div><dt>Sent by</dt><dd>{v.sent_name ?? '—'}</dd></div><div><dt>GL groups</dt><dd className="mono">{Object.entries(v.gl_groups ?? {}).map(([o, g]) => `${o}: ${g}`).join(' · ') || '—'}</dd></div>
           <div><dt>Journal Import requests</dt><dd className="mono">{Object.entries(v.gl_requests ?? {}).map(([o, r]) => `${o}: ${r}`).join(' · ') || '—'}</dd></div></dl>
@@ -334,11 +346,11 @@ export function Provision({ me }: { me: Me }) {
                 <td className="small">{j ? (j.reverse === 'Y' ? (j.reversePeriod ?? 'Yes') : 'No') : ''}</td>
                 <td className="num">{j ? inr(Number(j.dr)) : ''}</td><td className="num">{j ? inr(Number(j.cr)) : ''}</td></tr>);
             })}</tbody></table></div>}</>}
-        {v.log?.length > 0 && <div className="log" style={{ marginTop: 10 }}>{v.log.map((x: any, i: number) => <div key={i}>{new Date(x.at).toLocaleString('en-IN')} · OU {x.org} · {x.status} · {x.message}</div>)}</div>}
+        {v.log?.length > 0 && <div className="log" style={{ marginTop: 10 }}>{v.log.map((x: any, i: number) => <div key={i}>{new Date(x.at).toLocaleString('en-IN')} · {ouName(x.org)} · {x.status} · {x.message}</div>)}</div>}
       </div>
       <div className="wrap"><table className="tbl"><thead><tr><th>OU</th><th>Supplier</th><th>Document</th><th>Date</th><th>Stage</th><th>Line</th><th>Dr account</th><th>Accounting</th><th className="num">Provision</th><th /></tr></thead>
         <tbody>{v.lines.length ? v.lines.map((l: any) => <tr key={l.id} style={l.removed ? { opacity: .5, textDecoration: 'line-through' } : undefined}>
-          <td>{l.org_id}</td><td>{l.supplier_name}</td><td>{l.document}</td><td>{fmtD(l.doc_date)}</td><td>{l.stage}</td><td className="small">{l.line_ref ?? ''}</td>
+          <td>{ouName(l.org_id)}</td><td>{l.supplier_name}</td><td>{l.document}</td><td>{fmtD(l.doc_date)}</td><td>{l.stage}</td><td className="small">{l.line_ref ?? ''}</td>
           <td className="mono small">{ap && v.step === 1 && !l.removed ? <AcctInput value={l.account} onSave={a => run(() => api(`/api/provisions/${v.id}/lines/${l.id}`, { removed: false, account: a }))} />
             : l.account ?? <span style={{ color: 'var(--fail)' }}>no account</span>}</td>
           <td className="small">{({ FINAL: <Pill k="ok">Finalised by AP</Pill>, PROPOSED: <Pill k="warn">Proposed</Pill>, PENDING: <Pill k="bad">Pending</Pill>, AGREEMENT: <Pill>Agreement</Pill> } as any)[l.acct_status] ?? ''}</td>
@@ -379,7 +391,7 @@ export function OutOfOffice({ me }: { me: Me }) {
     </div><div className="prow" style={{ marginTop: 10 }}><button className="btn primary" disabled={!d.delegateId} onClick={save}>Set out of office</button>
       <button className="btn ghost" onClick={() => setD({ delegateId: '', from: today(), to: today(), reason: '' })}>Cancel</button></div></div>}
     <div className="wrap" style={{ marginTop: 12 }}><table className="tbl"><thead><tr><th>Approver</th><th>Delegate</th><th>From</th><th>To</th><th>Reason</th><th>Status</th><th /></tr></thead>
-      <tbody>{rows.length ? <PagedRows rows={rows} render={r => <tr key={r.id}><td>{r.owner}</td><td>{r.delegate}</td><td>{fmtD(r.from)}</td><td>{fmtD(r.to)}</td><td>{r.reason}</td>
+      <tbody>{rows.length ? <PagedRows rows={rows} render={r => <tr key={r.id}><td>{r.owner}<div className="small mono">{r.ref}</div></td><td>{r.delegate}</td><td>{fmtD(r.from)}</td><td>{fmtD(r.to)}</td><td>{r.reason}</td>
         <td><Pill k={r.status === 'ACTIVE' ? 'info' : ''}>{r.status.toLowerCase()}</Pill></td>
         <td>{r.status === 'ACTIVE' && (r.ownerId === me.id || has(me, 'AP_FINANCE')) && <button className="btn sm ghost" onClick={() => end(r.id)}>End</button>}</td></tr>} />
         : <tr><td colSpan={7} className="empty">No out-of-office periods.</td></tr>}</tbody></table></div>
@@ -402,23 +414,49 @@ export function QuestionsToMe({ open }: { open: (id: number) => void }) {
   </>;
 }
 
-// ------------------------------------------------------------------ Supplier: Payments & status, Company documents
+// ------------------------------------------------------------------ Supplier: Payments (v44 item 15) and invoice status, Company documents
 export function SupplierPayments() {
-  const [v, setV] = useState<any>(null); const [q, setQ] = useState('');
-  useEffect(() => { api('/api/supplier/payments').then(setV).catch(() => setV({ invoices: [] })); }, []);
-  if (!v) return null;
-  const list = v.invoices.filter((r: any) => !q || r.invoiceNum.toLowerCase().includes(q.toLowerCase()) || r.payments.some((p: any) => (p.utr ?? '').includes(q)));
+  const [v, setV] = useState<any>(null); const [checks, setChecks] = useState<any[] | null>(null); const [tab, setTab] = useState<'pay' | 'inv'>('pay');
+  useEffect(() => {
+    api('/api/supplier/payments').then(setV).catch(() => setV({ invoices: [] }));
+    api<any[]>('/api/supplier/payment-list').then(setChecks).catch(() => setChecks([]));
+  }, []);
+  if (!v || !checks) return null;
+  const advice = (c: any) => window.open(`/api/payments/${c.checkId}/advice`, '_blank', 'noopener');
+  const adviceXlsx = (c: any) => download(xlsxBlob(`Payment ${c.voucher}`, ['Payment', 'Payment date', 'UTR', 'Document', 'Document date', 'Kind', 'Document amount', 'Settled in this payment'],
+    [...c.invoices.map((x: any) => [c.voucher, new Date(c.date), c.utr ?? '', x.invoiceNum, x.invoiceDate ? new Date(x.invoiceDate) : '', x.kind, x.invoiceAmount, x.paid]),
+     ['', '', '', '', '', 'Net paid', '', c.total]]), `Payment_advice_${String(c.voucher).replace(/[^\w-]+/g, '_')}.xlsx`);
+  const payCols: Col<any>[] = [
+    { key: 'date', label: 'Payment date', date: true }, { key: 'voucher', label: 'Payment no.', nowrap: true },
+    { key: 'method', label: 'Method' }, { key: 'utr', label: 'UTR', render: c => c.utr ? <span className="mono">{c.utr}</span> : <span className="small">after bank reconciliation</span> },
+    { key: 'valueDate', label: 'Value date', date: true, hidden: true },
+    { key: 'n', label: 'Invoices', value: c => c.invoices.filter((x: any) => x.kind === 'Invoice').length },
+    { key: 'invoicesPaid', label: 'Invoices settled', num: true, total: true }, { key: 'deducted', label: 'TDS / deductions', num: true, total: true },
+    { key: 'total', label: 'Net paid', num: true, total: true },
+    { key: 'act', label: 'Payment advice', noFilter: true, value: () => '', render: c => <span className="nw">
+      <button className="btn ghost sm" onClick={e => { e.stopPropagation(); advice(c); }}>PDF</button> <button className="btn ghost sm" onClick={e => { e.stopPropagation(); adviceXlsx(c); }}>Excel</button></span> },
+  ];
+  const invCols: Col<any>[] = [
+    { key: 'status', label: 'Status', render: r => <Pill k={r.status === 'Paid' ? 'ok' : r.status.startsWith('On hold') ? 'warn' : 'info'}>{r.status}</Pill> },
+    { key: 'invoiceNum', label: 'Invoice', value: r => `${r.type === 'STANDARD' ? '' : `${String(r.type).toLowerCase()} `}${r.invoiceNum}`, render: r => <>{r.type === 'STANDARD' ? '' : `${String(r.type).toLowerCase()} `}{r.invoiceNum}{r.portalRef && <div className="small mono">{r.portalRef}</div>}</> },
+    { key: 'invoiceDate', label: 'Date', date: true }, { key: 'amount', label: 'Amount', num: true, total: true }, { key: 'dueDate', label: 'Due', date: true },
+    { key: 'paid', label: 'Paid', num: true, total: true }, { key: 'remaining', label: 'Balance', num: true, total: true },
+    // v47 (D19): GST held while the invoice is not in Dorf Ketal's GSTR-2B, released once it is
+    { key: 'gst', label: 'GST', value: r => r.gst ?? '', render: r => r.gst ? <Pill k={r.gst === 'GST released' ? 'ok' : 'warn'}>{r.gst}</Pill> : '' },
+    { key: 'utr', label: 'Payments (date · amount · UTR)', value: r => r.payments.map((p: any) => `${p.date ?? ''} ${p.amount} ${p.utr ?? ''}`).join(' '),
+      render: r => r.payments.length ? r.payments.map((p: any, i: number) => <div key={i} className="small">{fmtD(p.date)} · {inr(p.amount)} · {p.utr ?? 'UTR after bank reconciliation'}</div>) : '—' },
+  ];
   return <>
-    <div className="head"><div><h1>Payments &amp; status</h1><p className="sub">Your invoices in Dorf Ketal's books (Oracle) and the payments against them, with the bank UTR once the payment is reconciled.</p></div></div>
-    <div className="filters"><div className="fld wide"><label>Invoice or UTR</label><input value={q} onChange={e => setQ(e.target.value)} /></div><span className="small cnt">{list.length} invoices</span></div>
+    <div className="head"><div><h1>Payments</h1><p className="sub">Every payment Dorf Ketal made to you, with the invoices it settled and what was deducted (TDS, debit notes), and the status of each of your invoices in Dorf Ketal's books (Oracle). The bank UTR shows once the payment is reconciled.</p></div></div>
     <dl className="kv kv2"><div><dt>Outstanding</dt><dd>{inr(v.invoices.reduce((a: number, r: any) => a + r.remaining, 0))}</dd></div>
-      <div><dt>Paid</dt><dd>{inr(v.invoices.reduce((a: number, r: any) => a + r.paid, 0))}</dd></div></dl>
-    <div className="wrap" style={{ marginTop: 12 }}><table className="tbl"><thead><tr><th>Invoice</th><th>Date</th><th className="num">Amount</th><th>Due</th><th>Status</th><th>Payments (date · amount · UTR)</th></tr></thead>
-      <tbody>{list.length ? <PagedRows rows={list} render={(r: any) => <tr key={r.invoiceNum + r.invoiceDate}><td>{r.type === 'STANDARD' ? '' : `${r.type.toLowerCase()} `}{r.invoiceNum}{r.portalRef && <div className="small mono">{r.portalRef}</div>}</td>
-        <td>{fmtD(r.invoiceDate)}</td><td className="num">{inr(r.amount)}</td><td>{fmtD(r.dueDate)}</td>
-        <td><Pill k={r.status === 'Paid' ? 'ok' : r.status.startsWith('On hold') ? 'warn' : 'info'}>{r.status}</Pill></td>
-        <td className="small">{r.payments.length ? r.payments.map((p: any, i: number) => <div key={i}>{fmtD(p.date)} · {inr(p.amount)} · {p.utr ?? 'UTR after bank reconciliation'}</div>) : '—'}</td></tr>} />
-        : <tr><td colSpan={6} className="empty">No invoices in Oracle yet.</td></tr>}</tbody></table></div>
+      <div><dt>Paid</dt><dd>{inr(checks.reduce((a: number, c: any) => a + c.total, 0))}</dd></div></dl>
+    <div className="chips" style={{ margin: '12px 0' }}><span className={`chip ${tab === 'pay' ? 'on' : ''}`} onClick={() => setTab('pay')}>Payments ({checks.length})</span>
+      <span className={`chip ${tab === 'inv' ? 'on' : ''}`} onClick={() => setTab('inv')}>Invoices ({v.invoices.length})</span></div>
+    {tab === 'pay' ? <DataTable id="vpay.checks" title="Payments" rows={checks} cols={payCols} sticky={2} rowKey={c => c.checkId} empty="No payments yet."
+        expand={c => <table className="tbl"><thead><tr><th>Document</th><th>Date</th><th>Kind</th><th className="num">Document amount</th><th className="num">Settled in this payment</th></tr></thead>
+          <tbody>{c.invoices.map((x: any, i: number) => <tr key={i}><td>{x.invoiceNum}{x.portalRef && <span className="small mono"> {x.portalRef}</span>}</td><td>{fmtD(x.invoiceDate)}</td><td>{x.kind}</td>
+            <td className="num">{inr(x.invoiceAmount)}</td><td className="num">{inr(x.paid)}</td></tr>)}</tbody></table>} />
+      : <DataTable id="vpay.invoices" title="Invoices" rows={v.invoices} cols={invCols} sticky={2} rowKey={r => `${r.invoiceNum}|${r.invoiceDate}`} empty="No invoices in Oracle yet." />}
   </>;
 }
 const DOC_KINDS = ['PAN', 'GST certificate', 'MSME certificate', 'Cancelled cheque', 'Bank letter', 'Lower TDS certificate', 'Agreement', 'Other'];
@@ -435,7 +473,7 @@ export function CompanyDocuments() {
       <div style={{ flex: 1 }}><Field label="Note"><input value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. valid till 31-Mar-2028" /></Field></div>
       <label className={`btn ${kind ? '' : 'disabled'}`}>Upload file<input type="file" hidden disabled={!kind} accept=".pdf,.jpg,.jpeg,.png" onChange={e => { const f = e.target.files?.[0]; if (f) up(f); e.target.value = ''; }} /></label></div>
     <div className="wrap" style={{ marginTop: 12 }}><table className="tbl"><thead><tr><th>Document</th><th>File</th><th>Uploaded</th><th>Status</th></tr></thead>
-      <tbody>{rows.length ? <PagedRows rows={rows} render={r => <tr key={r.id}><td>{String(r.kind).replace(/^UPDATE:/, '')}</td><td><a href={`/api/supplier/documents/${r.id}`} target="_blank" rel="noreferrer">{r.file_name}</a></td>
+      <tbody>{rows.length ? <PagedRows rows={rows} render={r => <tr key={r.id}><td>{String(r.kind).replace(/^UPDATE:/, '')}{r.ref && <div className="small mono">{r.ref}</div>}</td><td><a href={`/api/supplier/documents/${r.id}`} target="_blank" rel="noreferrer">{r.file_name}</a></td>
         <td>{fmtD(r.uploaded_at)}</td><td>{r.pending ? <Pill k="info">With Finance</Pill> : <Pill k="ok">On file</Pill>}</td></tr>} />
         : <tr><td colSpan={4} className="empty">No documents.</td></tr>}</tbody></table></div>
   </>;
@@ -450,9 +488,11 @@ export function DocsCard({ v, url, onAdded, required }: { v: any; url: string; o
   return <div className="card"><h3>Documents</h3>
     <table className="tbl"><thead><tr><th>Document</th><th>File</th><th>Added</th><th>Note</th></tr></thead><tbody>
       {(v.docs ?? []).map((d: any) => <tr key={d.id}><td>{d.kind === 'INVOICE' || !d.kind ? 'Invoice copy' : d.doc_name ?? (d.kind === 'LATER' ? 'Added later' : 'Supporting')}</td>
-        <td><a href={`/api/invoices/docs/${d.id}`} target="_blank" rel="noreferrer">{d.file_name}</a></td><td className="small">{fmtD(d.uploaded_at)}{d.uploaded_by ? ` · ${d.uploaded_by}` : ''}</td><td className="small">{d.note ?? ''}</td></tr>)}</tbody></table>
+        <td><a href={`/api/invoices/docs/${d.id}`} target="_blank" rel="noreferrer">{d.file_name}</a>{d.ref && <div className="small mono">{d.ref}</div>}</td><td className="small">{fmtD(d.uploaded_at)}{d.uploaded_by ? ` · ${d.uploaded_by}` : ''}</td><td className="small">{d.note ?? ''}</td></tr>)}</tbody></table>
     {required && required.length > 0 && <div style={{ marginTop: 8 }}><b className="small">Checklist for this account (D35)</b>
-      {required.map((r: any) => <div key={r.document} className="small">{have.includes(r.document) ? '✓' : r.level === 'M' ? '✗' : '•'} {r.document} <span className="hint">({r.level === 'M' ? 'mandatory' : 'warning only'})</span></div>)}</div>}
+      {required.map((r: any) => { const ok = r.attached ?? have.includes(r.document);
+        return <div key={r.document} className="prow small" style={{ gap: 8, margin: '3px 0' }}>{ok ? '✓' : r.level === 'M' ? '✗' : '•'} {r.document} <span className="hint">({r.level === 'M' ? 'mandatory' : 'warning only'} – Masters › Document checklist)</span>
+          {!ok && url.startsWith('/api/invoices/') && <button className="btn sm ghost" onClick={() => api(url.replace(/\/docs$/, '/docs/in-file'), { docName: r.document }).then(onAdded).catch(e => alert(e.message))}>It is in the invoice file</button>}</div>; })}</div>}
     <div className="prow" style={{ marginTop: 10, gap: 8, alignItems: 'end' }}>
       <div style={{ minWidth: 200 }}><Field label="Document name">{required?.length ? <Select value={name} onChange={setName} options={[...required.map((r: any) => r.document), 'Other']} /> : <input value={name} onChange={e => setName(e.target.value)} />}</Field></div>
       <div style={{ flex: 1 }}><Field label="Note"><input value={note} onChange={e => setNote(e.target.value)} /></Field></div>
@@ -466,7 +506,7 @@ export function QueriesCard({ v, me, onDone }: { v: any; me: Me; onDone: (r: any
   useEffect(() => { api<any[]>('/api/dk-people').then(setPeople).catch(() => {}); }, []);
   const ask = async () => { setErr(null); try { onDone(await api(`/api/invoices/${v.id}/queries`, { toUserId: Number(to), question: q })); setTo(''); setQ(''); } catch (e: any) { setErr(e.message); } };
   return <div className="card"><h3>Internal questions</h3><p className="hint">To a Dorf Ketal colleague; the supplier does not see these.</p>
-    {(v.queries ?? []).map((x: any) => <div key={x.id} className="small" style={{ margin: '6px 0' }}><b>{x.asked_by} → {x.asked_to}</b>: {x.question}
+    {(v.queries ?? []).map((x: any) => <div key={x.id} className="small" style={{ margin: '6px 0' }}>{x.ref && <span className="mono">{x.ref} · </span>}<b>{x.asked_by} → {x.asked_to}</b>: {x.question}
       <div>{x.answer ? <>↳ {x.answer}</> : <span className="hint">waiting for the answer</span>}</div></div>)}
     <div className="prow" style={{ gap: 8, alignItems: 'end', marginTop: 8 }}>
       <div style={{ minWidth: 220 }}><Field label="Ask"><Combo items={people.filter(p => p.id !== me.id).map(p => ({ value: String(p.id), label: `${p.name}${p.department ? ` · ${p.department}` : ''}` }))} value={to} onPick={x => setTo(x ?? '')} /></Field></div>
@@ -475,18 +515,29 @@ export function QueriesCard({ v, me, onDone }: { v: any; me: Me; onDone: (r: any
     {err && <div className="msg err">{err}</div>}</div>;
 }
 
-/** Oracle invoice, payments and UTR on a bill (V7 / point 21). */
+/** Oracle invoice, payments and UTR on a bill (V7 / point 21); v44 item 14: TDS, debit notes and the balance after each payment. */
 export function PaymentsCard({ v }: { v: any }) {
   if (!v.oracle && !v.payments?.length && !v.deductions?.length) return null;
+  const tds = (v.tdsApplied ?? []).reduce((a: number, t: any) => a + (t.tax || 0), 0);
+  const dn = (v.deductions ?? []).filter((x: any) => x.status === 'Booked').reduce((a: number, x: any) => a + x.total, 0);
+  const amount = v.oracle?.amount ?? v.total; let paid = 0;
   return <div className="card"><h3>Oracle and payment</h3>
+    {v.oracle && <dl className="kv kv2"><div><dt>Oracle invoice</dt><dd>{v.oracle.invoiceNum}</dd></div><div><dt>Due</dt><dd>{fmtD(v.oracle.dueDate)}</dd></div>
+      <div><dt>Invoice amount</dt><dd>{inr(amount)}</dd></div>
+      <div><dt>TDS deducted</dt><dd>{v.tdsApplied === null || v.tdsApplied === undefined ? <span className="small">read from Oracle after validation</span> : inr(tds)}
+        {v.tdsApplied?.length > 0 && <div className="small">{v.tdsApplied.map((t: any) => `${t.section ?? '—'}: ${inr(t.tax)}`).join(' · ')}</div>}</dd></div>
+      <div><dt>Debit notes</dt><dd>{inr(dn)}</dd></div>
+      <div><dt>Paid</dt><dd>{inr(v.oracle.paid)}</dd></div><div><dt>Balance (Oracle)</dt><dd><b>{inr(v.oracle.remaining)}</b></dd></div></dl>}
     {v.deductions?.length > 0 && <><p className="small">Debit notes Dorf Ketal raised against this invoice (deducted from the payment):</p>
       <table className="tbl" style={{ marginBottom: 8 }}><thead><tr><th>Debit note</th><th>Date</th><th>Reason</th><th className="num">Amount</th><th className="num">GST</th><th className="num">Total</th><th>Status</th></tr></thead>
         <tbody>{v.deductions.map((x: any) => <tr key={x.num}><td className="mono">{x.num}</td><td>{fmtD(x.date)}</td><td>{x.reason}<div className="small">{x.note}</div></td>
           <td className="num">{inr(x.amount)}</td><td className="num">{inr(x.gst)}</td><td className="num">{inr(x.total)}</td><td>{x.status}</td></tr>)}</tbody></table></>}
-    {v.oracle && <dl className="kv kv2"><div><dt>Oracle invoice</dt><dd>{v.oracle.invoiceNum}</dd></div><div><dt>Due</dt><dd>{fmtD(v.oracle.dueDate)}</dd></div>
-      <div><dt>Paid</dt><dd>{inr(v.oracle.paid)}</dd></div><div><dt>Remaining</dt><dd>{inr(v.oracle.remaining)}</dd></div></dl>}
-    {v.payments?.length > 0 && <table className="tbl" style={{ marginTop: 8 }}><thead><tr><th>Payment</th><th>Date</th><th className="num">Amount</th><th>Method</th><th>UTR</th></tr></thead>
-      <tbody>{v.payments.map((p: any, i: number) => <tr key={i}><td className="mono">{p.voucher}</td><td>{fmtD(p.date)}</td><td className="num">{inr(p.amount)}</td><td>{p.method}</td><td className="mono">{p.utr ?? '—'}</td></tr>)}</tbody></table>}</div>;
+    {v.payments?.length > 0 ? <table className="tbl" style={{ marginTop: 8 }}><thead><tr><th>Payment date</th><th>Payment no.</th><th className="num">Amount</th><th>Method</th><th>UTR</th><th className="num">Balance after</th><th /></tr></thead>
+      <tbody>{v.payments.map((p: any, i: number) => { paid += p.amount; return <tr key={i}><td>{fmtD(p.date)}</td><td className="mono">{p.voucher}</td><td className="num">{inr(p.amount)}</td><td>{p.method}</td>
+        <td className="mono">{p.utr ?? <span className="small">after bank reconciliation</span>}</td><td className="num">{inr(Math.max(0, amount - tds - dn - paid))}</td>
+        <td>{p.checkId ? <a className="small" href={`/api/payments/${p.checkId}/advice`} target="_blank" rel="noreferrer">Payment advice</a> : null}</td></tr>; })}</tbody></table>
+      : v.oracle && <p className="small">No payment yet.</p>}
+    {v.payments?.length > 0 && <p className="small">Balance after = invoice amount less TDS, booked debit notes and the payments so far; the Oracle balance above is the figure of record.</p>}</div>;
 }
 
 /** Non-PO extras on the bill header: MSME due date, agreement, late GST, kind. */
@@ -506,7 +557,7 @@ export function BillFacts({ v }: { v: any }) {
 
 /** TDS on the coding tab: the site's section (Oracle applies it at validation, D15 1A), the suggestion from the descriptions,
  *  and the Sec 393 code of that section (D23, P2 item 9; 194(C) by PAN type). */
-export function TdsCard({ v, vendorSiteId, siteTds }: { v: any; vendorSiteId: number | null; siteTds?: string }) {
+export function TdsCard({ v, vendorSiteId, siteTds, confirm }: { v: any; vendorSiteId: number | null; siteTds?: string; confirm?: { value: string; set: (x: string) => void } }) {
   const m = (v.sec393 ?? []).find((x: any) => x.vendorSiteId === vendorSiteId);
   const sec = (m?.section ?? siteTds ?? '').toUpperCase().replace(/\s+/g, '');
   const differs = v.tdsHint?.length > 0 && sec && !v.tdsHint.some((h: string) => sec.includes(h.toUpperCase().replace(/\s+/g, '')));
@@ -516,6 +567,15 @@ export function TdsCard({ v, vendorSiteId, siteTds }: { v: any; vendorSiteId: nu
           {m && <> New Sec 393 code: <b>{m.code ?? '—'}</b>{m.note ? <span className="hint"> · {m.note}</span> : null}</>}</p>}
     {v.tdsHint?.length > 0 && <p className="small">From the line descriptions this looks like <b>{v.tdsHint.join(', ')}</b>
       {differs ? <span style={{ color: 'var(--fail)' }}> — differs from the site's section: pick the site with the right section</span> : ''}.</p>}
+    {/* v47i (3.78 / 3.79 point 9): what Oracle will deduct for the picked site (view V23), before sending; tax team review */}
+    {vendorSiteId && v.tds && vendorSiteId === (v.vendorSiteId ?? v.oracleSites?.[0]?.vendorSiteId) && (v.tds.expected
+      ? <p className="small">Oracle will deduct <b>{v.tds.expected.section} at {v.tds.expected.rate}%</b>{v.tds.expected.amount != null ? <> ≈ <b>₹{Number(v.tds.expected.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</b> on the taxable value</> : ''}
+          {v.tds.expected.lowerDeduction && <> · <b>lower-deduction certificate</b> {v.tds.expected.certificate ?? ''}{v.tds.expected.certificateFrom || v.tds.expected.certificateTo ? ` (${v.tds.expected.certificateFrom ?? '…'} to ${v.tds.expected.certificateTo ?? '…'})` : ''}</>}
+          <span className="hint"> · set-up {v.tds.expected.setup}</span></p>
+      : v.tds.message && <p className="small hint">{v.tds.message}</p>)}
+    {vendorSiteId && v.tds && vendorSiteId !== (v.vendorSiteId ?? v.oracleSites?.[0]?.vendorSiteId) && <p className="small hint">Save the accounting to see the TDS rate of the site you picked.</p>}
+    {differs && confirm && <Field label="Send with this site's section anyway – reason (logged)" hint="Needed to send while the section differs from the service; e.g. the supplier's lower-deduction certificate is for this section">
+      <input value={confirm.value} onChange={e => confirm.set(e.target.value)} placeholder="Why this section is right" /></Field>}
     {v.directTax && <p className="small" style={{ marginTop: 6 }}><b>Direct Tax review</b> (foreign supplier): {v.directTax.status === 'CONFIRMED'
       ? <>confirmed {v.directTax.review?.section} at {v.directTax.review?.rate}%{v.directTax.review?.treaty === 'YES' ? ' (treaty rate, TRC and Form 10F on file)' : ''}{v.directTax.form15 ? ` · ${v.directTax.form15.kind === 'NOT_NEEDED' ? '15CA / 15CB not needed' : `Form ${v.directTax.form15.kind.replace('_', ' + ')} ${v.directTax.form15.ackNo}`}` : ' · Form 15CA / 15CB to record before payment'}</>
       : <span style={{ color: 'var(--fail)' }}>{v.directTax.status === 'QUERY' ? `query: ${v.directTax.review?.note ?? ''}` : 'waiting for the Direct Tax team'} – cannot be sent to Oracle yet</span>}
@@ -523,6 +583,9 @@ export function TdsCard({ v, vendorSiteId, siteTds }: { v: any; vendorSiteId: nu
     {v.tdsApplied && <div style={{ marginTop: 6 }}><div className="small"><b>Applied in Oracle</b> (V24, after validation):</div>
       {v.tdsApplied.length ? v.tdsApplied.map((t: any, i: number) => { const ok = !sec || String(t.section ?? '').toUpperCase().replace(/\s+/g, '') === sec;
         return <div key={i} className="small">{t.section ?? '—'} · TDS ₹{Number(t.tax).toLocaleString('en-IN', { minimumFractionDigits: 2 })} on ₹{Number(t.base).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          {(() => { const pct = Number(t.base) ? Math.round(Number(t.tax) / Number(t.base) * 10000) / 100 : null; const exp = v.tds?.expected?.rate;
+            return pct != null ? <> = <b>{pct}%</b>{exp != null && Math.abs(pct - exp) > 0.01 ? <span style={{ color: 'var(--fail)' }}> — the site's set-up says {exp}%: check with the tax team</span>
+              : exp != null ? <span className="hint"> (as the site's set-up)</span> : null}</> : null; })()}
           {ok ? '' : <span style={{ color: 'var(--fail)' }}> — not the site's section {m?.section ?? siteTds}</span>}</div>; })
         : <div className="small">No TDS applied on this invoice in Oracle{sec ? ` although the site has ${m?.section ?? siteTds}: check the invoice in Oracle` : ''}.</div>}</div>}</div>;
 }

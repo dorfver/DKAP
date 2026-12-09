@@ -1,7 +1,8 @@
+import { DataTable } from '../components/DataTable';
 import { DraftList, useDrafts } from '../components/Drafts';
 import { useEffect, useRef, useState } from 'react';
 import { History } from '../components/History';
-import { api, has, type Me } from '../api';
+import { api, has, type Me, ouName, showIds } from '../api';
 import { Modal } from './Users';
 import { Lov, type LovItem } from '../components/Lov';
 import { Select } from '../components/Ui';
@@ -9,12 +10,13 @@ import { AcctPick } from '../components/AcctPick';
 
 type V = Record<string, any>;
 type F = {
-  k: string; label: string; type?: 'text' | 'number' | 'bool' | 'date' | 'select' | 'lov' | 'acct'; opts?: string[]; req?: boolean; hint?: string;
+  k: string; label: string; type?: 'text' | 'number' | 'bool' | 'date' | 'select' | 'lov' | 'acct'; opts?: string[]; req?: boolean; hint?: string | ((v: any, row: any) => string | null | undefined);
   lov?: string | ((v: V) => string | null);          // list of values the field must be picked from
   parent?: (v: V) => string | null;                   // e.g. inventory orgs of the chosen ORG_ID
   lovValue?: (v: V) => string | null;                 // list code for the stored value (when they differ)
   fromItem?: (i: LovItem) => any;                     // stored value from the picked entry (default: its code)
   fill?: (i: LovItem | null, v: V) => V;              // other fields filled from the picked entry
+  first?: (v: V) => string | null; firstNote?: string; // v46d: list entry shown first
   filter?: (i: LovItem) => boolean; num?: boolean; showCode?: boolean; def?: any; ro?: boolean;
   show?: boolean;                                     // shown (read-only, filled by the portal) but never sent
 };
@@ -36,7 +38,7 @@ const SEG: F[] = [
 export const MASTERS: M[] = [
   { entity: 'employee', table: 'employee', title: 'Employee master', key: 'code', canEnd: true,
     intro: 'Cost centre, product and location for each employee (decided 12-Nov). Leavers are ended, never deleted. GL values come from the DKCI Ledger value sets in Oracle.',
-    cols: ['code', 'name', 'unit', 'location', 'department', 'business_line', 'seg_company', 'seg_product', 'seg_client', 'seg_cost_centre', 'seg_location', 'reporting_manager', 'status'],
+    cols: ['code', 'name', 'unit', 'location', 'department', 'business_line', 'seg_company', 'seg_product', 'seg_client', 'seg_cost_centre', 'seg_location', 'reporting_manager', 'reporting_manager_code', 'email', 'status'],
     colLabels: { seg_location: 'GL location' },
     fields: [{ k: 'code', label: 'Employee code', req: true }, { k: 'name', label: 'Name', req: true },
       { k: 'unit', label: 'Unit', type: 'lov', lov: 'unit', req: true, fill: (i, v) => ({ ...v, seg_company: i ? UNIT_CO[i.code] ?? v.seg_company : v.seg_company }) },
@@ -45,7 +47,9 @@ export const MASTERS: M[] = [
       { k: 'business_line', label: 'Business line', type: 'lov', lov: 'emp_business_line' },
       // company always follows the unit and cannot be picked by hand (Mitesh 20-Nov); the server checks it too
       ...SEG.map(f => f.k === 'seg_company' ? { ...f, ro: true, hint: 'Set by the unit; change the unit to change it' } : f),
-      { k: 'reporting_manager', label: 'Reporting manager', type: 'lov', lov: 'employee_name', showCode: false }] },
+      { k: 'reporting_manager', label: 'Reporting manager', type: 'lov', lov: 'employee_name', showCode: false },
+      { k: 'reporting_manager_code', label: 'Reporting manager (employee code)', type: 'lov', lov: 'employee_code', hint: 'Escalations go to this person' },
+      { k: 'email', label: 'E-mail', hint: 'Escalation e-mails go here, even if the person is not a portal user' }] },
   { entity: 'business_line_map', table: 'business_line_map', title: 'Business line map', key: 'business_line', canEnd: true,
     intro: 'Business line of the item sold → GL product, used for freight outward, export and detention (decided 12-Nov). Blank product = not mapped. GL products come from the DKCI Ledger value set.',
     cols: ['business_line', 'product_code', 'note'],
@@ -77,10 +81,53 @@ export const MASTERS: M[] = [
       { k: 'dashboard_location', label: 'Dashboard location', type: 'lov', lov: 'dashboard_location', req: true },
       { k: 'location_segment', label: 'GL location segment', type: 'lov', lov: 'gl_location', req: true },
       { k: 'sez', label: 'SEZ', type: 'bool' }, { k: 'isd', label: 'ISD', type: 'bool' }, { k: 'note', label: 'Note' }] },
+  { entity: 'work_owner', table: 'work_owner', title: 'Work owners (My work)', key: 'id', canEnd: true,
+    intro: 'Who owns which work, by location and bill kind (Mitesh 26-Nov). New work goes to the 1st owner; when the 1st owner is away (Out of office) or not a user, to the 2nd owner; when both are away, to the 1st owner\'s reporting manager and then the AP Manager. Rows without owners (Direct Tax until the names are set) go to the least-loaded user of the role. The seeded rows carry names until the person is picked as a portal user.',
+    cols: ['work_type', 'location', 'bill_kind', 'owner1_name', 'owner1_login', 'owner2_name', 'owner2_login', 'note', 'status'],
+    colLabels: { work_type: 'Work', bill_kind: 'Bills', owner1_name: '1st owner', owner1_login: '1st owner login', owner2_name: '2nd owner', owner2_login: '2nd owner login' },
+    head: r => `${r.work_type} · ${r.location ?? 'All locations'} · ${r.bill_kind}`,
+    fields: [{ k: 'work_type', label: 'Work', type: 'select', opts: ['AP_REVIEW', 'INDEXING', 'DIRECT_TAX', 'MSME_UPDATE', 'BANK_CHANGE'], req: true },
+      { k: 'location', label: 'Location', type: 'lov', lov: 'work_location', showCode: false, hint: 'Empty = every location (multi-location suppliers for bank changes)' },
+      { k: 'bill_kind', label: 'Bills', type: 'select', opts: ['ALL', 'PO', 'NONPO'], req: true, def: 'ALL' },
+      // v46d (Mitesh 30-Nov point 16): the name from the 26-Nov list shows until that person has a portal login
+      { k: 'owner1_login', label: '1st owner (portal user)', type: 'lov', lov: 'staff_user', showCode: false,
+        hint: (v, row) => !v.owner1_login && row?.owner1_name ? `From your list: ${row.owner1_name} – no portal login yet (Admin › Users › Add user, then pick here)` : null },
+      { k: 'owner2_login', label: '2nd owner (portal user)', type: 'lov', lov: 'staff_user', showCode: false,
+        hint: (v, row) => !v.owner2_login && row?.owner2_name ? `From your list: ${row.owner2_name} – no portal login yet (Admin › Users › Add user, then pick here)` : null },
+      { k: 'note', label: 'Note' }] },
+  // v46d (Mitesh 30-Nov point 5): HOD per OU + cost centre (employee master), "All OUs" when one HOD covers the cost centre everywhere
+  { entity: 'cost_centre_hod', table: 'cost_centre_hod', title: 'Department HOD', key: 'id', canEnd: true,
+    intro: 'Level-2 escalations go to the HOD of the owner\'s department: the OU (company segment) and cost centre of the employee master. Leave the OU empty when the same HOD covers that cost centre in all OUs; a row for one OU wins over the all-OUs row. "IT head" is the HOD of the IT cost centre.',
+    cols: ['org_id', 'cost_centre', 'hod_name', 'hod_login', 'note', 'status', 'updated_at'], colLabels: { org_id: 'OU (empty = all OUs)', cost_centre: 'Cost centre', hod_name: 'HOD', hod_login: 'HOD login' },
+    head: r => `${r.org_id ? ouName(r.org_id) : 'All OUs'} · cost centre ${r.cost_centre}`, render: { org_id: r => r.org_id ? ouName(r.org_id) : 'All OUs' },
+    fields: [{ k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, hint: 'Empty = all OUs' },
+      { k: 'cost_centre', label: 'Cost centre', type: 'lov', lov: 'gl_cost_centre', req: true },
+      { k: 'hod_login', label: 'HOD (portal user)', type: 'lov', lov: 'staff_user', showCode: false, req: true }, { k: 'note', label: 'Note' }] },
+  // v47 (Decision Log 3.49 / 3.50): who in Stores corrects GRNs, per unit and location (portal logins; 2nd when the 1st is away)
+  { entity: 'stores_contact', table: 'stores_contact', title: 'Stores contacts (GRN fixes)', key: 'id', canEnd: true,
+    intro: 'When AP finds a receipt (GRN) to correct in Oracle – quantity, receipt details, delivery to stores – the request and its reminders go to the 1st Stores owner of the bill\'s unit and location; to the 2nd owner when the 1st is away (Out of office). GST rate and HSN issues go to the PO buyer instead (Flag to buyer).',
+    cols: ['org_id', 'location', 'owner1_name', 'owner1_login', 'owner2_name', 'owner2_login', 'note', 'status', 'updated_at'],
+    colLabels: { org_id: 'Unit', owner1_name: '1st owner', owner1_login: '1st owner login', owner2_name: '2nd owner', owner2_login: '2nd owner login' },
+    head: r => `${ouName(r.org_id)} · ${r.location}`, render: { org_id: r => ouName(r.org_id) },
+    fields: [{ k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true },
+      { k: 'location', label: 'Location', type: 'lov', lov: 'work_location', showCode: false, req: true },
+      { k: 'owner1_login', label: '1st owner (portal user)', type: 'lov', lov: 'staff_user', showCode: false, req: true },
+      { k: 'owner2_login', label: '2nd owner (portal user)', type: 'lov', lov: 'staff_user', showCode: false }, { k: 'note', label: 'Note' }] },
+  // v46e (Mitesh 30-Nov point 4.3): MSME bills are never returned for a wrong requester, except for these suppliers
+  { entity: 'supplier_return_flag', table: 'supplier_return_flag', title: 'MSME suppliers returned like non-MSME', key: 'id', canEnd: true,
+    intro: 'When a supplier keeps naming the wrong Dorf Ketal person, AP may return the bill from the 3rd time in 90 days (Settings › wrong_requester). MSME suppliers are never returned – except the suppliers listed here, which are treated like non-MSME. Returning an MSME bill does not stop its 45-day clock (Sec 43B(h)).',
+    cols: ['supplier_number', 'supplier_name', 'note', 'status', 'updated_at'], colLabels: { supplier_number: 'Supplier no.', supplier_name: 'Supplier', note: 'Why' },
+    head: r => `${r.supplier_name ?? r.supplier_number}`,
+    fields: [{ k: 'supplier_number', label: 'Supplier', type: 'lov', lov: 'supplier', req: true }, { k: 'note', label: 'Why (e.g. many bills a year)', req: true }] },
+  { entity: 'department_hod', table: 'department_hod', title: 'Department HOD (by name, old)', key: 'department', canEnd: true,
+    intro: 'Level-2 escalations of several kinds go to the HOD of the owner\'s department (employee master). "IT head" is the HOD of the IT department.',
+    cols: ['department', 'hod_name', 'hod_login', 'note', 'updated_at'], colLabels: { hod_name: 'HOD', hod_login: 'HOD login' },
+    fields: [{ k: 'department', label: 'Department', type: 'lov', lov: 'department', showCode: false, req: true },
+      { k: 'hod_login', label: 'HOD (portal user)', type: 'lov', lov: 'staff_user', showCode: false, req: true }, { k: 'note', label: 'Note' }] },
   { entity: 'advance_requester', table: 'advance_requester', title: 'Advance requesters', key: 'id', canEnd: true,
     intro: 'Who may request a supplier advance in which OU, up to what value, and who approves it (D32). Requester and approver are portal users: the requester needs the Requester role and the approver the Approver role (ask the Admin to create them first). They must differ.',
     cols: ['employee_code', 'requester_name', 'org_id', 'location', 'approver_code', 'approver_name', 'value_limit_inr', 'valid_from', 'valid_to'],
-    colLabels: { employee_code: 'Requester code', requester_name: 'Requester', approver_code: 'Approver code', approver_name: 'Approver', org_id: 'ORG_ID' },
+    colLabels: { employee_code: 'Requester code', requester_name: 'Requester', approver_code: 'Approver code', approver_name: 'Approver', org_id: 'OU' }, render: { org_id: r => ouName(r.org_id) },
     fields: [{ k: 'employee_code', label: 'Requester (portal user)', type: 'lov', lov: 'user_requester', showCode: false, req: true },
       { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true },
       { k: 'location', label: 'Location', type: 'lov', lov: 'ou_dashboard_location', parent: v => v.org_id ? String(v.org_id) : null, showCode: false },
@@ -91,7 +138,7 @@ export const MASTERS: M[] = [
     intro: 'Key: supplier + type of expense per OU (D33). It decides who approves a non-PO invoice (level 1 to 5) and the GL coding AP starts from; a supplier is coded only to the accounts in its rows (Decision 12). Bands on the taxable value pick the row. Every value is picked from a list: the supplier from Oracle, GL values from the ledger, approvers from portal users with the Approver role (name and e-mail come from the user). Type of expense = the name of the GL account.',
     cols: ['org_id', 'supplier_number', 'supplier_name', 'expense_type', 'natural_account', 'product', 'client', 'cost_centre', 'location', 'approver1_name', 'approver2_name', 'approver3_name', 'value_from', 'value_to', 'status'],
     colLabels: { org_id: 'OU', supplier_number: 'Supplier #', natural_account: 'Account', cost_centre: 'Cost centre', approver1_name: '1st approver', approver2_name: '2nd approver', approver3_name: '3rd approver', value_from: 'Above ₹', value_to: 'Up to ₹' },
-    head: r => `${r.supplier_name ?? ''} (${r.supplier_number}) · OU ${r.org_id} · ${r.expense_type ?? r.natural_account}`,
+    head: r => `${r.supplier_name ?? ''} (${r.supplier_number}) · ${ouName(r.org_id)} · ${r.expense_type ?? r.natural_account}`, render: { org_id: r => ouName(r.org_id) },
     fields: [{ k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true },
       { k: 'supplier_number', label: 'Supplier (Oracle)', type: 'lov', lov: 'supplier', req: true, fill: (i, v) => ({ ...v, supplier_name: i?.meaning ?? '' }), hint: 'Type the name or number' },
       { k: 'supplier_name', label: 'Supplier name', ro: true, show: true },
@@ -99,9 +146,12 @@ export const MASTERS: M[] = [
       { k: 'expense_type', label: 'Type of expense', ro: true, show: true, hint: 'The name of the GL account' },
       { k: 'product', label: 'Product', type: 'lov', lov: 'gl_product_by', hint: 'BY_PRODUCT = freight / detention coded by the product sold' },
       { k: 'client', label: 'Client', type: 'lov', lov: 'gl_client', req: true, def: '1201' },
-      { k: 'cost_centre', label: 'Cost centre', type: 'lov', lov: 'gl_cost_centre', hint: 'Blank = the approver\'s cost centre' },
+      // v46d (Mitesh 30-Nov point A): picking the 1st approver fills the cost centre from the employee master (still editable; shown first in the list)
+      { k: 'cost_centre', label: 'Cost centre', type: 'lov', lov: 'gl_cost_centre', first: v => v._approverCc || null, firstNote: '1st approver\'s',
+        hint: v => v._approverCc ? (v.cost_centre === v._approverCc ? 'Filled from the 1st approver\'s cost centre (employee master); change it if this expense belongs elsewhere' : `The 1st approver's cost centre is ${v._approverCc}`) : 'Blank = the approver\'s cost centre' },
       { k: 'location', label: 'GL location', type: 'lov', lov: 'gl_location', hint: 'Blank = the location of the Dorf Ketal GSTIN' },
       ...[1, 2, 3, 4, 5].map(n => ({ k: `approver${n}_email`, label: `Approver ${n}`, type: 'lov' as const, lov: 'user_approver_email', showCode: false, req: n === 1,
+        fill: n === 1 ? (i: LovItem | null, v: V) => { const cc = i?.attrs?.costCentre ?? ''; return { ...v, _approverCc: cc, cost_centre: !v.cost_centre || v.cost_centre === v._approverCc ? cc || v.cost_centre : v.cost_centre }; } : undefined,
         hint: n === 1 ? 'Portal users with the Approver role (Users)' : 'Optional' })),
       { k: 'value_from', label: 'Band: above ₹', type: 'number', hint: 'Optional, on the taxable value' }, { k: 'value_to', label: 'Band: up to ₹', type: 'number', hint: 'Optional' },
       { k: 'default_tds', label: 'Default TDS section', type: 'lov', lov: 'tds_section', showCode: false, hint: 'Information only; TDS comes from the Oracle site' }] },
@@ -148,8 +198,8 @@ export const MASTERS: M[] = [
       { k: 'hsn_sac', label: 'HSN / SAC' }, { k: 'uom', label: 'Unit' }, { k: 'rate', label: 'Rate (₹)', type: 'number', req: true }] },
   { entity: 'recurring_schedule', table: 'recurring_schedule', title: 'Recurring bill schedules', key: 'id', canEnd: true,
     intro: 'Fixed monthly charges where the party sends no invoice (rent, leases), set up from an agreement. On the set day the portal prepares the bill and tells AP; after AP approves it goes to Oracle like any non-PO bill. Reverse charge (landlord not GST registered): GST type NONE, rate = RCM rate.',
-    cols: ['agreement_no', 'supplier_name', 'description', 'dashboard_location', 'amount', 'gl_account', 'tds_section', 'gst_type', 'gst_rate', 'reverse_charge', 'day_of_month', 'last_period', 'status'],
-    colLabels: { agreement_no: 'Agreement', supplier_name: 'Party', dashboard_location: 'Location', amount: 'Monthly ₹', gl_account: 'GL', tds_section: 'TDS (site)', day_of_month: 'Day', last_period: 'Last bill', reverse_charge: 'RCM' },
+    cols: ['ref', 'agreement_no', 'supplier_name', 'description', 'dashboard_location', 'amount', 'gl_account', 'tds_section', 'gst_type', 'gst_rate', 'reverse_charge', 'day_of_month', 'last_period', 'status'],
+    colLabels: { ref: 'Reference', agreement_no: 'Agreement', supplier_name: 'Party', dashboard_location: 'Location', amount: 'Monthly ₹', gl_account: 'GL', tds_section: 'TDS (site)', day_of_month: 'Day', last_period: 'Last bill', reverse_charge: 'RCM' },
     head: r => `${r.agreement_no ?? ''} · ${r.description}`,
     fields: [{ k: 'agreement_id', label: 'Agreement', type: 'lov', lov: 'agreement', num: true, showCode: false, req: true,
         fill: (i, v) => ({ ...v, supplier_number: i?.attrs.supplierNumber ?? '', org_id: i?.attrs.orgId ?? '', vendor_site_id: '', ou_location_id: '',
@@ -178,7 +228,7 @@ export const MASTERS: M[] = [
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const LABELS: Record<string, string> = Object.fromEntries(MASTERS.map(m => [m.table, m.title]));
 
-const OUN: Record<string, string> = { '722': 'Taloja 722', '102': 'Dadra 102', '1193': 'Dahej 1193', '1499': 'Lote 1499', '1801': 'Mundra 1801' };
+const OUN: Record<string, string> = { '722': 'Taloja', '102': 'Dadra', '1193': 'Dahej', '1499': 'Lote', '1801': 'Mundra' };
 const fmtDay = (d?: string | null) => d ? new Date(String(d).slice(0, 10) + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-') : '—';
 const inrN = (n: unknown) => Number(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const words = (k: string) => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
@@ -203,7 +253,7 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
   const seq = useRef(0);   // only the newest request may fill the table (an older, slower answer is dropped)
   const load = () => {
     const my = ++seq.current;
-    return api(`/api/masters/${m.entity}?q=${encodeURIComponent(q)}&limit=50&offset=${page * 50}`)
+    return api(`/api/masters/${m.entity}?q=${encodeURIComponent(q)}&limit=1000&offset=${page * 1000}`)
       .then(d => { if (my === seq.current) setData(d); })
       .catch(e => { if (my === seq.current) setMsg({ t: 'err', s: e.message }); });
   };
@@ -218,16 +268,21 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
     {canEdit && <DraftList d={dr} what="entry" onOpen={x => setEdit({ action: 'CREATE', preset: x.v, reason0: x.reason })} />}
     {!canEdit && <div className="msg info">View only. Changes to this master are requested by AP Finance users and approved by a second AP Finance user{has(me, 'ADMIN') ? ' (an Admin cannot change masters – segregation of duties, FSD s.3)' : ''}.</div>}
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
-    <div className="wrap"><table className="tbl"><thead><tr>{showAct && <th></th>}{m.cols.map(c => <th key={c}>{m.colLabels?.[c] ?? m.fields.find(f => f.k === c)?.label ?? cap(c.replace(/^seg_/, '').replace(/_/g, ' '))}</th>)}</tr></thead>
-      <tbody>{data.rows.map(r => { const k = String(r[m.key]); const pend = data.pending.includes(k);
-        return <tr key={k}>{showAct && <td style={{ whiteSpace: 'nowrap' }}><button className="btn ghost sm" onClick={() => setHist(k)}>History</button>{' '}{pend ? <span className="tag PENDING">change waiting</span> : canEdit && <>
+    <DataTable id={`m.${m.entity}`} title={m.title} rows={data.rows} sticky={2} rowKey={r => String(r[m.key])} empty="No rows."
+      rowClass={r => data.pending.includes(String(r[m.key])) ? 'chg' : undefined}
+      cols={[{ key: '__act', label: 'Actions', noFilter: true, value: () => '', render: (r: any) => { const k = String(r[m.key]); const pend = data.pending.includes(k);
+          return <span className="nw"><button className="btn ghost sm" onClick={() => setHist(k)}>History</button>{' '}{pend ? <span className="tag PENDING">change waiting</span> : canEdit && <>
             <button className="btn ghost sm" onClick={() => setEdit({ action: 'UPDATE', row: r })}>Change</button>{' '}
-            {m.canEnd && r.status !== 'ENDED' && r.active !== false && <button className="btn ghost sm" onClick={() => setEdit({ action: 'END', row: r })}>{m.entity === 'employee' ? 'End' : 'Remove'}</button>}</>}</td>}{m.cols.map(c => <td key={c} className={c.startsWith('seg_') || c === 'code' || c === 'dk_gstin' ? 'mono' : ''}>{m.render?.[c] ? m.render[c](r) : cell(r[c])}</td>)}
-          </tr>; })}</tbody></table></div>
-    {data.total > 50 && <div className="bar" style={{ marginTop: 10 }}>
-      <button className="btn ghost sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
-      <span className="small">Page {page + 1} of {Math.ceil(data.total / 50)}</span>
-      <button className="btn ghost sm" disabled={(page + 1) * 50 >= data.total} onClick={() => setPage(page + 1)}>Next</button></div>}
+            {m.canEnd && r.status !== 'ENDED' && r.active !== false && <button className="btn ghost sm" onClick={() => setEdit({ action: 'END', row: r })}>{m.entity === 'employee' ? 'End' : 'Remove'}</button>}</>}</span>; } },
+        ...m.cols.filter(c => showIds() || !['inv_org_id', 'location_id', 'vendor_id', 'vendor_site_id'].includes(c)).map(c => ({ key: c, label: m.colLabels?.[c] ?? m.fields.find(f => f.k === c)?.label ?? cap(c.replace(/^seg_/, '').replace(/_/g, ' ')),
+          value: (r: any) => typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c],
+          date: /(^|_)(date|from|to|at)$|valid_|_at$/.test(c) && !/^(value_from|value_to|from_place|to_place)$/.test(c),
+          num: /^(value_from|value_to|value_limit_inr|amount|rate|monthly_amount|gst_rate)$/.test(c),
+          render: (r: any) => <span className={c.startsWith('seg_') || c === 'code' || c === 'dk_gstin' ? 'mono' : ''}>{m.render?.[c] ? m.render[c](r) : c === 'org_id' && !showIds() ? ouName(r[c]) : cell(r[c])}</span> }))]} />
+    {data.total > 1000 && <div className="bar" style={{ marginTop: 10 }}>
+      <button className="btn ghost sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous 1000</button>
+      <span className="small">Rows {page * 1000 + 1}–{Math.min((page + 1) * 1000, data.total)} of {data.total}</span>
+      <button className="btn ghost sm" disabled={(page + 1) * 1000 >= data.total} onClick={() => setPage(page + 1)}>Next 1000</button></div>}
     {hist && <History entity={m.table} keyValue={hist} title={`${m.title} ${hist}`} onClose={() => setHist(null)} />}
     {edit && <Edit m={m} {...edit} drafts={edit.action === 'CREATE' ? dr : undefined} onClose={() => setEdit(null)} onSaved={async s => { if (edit.action === 'CREATE') await dr.done(); setEdit(null); setMsg({ t: 'ok', s }); load(); }} />}
   </>;
@@ -266,7 +321,7 @@ export function Edit({ m, action, row, onClose, onSaved, preset, reason0, drafts
     }
     if (action === 'UPDATE' && Object.keys(values).length === 0) return setErr('Nothing changed');
     try {
-      const r = await api(`/api/masters/${m.entity}/requests`, { action, key: row ? row[keyField] : undefined, values: action === 'END' ? {} : values, reason });
+      const r = await api(`/api/masters/${m.entity}/requests`, { action, key: row ? row[keyField] : undefined, values: action === 'END' ? {} : Object.fromEntries(Object.entries(values).filter(([k]) => !k.startsWith('_'))), reason });
       onSaved(`Request #${r.id} sent; a second AP Finance user must approve it`);
     } catch (e) { setErr((e as Error).message); }
   };
@@ -278,19 +333,22 @@ export function Edit({ m, action, row, onClose, onSaved, preset, reason0, drafts
         const locked = (action === 'UPDATE' && f.k === keyField) || f.ro;
         const set = typeof f.lov === 'function' ? f.lov(v) : f.lov ?? null;
         const parent = f.parent ? f.parent(v) : undefined;
+        // S6 (v44): a field that depends on another stays grey until that one is filled, and says which one
+        const lov = typeof f.lov === 'function' && !set;
+        const dep = (f.parent && !parent) || lov ? m.fields.find(g => g.k !== f.k && !v[g.k] && (f.parent ? !!f.parent({ ...v, [g.k]: '1' }) : !!(f.lov as any)({ ...v, [g.k]: '1' }))) : null;
         const big = m.entity === 'setting' && /^[\[{]/.test(String(v[f.k] ?? '').trim());
-        return <div key={f.k} style={f.type === 'acct' || big ? { gridColumn: '1 / -1' } : undefined}><label>{f.label}{f.req ? ' *' : ''}</label>
+        return <div key={f.k} className={dep ? 'locked' : undefined} style={f.type === 'acct' || big ? { gridColumn: '1 / -1' } : undefined}><label>{f.label}{f.req ? ' *' : ''}</label>
           {big ? <textarea rows={6} className="mono" style={{ width: '100%' }} value={v[f.k] ?? ''} onChange={e => setV({ ...v, [f.k]: e.target.value })} />
           : f.type === 'lov'
             ? <Lov set={set} parent={parent} value={f.lovValue ? f.lovValue(v) : v[f.k] === '' || v[f.k] == null ? null : String(v[f.k])}
-                disabled={locked || !set || (!!f.parent && !parent)} showCode={f.showCode ?? true} filter={f.filter}
-                placeholder={!set || (f.parent && !parent) ? 'Pick the field above first' : undefined}
+                disabled={locked || !set || (!!f.parent && !parent)} showCode={f.showCode ?? true} filter={f.filter} first={f.first ? f.first(v) : undefined} firstNote={f.firstNote}
+                placeholder={!set || (f.parent && !parent) ? (dep ? `Pick ${dep.label} first` : 'Pick the field above first') : undefined}
                 onPick={(code, item) => { const val = item ? (f.fromItem ? f.fromItem(item) : code) : ''; const nv = { ...v, [f.k]: val }; setV(f.fill ? f.fill(item, nv) : nv); }} />
             : f.type === 'acct' ? <AcctPick value={String(v[f.k] ?? '')} disabled={locked} onChange={x => setV({ ...v, [f.k]: x })} />
             : f.type === 'bool' ? <Select placeholder={null} value={v[f.k] ? 'Y' : 'N'} onChange={x => setV({ ...v, [f.k]: x === 'Y' })} options={[{ value: 'N', label: 'No' }, { value: 'Y', label: 'Yes' }]} />
             : f.type === 'select' ? <Select value={v[f.k]} disabled={locked} onChange={x => setV({ ...v, [f.k]: x, ...(m.entity === 'ineligible_hsn' ? { code: '' } : {}) })} options={f.opts!} />
             : <input className={f.ro ? 'ro' : ''} type={f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text'} value={v[f.k] ?? ''} disabled={locked} onChange={e => setV({ ...v, [f.k]: e.target.value })} />}
-          {f.hint && <div className="small">{f.hint}</div>}</div>; })}</div></>}
+          {(() => { const h = typeof f.hint === 'function' ? f.hint(v, row) : f.hint; return h ? <div className="small">{h}</div> : null; })()}</div>; })}</div></>}
     <label>Reason for the change *</label><input value={reason} onChange={e => setReason(e.target.value)} />
     {err && <div className="msg err">{err}</div>}
     {missing && missing.length > 0 && <div className="small" style={{ marginTop: 8 }}>Still needed: {missing.join(', ')}</div>}

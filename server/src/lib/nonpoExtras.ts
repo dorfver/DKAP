@@ -1,4 +1,5 @@
 // Rest of the non-PO scope (Mitesh 22-Nov): recurring bills (point 15) and the month-end provision (I26).
+import { ouName, ouNames } from '../lib/ou.js';
 import { zeroSegmentErrors } from './gl.js';
 import { pool, type Q } from '../db.js';
 import { audit } from './audit.js';
@@ -31,8 +32,7 @@ export async function recurringTick(today = new Date()): Promise<number> {
 export async function makeRecurringBill(db: Q, s: any, period: string, billDate: string) {
   const taxable = r2(Number(s.amount));
   const gst = s.reverse_charge || s.gst_type === 'NONE' ? 0 : r2(taxable * Number(s.gst_rate) / 100);
-  const seq = Number((await db.query(`SELECT nextval('invoice_ref_seq') AS n`)).rows[0].n);
-  const ref = `B${String(seq).padStart(7, '0')}`;
+  const ref = String((await db.query(`SELECT next_ref('IN') AS r`)).rows[0].r);   // v45: IN + 8 digits
   const id = Number((await db.query(`INSERT INTO invoice(portal_ref, case_id, kind, doc_type, invoice_num, invoice_date, ou_location_id, org_id, reverse_charge, description,
         taxable_total, gst_total, invoice_total, status, vendor_site_id, schedule_id, period, agreement_id, checks, approval_chain)
       VALUES ($1,$2,'RECURRING',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'AP_REVIEW',$13,$14,$15,$16,$17,'[]') RETURNING id`,
@@ -105,7 +105,7 @@ export async function sendProvision(runId: number) {
   const liab = (await pool.query(`SELECT value FROM setting WHERE key='provision_liability_account'`)).rows[0]?.value ?? {};
   const ledger = Number((await pool.query(`SELECT value FROM setting WHERE key='provision_ledger_id'`)).rows[0]?.value ?? 2042);
   const orgs = [...new Set(lines.map(l => l.org_id))];
-  const missing = [...orgs.filter(o => !liab[String(o)]).map(o => `provision liability account for OU ${o} (setting provision_liability_account)`),
+  const missing = [...orgs.filter(o => !liab[String(o)]).map(o => `provision liability account for ${ouName(o)} (setting provision_liability_account)`),
                    ...lines.filter(l => !l.account).map(l => `account for ${l.supplier_name} ${l.document}`)];
   if (missing.length) throw Object.assign(new Error(`Set first: ${missing.join('; ')}`), { statusCode: 400 });
   if (!oracleConfigured()) throw Object.assign(new Error('Oracle connection is not configured'), { statusCode: 400 });
@@ -114,10 +114,14 @@ export async function sendProvision(runId: number) {
   const cut: string = run.cut;
   const mon = new Date(cut + 'T00:00:00Z').toLocaleString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' });
   const groups: Record<string, number> = { ...(run.gl_groups ?? {}) };
+  // v45 ITGC A3: the journal names the run reference and who finalised / approved it
+  const nm = async (id: unknown) => id ? (await pool.query('SELECT full_name FROM app_user WHERE id=$1', [id])).rows[0]?.full_name ?? '' : '';
+  const prep = await nm(run.finalised_by ?? run.prepared_by ?? run.created_by), appr = await nm(run.approved_by);
+  const people = [prep && ` · by ${prep}`, appr && ` · appr ${appr}`].filter(Boolean).join('');
   for (const org of orgs) {
     if (groups[String(org)]) continue;                       // already sent for this OU
     const ls = lines.filter(l => l.org_id === org);
-    const payload = { ledgerId: ledger, accountingDate: cut, batchName: `AP portal provision ${org} ${mon}`, journalName: `AP portal provision ${org} for the month of ${mon}`,
+    const payload = { ledgerId: ledger, accountingDate: cut, batchName: `AP portal provision ${run.ref} ${org} ${mon}`, journalName: `AP portal provision ${run.ref} ${org} for the month of ${mon}${people}`.slice(0, 100),
       lines: ls.flatMap(l => {
         const desc = `${l.supplier_name ?? ''} ${l.document}`.slice(0, 240); const amt = r2(Number(l.amount));
         const ref = l.invoice_id ? `PRV-${l.invoice_id}` : `PRV-A${l.agreement_id}-${l.period}`;
@@ -128,7 +132,7 @@ export async function sendProvision(runId: number) {
     const r = await ora.call(`BEGIN apps.xxdk_ap_portal_pkg.load_provision(p_portal_ref => :portal_ref, p_payload => :payload, p_group_id => :group_id, p_status => :status, p_message => :message); END;`,
       { portal_ref: `PRV-${cut}-${org}`, payload: JSON.stringify(payload) }, ['group_id', 'status', 'message']);
     await pool.query(`UPDATE provision_run SET log = log || $2::jsonb WHERE id=$1`, [runId, JSON.stringify([{ at: new Date().toISOString(), org, status: r.status, message: r.message }])]);
-    if (r.status !== 'S') throw Object.assign(new Error(`OU ${org}: ${r.message}`), { statusCode: 400 });
+    if (r.status !== 'S') throw Object.assign(new Error(`${ouName(org)}: ${r.message}`), { statusCode: 400 });
     groups[String(org)] = Number(r.group_id);
     await pool.query('UPDATE provision_run SET gl_groups=$2 WHERE id=$1', [runId, JSON.stringify(groups)]);
   }
@@ -150,7 +154,7 @@ export async function runJournalImport(runId: number, oraIn?: Awaited<ReturnType
       { group_id: Number(g) }, ['request_id', 'status', 'message']);
     await pool.query(`UPDATE provision_run SET log = log || $2::jsonb WHERE id=$1`,
       [runId, JSON.stringify([{ at: new Date().toISOString(), org: Number(org), status: r.status === 'S' ? 'S' : 'E', message: r.message }])]);
-    if (r.status === 'S' && Number(r.request_id) > 0) reqs[org] = Number(r.request_id); else failed.push(`OU ${org}: ${r.message}`);
+    if (r.status === 'S' && Number(r.request_id) > 0) reqs[org] = Number(r.request_id); else failed.push(`${ouName(org)}: ${r.message}`);
   }
   await pool.query('UPDATE provision_run SET gl_requests=$2 WHERE id=$1', [runId, JSON.stringify(reqs)]);
   return { requests: reqs, failed };

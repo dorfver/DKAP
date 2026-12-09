@@ -9,13 +9,18 @@ import { pool } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { requireUser } from '../lib/auth.js';
 import { STATES } from '../lib/kyc.js';
-import { DOC_TYPES, GST_TYPES } from '../lib/invoices.js';
+import { DOC_TYPES, GST_TYPES, r4Verified } from '../lib/invoices.js';
 import { readingView } from './reading.js';
+import { requeueReading } from '../lib/reader/reader.js';
+import { intakeLookup } from '../lib/intake.js';
+import { readMailFile, isMailFile } from '../lib/mailFile.js';
 
 const me = (req: FastifyRequest) => Number((req.user as any).id);
 const ROLES = ['INDEXER', 'AP_FINANCE'] as const;
 export const DK_DOC_REJECT = 'Dorf Ketal\'s own document (debit note / cover sheet), not a supplier bill: raise it in the portal under Invoices › Debit notes on suppliers';
 const fileBody = z.object({ fileName: z.string().trim().min(1).max(200), mime: z.enum(['application/pdf', 'image/jpeg', 'image/png']), base64: z.string().min(10) });
+// v46j (3.44 point 8): under "Came by: E-mail" an e-mail saved as a file (.eml / Outlook .msg) may be uploaded; its attachments become items
+const uploadBody = z.object({ fileName: z.string().trim().min(1).max(200), mime: z.string().max(100).optional().default(''), base64: z.string().min(10) });
 
 /** Fields the indexer confirms (R4 for all, R7 extra for imports), with where each value came from. */
 export const IDX_FIELDS: { key: string; label: string; res: string; r4?: boolean; r7?: boolean; hint: string }[] = [
@@ -50,8 +55,9 @@ export function fieldRows(r: any) {
 
 async function itemRow(id: number) {
   return (await pool.query(`SELECT i.*, r.status AS r_status, r.result, r.sources, r.checks AS r_checks, r.pages, r.pages_sent, r.qr, r.model, r.fallback_used, r.wall_seconds, r.error, r.file_name, r.mime,
-                                   r.cost_usd, cu.full_name AS created_by_name, iu.full_name AS indexed_by_name, c.legal_name, c.supplier_number, inv.portal_ref
+                                   r.cost_usd, cu.full_name AS created_by_name, iu.full_name AS indexed_by_name, su.full_name AS saved_by_name, c.legal_name, c.supplier_number, inv.portal_ref
                               FROM index_item i JOIN doc_reading r ON r.id=i.reading_id LEFT JOIN app_user cu ON cu.id=i.created_by LEFT JOIN app_user iu ON iu.id=i.indexed_by
+                              LEFT JOIN app_user su ON su.id=i.saved_by
                               LEFT JOIN supplier_case c ON c.id=i.case_id LEFT JOIN invoice inv ON inv.id=i.invoice_id WHERE i.id=$1`, [id])).rows[0];
 }
 /** READING → TO_INDEX once the reading is done (or failed: then everything is typed). */
@@ -61,10 +67,59 @@ async function settle(x: any) {
     const why = x.r_status === 'FAILED' ? `File could not be read (${x.error ?? 'error'}): type the fields`
       : [fr.isImport && 'Import invoice: indexer confirms the import fields (R7)', fr.rows.some(r => r.missing) && `Not found: ${fr.rows.filter(r => r.missing).map(r => r.label).join(', ')}`,
          fr.rows.some(r => r.needs) && !fr.isImport && 'Main fields not from a signed e-invoice QR (R4)'].filter(Boolean).join('; ');
-    await pool.query(`UPDATE index_item SET status='TO_INDEX', why=$2 WHERE id=$1 AND status='READING'`, [x.id, why]);
+    const done = (await pool.query(`UPDATE index_item SET status='TO_INDEX', why=$2 WHERE id=$1 AND status='READING'`, [x.id, why])).rowCount;
     x.status = 'TO_INDEX'; x.why = why;
+    // v47f (3.69 point 3): link the supplier by GSTIN as soon as the reading is done, not only when someone opens the item
+    if (done && x.r_status === 'DONE' && !x.case_id && !x.supplier_by) {
+      const cands = await candidates(x.result ?? {});
+      if (cands.length === 1 && cands[0].how === 'GSTIN' && (await pool.query(`UPDATE index_item SET case_id=$2, supplier_by='AUTO_GSTIN' WHERE id=$1 AND case_id IS NULL`, [x.id, cands[0].id])).rowCount) {
+        await audit(pool, { actorId: null, action: 'INDEX_SUPPLIER_AUTO_LINKED', entity: 'index_item', entityKey: String(x.id), newValue: { caseId: cands[0].id, supplier: cands[0].name, gstin: x.result?.seller_gstin, when: 'reading done' } });
+        return (await itemRow(Number(x.id))) ?? x;
+      }
+    }
+  }
+  // v47g (3.70 - 3.72 point 6): no portal supplier yet - a supplier / site created since links now; otherwise the Oracle look-up
+  // (nightly copy), at most once an hour per item
+  if (x.status === 'TO_INDEX' && x.r_status === 'DONE' && !x.case_id && x.supplier_by !== 'INDEXER') {
+    const cands = await candidates(x.result ?? {});
+    if (cands.length === 1 && cands[0].how === 'GSTIN') {
+      if ((await pool.query(`UPDATE index_item SET case_id=$2, supplier_by='AUTO_GSTIN', supplier_wait=NULL WHERE id=$1 AND case_id IS NULL`, [x.id, cands[0].id])).rowCount) {
+        await pool.query(`UPDATE intake_supplier_task SET status='DONE', done_at=now(), case_id=$2 WHERE item_id=$1 AND status IN ('OPEN','STARTED')`, [x.id, cands[0].id]);
+        await audit(pool, { actorId: null, action: 'INDEX_SUPPLIER_AUTO_LINKED', entity: 'index_item', entityKey: String(x.id), newValue: { caseId: cands[0].id, supplier: cands[0].name, gstin: x.result?.seller_gstin, when: x.supplier_wait ? 'created from the portal' : 'portal supplier' } });
+      }
+      return (await itemRow(Number(x.id))) ?? x;
+    }
+    if (!cands.length && (!x.oracle_checked_at || Date.now() - new Date(x.oracle_checked_at).getTime() > 3_600_000)) {
+      await pool.query(`UPDATE index_item SET oracle_checked_at=now() WHERE id=$1`, [x.id]);
+      const r = await intakeLookup(pool, x).catch(() => ({} as any));
+      if (r.note) await pool.query(`UPDATE index_item SET why=concat_ws('; ', NULLIF(why,''), $2::text) WHERE id=$1 AND position($2::text in COALESCE(why,''))=0`, [x.id, r.note]);
+      if (r.linked || r.task || r.note) return (await itemRow(Number(x.id))) ?? x;
+    }
   }
   return x;
+}
+
+/** v47f (3.69 point 3): the same "✓ Verified" the invoice screen shows, worked out for the queue list without opening the item.
+ *  From the saved values when the item was saved, else from the reading as the invoice screen would fill it. */
+async function verifiedOf(x: any): Promise<Record<string, string>> {
+  if (x.status !== 'TO_INDEX' || x.r_status !== 'DONE') return {};
+  try {
+    const sd = x.saved_data?.d;
+    if (sd && x.case_id) return await r4Verified(pool, Number(x.case_id), { ...sd, readingId: Number(x.reading_id) });
+    const res = x.result ?? {};
+    const site = x.case_id && res.seller_gstin ? (await pool.query(`SELECT id FROM supplier_site WHERE case_id=$1 AND upper(gstin)=upper($2) ORDER BY id LIMIT 1`, [x.case_id, res.seller_gstin])).rows[0]?.id : null;
+    const loc = res.dk_location_id ?? (res.buyer_gstin ? (await pool.query(`SELECT id FROM ou_location WHERE upper(dk_gstin)=upper($1) AND active ORDER BY id LIMIT 1`, [res.buyer_gstin])).rows[0]?.id : null);
+    return await r4Verified(pool, Number(x.case_id ?? 0), { readingId: Number(x.reading_id), invoiceNum: res.invoice_number ?? '', invoiceDate: res.invoice_date ?? '',
+      supGstSiteId: site ? Number(site) : undefined, ouLocationId: loc ? Number(loc) : undefined } as any, { readingLines: true });
+  } catch { return {}; }
+}
+/** Fields still to look at: missing, or needed and neither from the QR, ✓ Verified, nor ticked (also ticks saved on the item). */
+async function looks(x: any) {
+  const fr = fieldRows({ result: x.result, sources: x.sources });
+  const ver = await verifiedOf(x);
+  const ticked = new Set<string>(Array.isArray(x.saved_data?.confirmed) ? x.saved_data.confirmed : []);
+  const fields = fr.rows.map(r => ({ ...r, verified: ver[r.key] ?? null, ticked: ticked.has(r.key), needs: r.needs && !ver[r.key] && !ticked.has(r.key) }));
+  return { fields, toLook: fields.filter(r => r.needs || r.missing).length };
 }
 
 /** Portal suppliers matching the reading: by supplier GSTIN, else by name (imports). */
@@ -84,10 +139,14 @@ function view(x: any, extra: object = {}) {
   const fr = fieldRows({ result: x.result, sources: x.sources });
   return {
     id: Number(x.id), ref: x.ref, status: x.status, source: x.source, mailFrom: x.mail_from, mailSubject: x.mail_subject, mailBox: x.mail_box, orgId: x.org_id ? Number(x.org_id) : null,
-    why: x.why, note: x.note, createdAt: x.created_at, createdBy: x.created_by_name, indexedBy: x.indexed_by_name, indexedAt: x.indexed_at, fileName: x.file_name, mime: x.mime,
-    readingId: Number(x.reading_id), caseId: x.case_id ? Number(x.case_id) : null, supplier: x.legal_name ?? null, supplierNumber: x.supplier_number ?? null,
+    why: x.why, note: x.note, createdAt: x.created_at, createdBy: x.created_by_name ?? (x.intake_id ? 'E-mail intake' : null), indexedBy: x.indexed_by_name, indexedAt: x.indexed_at, fileName: x.file_name, mime: x.mime,
+    readingId: Number(x.reading_id), caseId: x.case_id ? Number(x.case_id) : null, supplierBy: x.supplier_by ?? null, supplier: x.legal_name ?? null, supplierNumber: x.supplier_number ?? null,
     invoiceId: x.invoice_id ? Number(x.invoice_id) : null, portalRef: x.portal_ref ?? null, confirmed: x.fields ?? {},
-    isImport: fr.isImport, fields: fr.rows, toLook: fr.rows.filter(r => r.needs || r.missing).length, skipped: !!x.skipped_until && new Date(x.skipped_until) > new Date(), ...extra,
+    isImport: fr.isImport, fields: fr.rows, toLook: fr.rows.filter(r => r.needs || r.missing).length, skipped: !!x.skipped_until && new Date(x.skipped_until) > new Date(),
+    // v47e (3.68 points 5 / 6): saved on the item - "Saved – in progress (by …)"
+    savedBy: x.saved_at ? x.saved_by_name ?? null : null, savedAt: x.saved_at ?? null,
+    supplierWait: x.supplier_wait ?? null,   // v47g: SUPPLIER / SITE being created from the portal (AP Finance)
+    ...extra,
   };
 }
 
@@ -108,37 +167,65 @@ export function indexerRoutes(app: FastifyInstance, deps: Deps) {
   const readingFor = async (x: any) => (await pool.query(`SELECT id, file_name, mime, sha256, content FROM doc_reading WHERE id=$1`, [x.reading_id])).rows[0];
 
   // upload an e-mailed / scanned invoice: reading starts in the background
-  app.post('/api/indexer/items', { preHandler: requireUser(...ROLES), bodyLimit: 20 * 1024 * 1024 }, async (req, reply) => {
-    const p = z.object({ file: fileBody, source: z.enum(['EMAIL', 'SCAN', 'UPLOAD']).default('EMAIL'), mailFrom: z.string().trim().max(200).nullish(),
+  app.post('/api/indexer/items', { preHandler: requireUser(...ROLES), bodyLimit: 30 * 1024 * 1024 }, async (req, reply) => {
+    // v46j (3.44 point 8): E-mail / Digital / Scanned; codes kept (EMAIL / UPLOAD / SCAN) so older items keep their label
+    const p = z.object({ file: uploadBody, source: z.enum(['EMAIL', 'SCAN', 'UPLOAD']).default('EMAIL'), mailFrom: z.string().trim().max(200).nullish(),
       mailSubject: z.string().trim().max(300).nullish(), mailBox: z.string().trim().max(200).nullish(), orgId: z.coerce.number().int().nullish() }).safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: 'Some values are not valid' });
     const buf = Buffer.from(p.data.file.base64, 'base64');
-    if (buf.length > 20 * 1024 * 1024) return reply.code(400).send({ error: 'File is larger than 20 MB' });
-    const sha = createHash('sha256').update(buf).digest('hex');
-    const dup = (await pool.query(`SELECT i.ref FROM index_item i JOIN doc_reading r ON r.id=i.reading_id WHERE r.sha256=$1 AND i.status <> 'REJECTED' LIMIT 1`, [sha])).rows[0];
-    if (dup) return reply.code(400).send({ error: `The same file is already in the queue as ${dup.ref}` });
-    const rid = Number((await pool.query(`INSERT INTO doc_reading(purpose, owner_id, file_name, mime, size_bytes, sha256, content) VALUES ('INVOICE',$1,$2,$3,$4,$5,$6) RETURNING id`,
-      [me(req), p.data.file.fileName, p.data.file.mime, buf.length, sha, buf])).rows[0].id);
-    const seq = Number((await pool.query(`SELECT nextval('index_item_seq') AS n`)).rows[0].n);
-    const id = Number((await pool.query(`INSERT INTO index_item(ref, reading_id, source, mail_from, mail_subject, mail_box, org_id, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [`EMI-${String(seq).padStart(6, '0')}`, rid, p.data.source, p.data.mailFrom ?? null, p.data.mailSubject ?? null, p.data.mailBox ?? null, p.data.orgId ?? null, me(req)])).rows[0].id);
-    await audit(pool, { actorId: me(req), action: 'INDEX_ITEM_ADDED', entity: 'index_item', entityKey: String(id), newValue: { file: p.data.file.fileName, source: p.data.source }, ip: req.ip });
-    return view(await itemRow(id));
+    let files: { name: string; mime: string; bytes: Buffer }[];
+    let mailFrom = p.data.mailFrom ?? null, mailSubject = p.data.mailSubject ?? null;
+    if (isMailFile(p.data.file.fileName)) {
+      if (p.data.source !== 'EMAIL') return reply.code(400).send({ error: 'An e-mail file (.eml / .msg) can only be added with "Came by: E-mail"' });
+      if (buf.length > 30 * 1024 * 1024) return reply.code(400).send({ error: 'The e-mail file is larger than 30 MB' });
+      let m;
+      try { m = await readMailFile(p.data.file.fileName, buf); } catch { return reply.code(400).send({ error: 'This e-mail file could not be read. Save the mail again as .eml or .msg, or add its PDF directly.' }); }
+      if (!m.attachments.length) return reply.code(400).send({ error: 'This e-mail has no PDF / JPG / PNG attachment, so there is no invoice to add' });
+      files = m.attachments; mailFrom = mailFrom || m.from; mailSubject = mailSubject || m.subject;
+    } else {
+      const f = fileBody.safeParse(p.data.file);
+      if (!f.success) return reply.code(400).send({ error: 'Only PDF, JPG or PNG files (or an e-mail file .eml / .msg under E-mail) can be added' });
+      if (buf.length > 20 * 1024 * 1024) return reply.code(400).send({ error: 'File is larger than 20 MB' });
+      files = [{ name: f.data.fileName, mime: f.data.mime, bytes: buf }];
+    }
+    const added: any[] = []; const skipped: string[] = [];
+    for (const f of files) {
+      const sha = createHash('sha256').update(f.bytes).digest('hex');
+      const dup = (await pool.query(`SELECT i.ref FROM index_item i JOIN doc_reading r ON r.id=i.reading_id WHERE r.sha256=$1 AND i.status <> 'REJECTED' LIMIT 1`, [sha])).rows[0];
+      if (dup) { skipped.push(`${f.name}: already in the queue as ${dup.ref}`); continue; }
+      const rid = Number((await pool.query(`INSERT INTO doc_reading(purpose, owner_id, file_name, mime, size_bytes, sha256, content) VALUES ('INVOICE',$1,$2,$3,$4,$5,$6) RETURNING id`,
+        [me(req), f.name, f.mime, f.bytes.length, sha, f.bytes])).rows[0].id);
+      const id = Number((await pool.query(`INSERT INTO index_item(ref, reading_id, source, mail_from, mail_subject, mail_box, org_id, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+        [String((await pool.query(`SELECT next_ref('EM') AS r`)).rows[0].r), rid, p.data.source, mailFrom, mailSubject, p.data.mailBox ?? null, p.data.orgId ?? null, me(req)])).rows[0].id);
+      await audit(pool, { actorId: me(req), action: 'INDEX_ITEM_ADDED', entity: 'index_item', entityKey: String(id), newValue: { file: f.name, source: p.data.source, mailFile: isMailFile(p.data.file.fileName) ? p.data.file.fileName : undefined }, ip: req.ip });
+      added.push(view(await itemRow(id)));
+    }
+    if (!added.length) return reply.code(400).send({ error: skipped.length === 1 ? `The same file is ${skipped[0].split(': ')[1]}` : `All attachments are already in the queue (${skipped.join('; ')})` });
+    // one file: the item itself (as before); an e-mail file: the items it gave
+    return files.length === 1 && !isMailFile(p.data.file.fileName) ? added[0] : { items: added, skipped };
   });
 
   app.get('/api/indexer/items', { preHandler: requireUser(...ROLES) }, async (req) => {
     const st = String((req.query as any)?.status ?? '');
-    const rows = (await pool.query(`SELECT i.id FROM index_item i ${st ? 'WHERE i.status=$1' : ''} ORDER BY i.created_at LIMIT 1000`, st ? [st] : [])).rows;
+    // v47e: SAVED = to index, saved by someone (in progress); TO_INDEX = nobody started it
+    const where = st === 'SAVED' ? `WHERE i.status='TO_INDEX' AND i.saved_at IS NOT NULL` : st === 'TO_INDEX' ? `WHERE i.status='TO_INDEX' AND i.saved_at IS NULL` : st ? 'WHERE i.status=$1' : '';
+    const rows = (await pool.query(`SELECT i.id FROM index_item i ${where} ORDER BY i.created_at LIMIT 1000`, st && !['SAVED', 'TO_INDEX'].includes(st) ? [st] : [])).rows;
     const out = [];
-    for (const r of rows) out.push(view(await settle(await itemRow(Number(r.id)))));
-    const all = (await pool.query(`SELECT status, count(*)::int AS n FROM index_item GROUP BY status`)).rows;
+    for (const r of rows) { const x = await settle(await itemRow(Number(r.id))); out.push(view(x, await looks(x))); }
+    const all = (await pool.query(`SELECT CASE WHEN status='TO_INDEX' AND saved_at IS NOT NULL THEN 'SAVED' ELSE status END AS status, count(*)::int AS n FROM index_item GROUP BY 1`)).rows;
     return { items: out, counts: Object.fromEntries(all.map(r => [r.status, r.n])) };
   });
 
   app.get('/api/indexer/items/:id', { preHandler: requireUser(...ROLES) }, async (req, reply) => {
-    const x = await load(req, reply); if (!x) return;
+    let x = await load(req, reply); if (!x) return;
     const res = x.result ?? {};
     const cands = await candidates(res);
+    // v46j (3.44 point 6): exactly one portal supplier with this GSTIN - link it at once (the Indexer can still Change it)
+    if (!req.user!.readOnly && x.status === 'TO_INDEX' && !x.case_id && !x.supplier_by && cands.length === 1 && cands[0].how === 'GSTIN') {
+      await pool.query(`UPDATE index_item SET case_id=$2, supplier_by='AUTO_GSTIN' WHERE id=$1 AND case_id IS NULL`, [x.id, cands[0].id]);
+      await audit(pool, { actorId: me(req), action: 'INDEX_SUPPLIER_AUTO_LINKED', entity: 'index_item', entityKey: String(x.id), newValue: { caseId: cands[0].id, supplier: cands[0].name, gstin: res.seller_gstin }, ip: req.ip });
+      x = await load(req, reply); if (!x) return;
+    }
     const fr = fieldRows({ result: x.result, sources: x.sources });
     const num = String(x.fields?.invoiceNum ?? res.invoice_number ?? '').trim();
     const dupInv = num ? (await pool.query(`SELECT i.portal_ref, c.legal_name FROM invoice i JOIN supplier_case c ON c.id=i.case_id
@@ -163,13 +250,38 @@ export function indexerRoutes(app: FastifyInstance, deps: Deps) {
       ...(Array.isArray(x.r_checks) ? x.r_checks : []).filter((c: any) => c.result !== 'PASS').map((c: any) => ({ ...c, area: 'Reading', owner: 'Indexer' })),
     ];
     const queue = (await pool.query(`SELECT id FROM index_item WHERE status='TO_INDEX' AND (skipped_until IS NULL OR skipped_until < now()) ORDER BY created_at`)).rows.map(r => Number(r.id));
-    return view(x, { reading: readingView({ ...x, id: x.reading_id, status: x.r_status, checks: x.r_checks }), candidates: cands, checks, queue });
+    return view(x, { ...(await looks(x)), reading: readingView({ ...x, id: x.reading_id, status: x.r_status, checks: x.r_checks }), candidates: cands, checks, queue,
+      saved: x.saved_at ? { data: x.saved_data, by: x.saved_by_name, at: x.saved_at } : null });
+  });
+
+  // v47e (3.68 points 5 / 6): Save keeps the work on the queue item - the form values (header, lines, references, documents ticked as
+  // "shown on the invoice") and the ticks; reopening the item brings them back. One saved copy per item, replaced by each Save.
+  // v47f (3.69 point 4): "Read again" - the file is read once more; values saved on the item and the supplier link stay
+  app.post('/api/indexer/items/:id/reread', { preHandler: requireUser(...ROLES) }, async (req, reply) => {
+    if (req.user!.readOnly) return reply.code(403).send({ error: 'Read-only user' });
+    const x = await load(req, reply); if (!x) return;
+    if (x.status !== 'TO_INDEX') return reply.code(400).send({ error: 'Only an item still to index can be read again' });
+    if (!(await requeueReading(Number(x.reading_id), `again by user ${me(req)}`))) return reply.code(400).send({ error: 'The file is being read already' });
+    await pool.query(`UPDATE index_item SET status='READING' WHERE id=$1 AND status='TO_INDEX'`, [x.id]);
+    await audit(pool, { actorId: me(req), action: 'INDEX_READ_AGAIN', entity: 'index_item', entityKey: String(x.id), ip: req.ip });
+    return { ok: true };
+  });
+  app.put('/api/indexer/items/:id/saved', { preHandler: requireUser(...ROLES), bodyLimit: 2 * 1024 * 1024 }, async (req, reply) => {
+    const x = await load(req, reply); if (!x) return;
+    if (!['TO_INDEX', 'NOT_IN_PORTAL'].includes(x.status)) return reply.code(400).send({ error: 'This item is already sent on; nothing to save' });
+    const data = (req.body as any)?.data;
+    if (!data || typeof data !== 'object') return reply.code(400).send({ error: 'Nothing to save' });
+    await pool.query(`UPDATE index_item SET saved_data=$2, saved_by=$3, saved_at=now() WHERE id=$1`, [x.id, JSON.stringify(data), me(req)]);
+    await audit(pool, { actorId: me(req), action: 'INDEX_ITEM_SAVED', entity: 'index_item', entityKey: String(x.id),
+      newValue: { invoiceNum: data?.d?.invoiceNum ?? null, confirmed: data?.confirmed ?? [] }, ip: req.ip });
+    return { ok: true, savedAt: new Date().toISOString() };
   });
 
   app.get('/api/indexer/items/:id/file', { preHandler: requireUser(...ROLES) }, async (req, reply) => {
     const x = await load(req, reply); if (!x) return;
     const r = await readingFor(x);
-    return reply.header('Content-Type', r.mime).header('Content-Disposition', `inline; filename="${encodeURIComponent(r.file_name)}"`).send(r.content);
+    // v46j (3.44 point 2): shown inside the Indexer page - same-origin framing allowed, as for the bill's invoice copy
+    return reply.header('X-Frame-Options', 'SAMEORIGIN').header('Content-Type', r.mime).header('Content-Disposition', `inline; filename="${encodeURIComponent(r.file_name)}"`).send(r.content);
   });
 
   // link the supplier (portal supplier with an Oracle vendor)
@@ -178,7 +290,7 @@ export function indexerRoutes(app: FastifyInstance, deps: Deps) {
     if (x.status !== 'TO_INDEX') return reply.code(400).send({ error: 'Only an item to index can be changed' });
     const caseId = (req.body as any)?.caseId == null ? null : Number((req.body as any).caseId);
     if (caseId && !(await pool.query(`SELECT 1 FROM supplier_case WHERE id=$1 AND vendor_id IS NOT NULL`, [caseId])).rowCount) return reply.code(400).send({ error: 'Not an active supplier' });
-    await pool.query(`UPDATE index_item SET case_id=$2 WHERE id=$1`, [x.id, caseId]);
+    await pool.query(`UPDATE index_item SET case_id=$2, supplier_by='INDEXER' WHERE id=$1`, [x.id, caseId]);
     await audit(pool, { actorId: me(req), action: 'INDEX_ITEM_SUPPLIER', entity: 'index_item', entityKey: String(x.id), newValue: { caseId } });
     return { ok: true };
   });
@@ -212,6 +324,7 @@ export function indexerRoutes(app: FastifyInstance, deps: Deps) {
       const c = await caseOf(x);
       const reading = await readingFor(x);
       (req.body as any).draft = { ...(req.body as any)?.draft, readingId: Number(reading.id) };
+      delete (req.body as any).file;   // v47g (3.70 point 2a): the invoice file is the queue item's own file; anything sent is ignored
       const id = await deps.saveInvoice(req, undefined, { c, reading, itemId: Number(x.id) });
       return deps.invoiceView(id);
     } catch (e: any) {

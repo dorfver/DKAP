@@ -54,7 +54,7 @@ const supplierName = async (db: Q, n: string) => (await db.query(
 function headerView(a: any) {
   return {
     id: Number(a.id), supplierNumber: a.supplier_number, supplierName: a.supplier_name ?? null, orgId: Number(a.org_id), ouName: a.ou_name ?? null,
-    agreementNo: a.agreement_no, title: a.title, contractType: a.contract_type, documentKind: a.document_kind, parentRef: a.parent_ref, executedOn: a.executed_on,
+    ref: a.ref, agreementNo: a.agreement_no, title: a.title, contractType: a.contract_type, documentKind: a.document_kind, parentRef: a.parent_ref, executedOn: a.executed_on,
     validFrom: a.valid_from, validTo: a.valid_to, openEnded: a.open_ended, billingBasis: a.billing_basis, billingFrequency: a.billing_frequency,
     rateCurrency: a.rate_currency, billingCurrency: a.billing_currency, exchangeRateRule: a.exchange_rate_rule, gstTreatment: a.gst_treatment,
     valueCap: a.value_cap != null ? Number(a.value_cap) : null, monthlyAmount: a.monthly_amount != null ? Number(a.monthly_amount) : null,
@@ -62,7 +62,7 @@ function headerView(a: any) {
     minimumBilling: a.minimum_billing, lockIn: a.lock_in, renewalNotice: a.renewal_notice, renewalAlertDays: a.renewal_alert_days, terminationNotice: a.termination_notice,
     ldClause: a.ld_clause, securityDeposit: a.security_deposit, ownerName: a.owner_name, glAccount: a.gl_account, note: a.note,
     documentsWithBill: a.documents_with_bill ?? [], billingRules: a.billing_rules ?? [], readingWarnings: a.reading_warnings ?? [],
-    status: a.status, versionNo: a.version_no, previousId: a.previous_id, readingId: a.reading_id != null ? Number(a.reading_id) : null,
+    status: a.status, versionNo: a.version_no, previousId: a.previous_id, readingId: a.reading_id != null ? Number(a.reading_id) : null, extraFiles: (a.extra_reading_ids ?? []).length,
     fileName: a.file_name ?? null, createdBy: a.created_by_name ?? null, confirmedBy: a.confirmed_by_name ?? null, confirmedAt: a.confirmed_at,
     approvedBy: a.approved_by_name ?? null, approvedAt: a.approved_at, reviewNote: a.review_note, createdById: a.created_by != null ? Number(a.created_by) : null,
     confirmedById: a.confirmed_by != null ? Number(a.confirmed_by) : null,
@@ -200,9 +200,34 @@ export default async function agreementRoutes(app: FastifyInstance) {
       supplierCandidates: cands.map(c => ({ code: c.code, name: c.meaning })) };
   });
 
+  // several files of one agreement (e.g. Inward, Outward and Export rate sheets): one draft, header from the first file
+  // (blanks filled from the others), all charges, every rate tagged with the file it came from (Mitesh 25-Nov)
+  app.get('/api/agreements/draft-from-readings', { preHandler: requireUser(...FIN) }, async (req, reply) => {
+    const ids = String((req.query as any)?.ids ?? '').split(',').map(Number).filter(n => n > 0).slice(0, 10);
+    const rs = (await pool.query(`SELECT id, purpose, status, file_name, result, checks FROM doc_reading WHERE id = ANY($1) AND purpose='AGREEMENT'`, [ids])).rows
+      .sort((a, b) => ids.indexOf(Number(a.id)) - ids.indexOf(Number(b.id)));
+    if (rs.length !== ids.length || !ids.length) return reply.code(404).send({ error: 'Agreement reading not found' });
+    const bad = rs.find(r => r.status !== 'DONE');
+    if (bad) return reply.code(409).send({ error: `${bad.file_name}: ${bad.status === 'FAILED' ? 'could not be read' : 'still reading'}` });
+    const parts = rs.map(r => ({ r, d: fromReading(r.result ?? {}, r.file_name) }));
+    const header: any = { ...parts[0].d.header };
+    for (const { d } of parts.slice(1)) for (const [k, v] of Object.entries(d.header)) if ((header[k] == null || header[k] === '' || (Array.isArray(header[k]) && !header[k].length)) && v != null) header[k] = v;
+    const tag = (f: string) => f.replace(/\.[^.]+$/, '').replace(/^.*?(inward|outward|export|import|domestic)/i, '$1').slice(0, 60);
+    const charges: any[] = []; const seen = new Set<string>();
+    for (const { d } of parts) for (const c of d.charges) { const k = `${c.charge}|${c.fee}|${c.pct}`.toLowerCase(); if (!seen.has(k)) { seen.add(k); charges.push(c); } }
+    const rates = parts.flatMap(({ r, d }) => d.rates.map(x => ({ ...x, source: x.source ?? tag(r.file_name) })));
+    const res = rs[0].result ?? {};
+    const cands = (await pool.query(`SELECT code, meaning FROM lov_value WHERE set_code='oracle_supplier' AND enabled AND meaning ILIKE $1 LIMIT 8`,
+      [`%${String(res.supplier_name ?? '').split(/\s+/).slice(0, 2).join(' ')}%`])).rows;
+    const warnings = rs.flatMap(r => (r.checks ?? []).map((c: any) => `${r.file_name} · ${c.result}: ${c.message}`));
+    const heads = parts.slice(1).filter(({ d }) => d.header.validFrom && header.validFrom && d.header.validFrom !== header.validFrom).map(({ r }) => `${r.file_name}: a different start date – check the period`);
+    return { header, charges, rates, readingId: Number(rs[0].id), extraReadingIds: rs.slice(1).map(r => Number(r.id)), fileName: rs.map(r => r.file_name).join(', '),
+      warnings: [...heads, ...warnings], supplierCandidates: cands.map(c => ({ code: c.code, name: c.meaning })) };
+  });
+
   // create (from a reading or by hand) – DRAFT
   app.post('/api/agreements', { preHandler: requireUser(...FIN), bodyLimit: 30 * 1024 * 1024 }, async (req, reply) => {
-    const p = draftSchema.extend({ readingId: z.coerce.number().int().nullable().optional(), previousId: z.coerce.number().int().nullable().optional() }).safeParse(req.body);
+    const p = draftSchema.extend({ readingId: z.coerce.number().int().nullable().optional(), extraReadingIds: z.array(z.coerce.number().int()).max(9).default([]), previousId: z.coerce.number().int().nullable().optional() }).safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: p.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') });
     const d = p.data;
     const dup = (await pool.query(`SELECT id, status FROM agreement WHERE supplier_number=$1 AND org_id=$2 AND agreement_no=$3 AND status IN ('DRAFT','PENDING_APPROVAL','ACTIVE')
@@ -222,6 +247,7 @@ export default async function agreementRoutes(app: FastifyInstance) {
                                          VALUES (${H(d.header).map((_, i) => `$${i + 1}`).join(',')}, 'DRAFT', $35, $36, $37, $38, $39) RETURNING id`,
         [...H(d.header), version, d.previousId ?? null, d.readingId ?? null, JSON.stringify(warnings.map((w: any) => w.message ?? String(w))), me(req)])).rows[0].id);
       await saveLines(c, nid, d.charges, d.rates);
+      if (d.extraReadingIds.length) await c.query(`UPDATE agreement SET extra_reading_ids=$2 WHERE id=$1`, [nid, d.extraReadingIds]);
       await audit(c, { actorId: me(req), action: d.previousId ? 'AGREEMENT_AMEND_DRAFT' : 'AGREEMENT_DRAFT', entity: 'agreement', entityKey: String(nid),
         newValue: { agreementNo: d.header.agreementNo, supplier: d.header.supplierNumber, orgId: d.header.orgId, charges: d.charges.length, rates: d.rates.length, readingId: d.readingId ?? null }, ip: req.ip });
       return nid;
@@ -237,8 +263,8 @@ export default async function agreementRoutes(app: FastifyInstance) {
     const open = (await pool.query(`SELECT id FROM agreement WHERE previous_id=$1 AND status IN ('DRAFT','PENDING_APPROVAL')`, [id])).rows[0];
     if (open) return { id: Number(open.id) };
     const nid = await tx(async c => {
-      const n = Number((await c.query(`INSERT INTO agreement(${HCOLS}, status, version_no, previous_id, reading_id, created_by)
-                                       SELECT ${HCOLS}, 'DRAFT', version_no + 1, id, reading_id, $2 FROM agreement WHERE id=$1 RETURNING id`, [id, me(req)])).rows[0].id);
+      const n = Number((await c.query(`INSERT INTO agreement(${HCOLS}, status, version_no, previous_id, reading_id, extra_reading_ids, created_by)
+                                       SELECT ${HCOLS}, 'DRAFT', version_no + 1, id, reading_id, extra_reading_ids, $2 FROM agreement WHERE id=$1 RETURNING id`, [id, me(req)])).rows[0].id);
       await c.query(`INSERT INTO agreement_charge(agreement_id, seq, charge, basis, fee, pct, at_actual, rate_text, quantity, quantity_uom, currency, valid_from, valid_to, hsn_sac, gst_rate, remarks, gl_account)
                      SELECT $2, seq, charge, basis, fee, pct, at_actual, rate_text, quantity, quantity_uom, currency, valid_from, valid_to, hsn_sac, gst_rate, remarks, gl_account FROM agreement_charge WHERE agreement_id=$1`, [id, n]);
       await c.query(`INSERT INTO agreement_rate(agreement_id, item, hsn_sac, uom, rate, make, from_place, to_place, vehicle_type, currency, gst_rate, remarks, source)
@@ -316,7 +342,9 @@ export default async function agreementRoutes(app: FastifyInstance) {
 
   // A8 view the agreement file
   app.get('/api/agreements/:id/file', { preHandler: requireUser(...VIEW) }, async (req, reply) => {
-    const r = (await pool.query(`SELECT r.file_name, r.mime, r.content FROM agreement a JOIN doc_reading r ON r.id=a.reading_id WHERE a.id=$1`, [Number((req.params as any).id)])).rows[0];
+    const n = Number((req.query as any)?.n ?? 0);   // 0 = the first file, 1.. = the other files of the agreement
+    const r = (await pool.query(`SELECT r.file_name, r.mime, r.content FROM agreement a JOIN doc_reading r ON r.id = CASE WHEN $2::int = 0 THEN a.reading_id ELSE a.extra_reading_ids[$2::int] END WHERE a.id=$1`,
+      [Number((req.params as any).id), n])).rows[0];
     if (!r) return reply.code(404).send({ error: 'No file kept for this agreement (entered by hand)' });
     return reply.header('content-type', r.mime).header('content-disposition', `inline; filename="${String(r.file_name).replace(/"/g, '')}"`).send(r.content);
   });

@@ -10,7 +10,8 @@ import { PW, freshApp, lastMail, makeUser, resetDb, signIn } from './helpers.js'
 let data: Record<string, Row[]> = {};
 // fake XXDK_AP_PORTAL_PKG: records calls; imports finish at once
 const calls: { proc: string; binds: Record<string, unknown> }[] = [];
-let sitesState: any[] = []; let failBank = false; let lastPayload: any = null;
+let sitesState: any[] = []; let failBank = false; let lastPayload: any = null; let rejectOnce = false; let reloaded: any = null;
+let rejectContact = false; let contactsState: any[] = [];
 const regs = new Map<number, Record<string, unknown>>();
 setOracleSource({
   async select(sql, binds) {
@@ -25,14 +26,25 @@ setOracleSource({
     if (proc === 'load_supplier') {
       lastPayload = JSON.parse(String(binds.payload));
       sitesState = lastPayload.sites.map((x: any) => ({ siteCode: x.siteCode, orgId: x.orgId, status: 'NEW' }));
+      contactsState = (lastPayload.contacts ?? []).map((c: any) => ({ siteCode: lastPayload.sites.find((x: any) => x.key === c.siteKey).siteCode, status: 'NEW' }));
       return { request_id: 101, next: lastPayload.vendorId ? 'SITES' : 'SUPPLIER', status: 'S', message: 'Loaded' };
     }
     if (proc === 'request_status') return { phase: 'C', status: 'C', completion_text: 'Normal' };
+    if (proc === 'submit_import' && binds.what === 'CONTACTS') { contactsState.forEach(c => { c.status = 'REJECTED'; }); return { request_id: 104, status: 'S', message: 'submitted' }; }
+    // v47d (3.66): package v3.8 contact API
+    if (proc === 'create_contact') return { vendor_contact_id: 66, status: 'S', message: `Contact created on site ${binds.vendor_site_id} (contact 66)` };
     if (proc === 'submit_import') {
-      if (binds.what === 'SITES') sitesState.filter(x => x.orgId === binds.org_id).forEach((x, i) => { x.status = 'PROCESSED'; x.vendorSiteId = 7000 + x.orgId + i * 10 + sitesState.indexOf(x); });
+      if (binds.what === 'SITES' && rejectOnce) { rejectOnce = false; const x = sitesState.find(y => y.orgId === binds.org_id)!; x.status = 'REJECTED'; x.reject = 'AP_INVALID_TCA_ERROR'; }
+      else if (binds.what === 'SITES') sitesState.filter(x => x.orgId === binds.org_id && x.status === 'NEW').forEach((x, i) => { x.status = 'PROCESSED'; x.vendorSiteId = 7000 + x.orgId + i * 10 + sitesState.indexOf(x); });
       return { request_id: 102, status: 'S', message: 'submitted' };
     }
-    if (proc === 'load_result') return { res_clob: JSON.stringify({ vendorId: 9001, supplierNumber: '40001', supplierStatus: 'PROCESSED', sites: sitesState, contacts: [] }) };
+    // v46i (3.42 pt 7): package v3.5 reload of corrected rejected sites
+    if (proc === 'reload_sites') {
+      reloaded = JSON.parse(String(binds.payload));
+      for (const r of reloaded.sites) { const x = sitesState.find(y => y.siteCode === r.siteCode && y.orgId === r.orgId && y.status === 'REJECTED'); if (x) { x.status = 'NEW'; delete x.reject; } }
+      return { request_id: 103, status: 'S', message: `Reloaded ${reloaded.sites.length} corrected site(s); SITES import request 103` };
+    }
+    if (proc === 'load_result') return { res_clob: JSON.stringify({ vendorId: 9001, supplierNumber: '40001', supplierStatus: 'PROCESSED', sites: sitesState, contacts: rejectContact ? contactsState : [] }) };
     if (proc === 'set_bank' || proc === 'change_site_bank') return failBank ? { status: 'E', message: 'Bank account: IFSC not found' } : { ext_bank_account_id: 555, status: 'S', message: 'assigned' };
     if (proc === 'set_registrations') { regs.set(Number(binds.vendor_site_id), { pan: binds.pan, gstin: binds.gstin ?? 'URD', tds_section: binds.tds_section }); return { status: 'S', message: 'Registrations created' }; }
     if (proc === 'set_site_pay_method') return { status: 'S', message: `Default payment method ${binds.method} set on site ${binds.vendor_site_id}` };
@@ -50,7 +62,7 @@ let fin1: string, fin2: string, fin3: string, md: string, cfo: string;
 beforeAll(async () => { app = await freshApp(); });
 afterAll(async () => { await app.close(); setOracleSource(null); });
 beforeEach(async () => {
-  await resetDb(); data = {}; calls.length = 0; regs.clear(); failBank = false;
+  await resetDb(); data = {}; calls.length = 0; regs.clear(); failBank = false; rejectOnce = false; reloaded = null; rejectContact = false; contactsState = [];
   for (const u of ['fin1', 'fin2', 'fin3']) await makeUser(`${u}@dorfketal.com`, ['AP_FINANCE']);
   await makeUser('md1@dorfketal.com', ['MASTER_DATA']);
   await makeUser('cfo1@dorfketal.com', ['CFO']);
@@ -66,7 +78,11 @@ const get = (url: string, cookie: string) => app.inject({ method: 'GET', url, he
 
 async function supplierSignIn(email: string) {
   const token = (await lastMail(email)).match(/token=([\w-]+)/)![1];
-  const r = await app.inject({ method: 'POST', url: '/api/auth/set-password', payload: { token, password: PW } });
+  // v44 item 1: the invite link first sends an e-mail code
+  const ic = await app.inject({ method: 'POST', url: '/api/auth/invite-code', payload: { token } });
+  expect(ic.json().needed).toBe(true);
+  const code = (await lastMail(email)).match(/registration is (\d{6})/)![1];
+  const r = await app.inject({ method: 'POST', url: '/api/auth/set-password', payload: { token, password: PW, code } });
   expect(r.statusCode).toBe(200);
   return signIn(app, email);
 }
@@ -195,6 +211,50 @@ describe('vendor onboarding to the prototype (FSD A1-A4, Module A)', () => {
     const reg = calls.filter(c => c.proc === 'set_registrations').map(c => c.binds);
     expect(reg.find(r => r.tds_section === 'SEC. 194(Q)')).toBeTruthy();
     expect(new Set(reg.map(r => r.party_class))).toEqual(new Set(['Intrastate', 'Interstate']));
+  });
+
+  it('v46i / v47c: a rejected site shows Oracle\'s reason by unit name; Retry loads the corrected site and every OU still waiting (package v3.7 reload_sites)', async () => {
+    await invite(); const id = await caseId(); const s = await register();
+    await post('/api/supplier/submit', s); await dkFill(id); await post(`/api/suppliers/cases/${id}/approve`, fin2);
+    await post(`/api/suppliers/cases/${id}/duplicates`, md);
+    rejectOnce = true;
+    expect((await post(`/api/suppliers/cases/${id}/oracle`, md, { action: 'CREATE' })).json().status).toBe('CREATING');
+    for (let i = 0; i < 6; i++) await supplierTick();
+    let k = (await pool.query('SELECT status, oracle_step, oracle_log, site_reload FROM supplier_case WHERE id=$1', [id])).rows[0];
+    expect(k.status).toBe('ORACLE_ERROR'); expect(k.oracle_step).toBe('WAIT_SITES');
+    const err = JSON.stringify(k.oracle_log);
+    expect(err).toMatch(/Site import rejected: \S+ \((Taloja|Dahej)\) AP_INVALID_TCA_ERROR/);
+    expect(err).not.toMatch(/\/722|\/1193/);                                       // no OU id in the message
+    // v47c (3.65): the sites still waiting with the old values go to the reload too (package v3.7 corrects them in place)
+    const notCreated = sitesState.filter(x => x.status !== 'PROCESSED').map(x => `${x.siteCode}/${x.orgId}`).sort();
+    expect(sitesState.some(x => x.status === 'NEW')).toBe(true);
+    expect((await post(`/api/suppliers/cases/${id}/retry`, md)).statusCode).toBe(200);
+    expect((await pool.query('SELECT site_reload FROM supplier_case WHERE id=$1', [id])).rows[0].site_reload).toBe(true);
+    for (let i = 0; i < 8; i++) await supplierTick();
+    expect(calls.filter(c => c.proc === 'reload_sites')).toHaveLength(1);
+    expect(reloaded.vendorId).toBe(9001);
+    expect(reloaded.sites.map((x: any) => `${x.siteCode}/${x.orgId}`).sort()).toEqual(notCreated);
+    expect(reloaded.sites.every((x: any) => 'address1' in x)).toBe(true);
+    k = (await pool.query('SELECT status, site_reload FROM supplier_case WHERE id=$1', [id])).rows[0];
+    expect(k.status).toBe('ACTIVE'); expect(k.site_reload).toBe(false);
+  });
+
+  it('v47d: a contact the import rejects without a reason is created through Oracle\'s contact API (package v3.8 create_contact), once per address', async () => {
+    await invite(); const id = await caseId(); const s = await register();
+    await post('/api/supplier/submit', s); await dkFill(id); await post(`/api/suppliers/cases/${id}/approve`, fin2);
+    await post(`/api/suppliers/cases/${id}/duplicates`, md);
+    rejectContact = true;
+    expect((await post(`/api/suppliers/cases/${id}/oracle`, md, { action: 'CREATE' })).json().status).toBe('CREATING');
+    for (let i = 0; i < 12; i++) await supplierTick();
+    const k = (await pool.query('SELECT status, oracle_log FROM supplier_case WHERE id=$1', [id])).rows[0];
+    expect(k.status).toBe('ACTIVE');
+    const cc = calls.filter(c => c.proc === 'create_contact');
+    expect(cc).toHaveLength(lastPayload.contacts.length);
+    expect(JSON.parse(cc[0].binds.payload)).toMatchObject({ firstName: 'Ravi', lastName: 'Kulkarni', email: expect.any(String) });
+    const lg = k.oracle_log as any[];
+    expect(lg.find(e => e.step === 'WAIT_CONTACTS' && e.status === 'WARN').message).toMatch(/no reason given by Oracle.*contact API/);
+    expect(lg.filter(e => e.step === 'CONTACT_API' && e.status === 'OK')).toHaveLength(lastPayload.contacts.length);
+    expect(calls.findIndex(c => c.proc === 'create_contact')).toBeLessThan(calls.findIndex(c => c.proc === 'set_bank'));
   });
 
   it('Master Data cannot be the approver, links to an Oracle duplicate instead of creating, and stops on a bank clash', async () => {

@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react';
 import { Combo } from './Lov';
 
-export type Check = { area: string; check: string; result: 'PASS' | 'WARN' | 'FAIL'; message: string; owner: string };
+export type Check = { area: string; check: string; result: 'PASS' | 'WARN' | 'FAIL'; message: string; owner: string; recheckedAt?: string; recheckedBy?: string | null };
 
 export const worst = (cs: Check[]) => cs.some(c => c.result === 'FAIL') ? 'FAIL' : cs.some(c => c.result === 'WARN') ? 'WARN' : 'PASS';
 export const pillKind = (r: string) => r === 'PASS' ? 'ok' : r === 'WARN' ? 'warn' : r === 'FAIL' ? 'bad' : r;
@@ -18,7 +18,7 @@ export const StatusPill = ({ s, label }: { s: string; label?: string }) => <Pill
 export function CheckTable({ checks, empty = 'No checks yet.' }: { checks: Check[]; empty?: string }) {
   if (!checks.length) return <p className="hint">{empty}</p>;
   return <div className="wrap"><table className="tbl"><thead><tr><th>Area</th><th>Check</th><th>Result</th><th>Detail</th><th>Owner</th></tr></thead>
-    <tbody>{checks.map((c, i) => <tr key={i}><td>{c.area}</td><td>{c.check}</td><td><Pill k={pillKind(c.result)}>{c.result}</Pill></td><td>{c.message}</td><td>{c.owner}</td></tr>)}</tbody></table></div>;
+    <tbody>{checks.map((c, i) => <tr key={i}><td>{c.area}</td><td>{c.check}</td><td><Pill k={pillKind(c.result)}>{c.result}</Pill></td><td>{c.message}{c.recheckedAt && <div className="hint small">Re-checked on {new Date(c.recheckedAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}{c.recheckedBy ? ` by ${c.recheckedBy}` : ''}</div>}</td><td>{c.owner}</td></tr>)}</tbody></table></div>;
 }
 
 /** "n to review" pill of a group of checks (prototype sp()). */
@@ -74,3 +74,37 @@ export function HistoryCard({ rows }: { rows: { at: string; who: string; action:
 }
 
 export const fmtD = (d?: string | null) => d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-') : '—';
+export const fmtDT = (d?: string | null) => d ? `${fmtD(d)} ${new Date(d).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : '—';
+
+/** v47g (3.70 point 8): a search panel folded into one line – a quick search box, the filters in use as tags you can remove,
+ *  and "Search ▾" to open the full panel. Each page remembers whether its panel was left open. */
+export function SearchPanel({ id, quick, tags, children, onSearch }: {
+  id: string; quick?: { label: string; value: string; onChange: (v: string) => void }; tags: { label: string; clear: () => void }[];
+  children: React.ReactNode; onSearch?: () => void;
+}) {
+  const key = `dkap.panel.${id}`;
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem(key) === '1'; } catch { return false; } });
+  const flip = () => { setOpen(o => { try { localStorage.setItem(key, o ? '0' : '1'); } catch { /* private window */ } return !o; }); };
+  return <div className="card searchpanel" data-nodirty style={{ marginBottom: 10 }} onKeyDown={e => { if (e.key === 'Enter' && onSearch) onSearch(); }}>
+    <div className="prow" style={{ gap: 10, flexWrap: 'wrap' }}>
+      {quick && <input aria-label={quick.label} placeholder={`${quick.label} – press Enter`} style={{ maxWidth: 280 }} value={quick.value} onChange={e => quick.onChange(e.target.value)} />}
+      <button className="btn sm ghost" aria-expanded={open} onClick={flip}>{open ? 'Hide search ▴' : 'Search ▾'}</button>
+      {tags.map((t, i) => <span key={i} className="ftag">{t.label}<button aria-label={`Remove ${t.label}`} onClick={t.clear}>×</button></span>)}
+    </div>
+    {open && <div className="filters" style={{ marginTop: 10 }}>{children}</div>}
+  </div>;
+}
+
+/** v47i (3.78 point 8): a Refresh button that shows it is working ("Refreshing…", greyed out) and when the data was last updated. */
+export function RefreshButton({ onRefresh, label = 'Refresh', className = 'btn ghost' }: { onRefresh: () => Promise<unknown> | unknown; label?: string; className?: string }) {
+  const [busy, setBusy] = useState(false); const [at, setAt] = useState<Date | null>(null); const [err, setErr] = useState('');
+  const go = async () => {
+    setBusy(true); setErr('');
+    const t0 = Date.now();
+    try { await onRefresh(); setAt(new Date()); } catch (e: any) { setErr(e?.message ?? 'Could not refresh'); }
+    finally { await new Promise(r => setTimeout(r, Math.max(0, 400 - (Date.now() - t0)))); setBusy(false); }   // long enough to be seen
+  };
+  return <span className="refreshbtn"><button className={className} disabled={busy} onClick={go} aria-busy={busy}>{busy ? <><span className="spin" aria-hidden /> Refreshing…</> : label}</button>
+    {err ? <span className="small" style={{ color: 'var(--fail)' }}>{err}</span>
+      : at && !busy && <span className="small hint flash-ok">Updated {at.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>}</span>;
+}

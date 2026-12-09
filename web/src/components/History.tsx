@@ -31,6 +31,7 @@ export function Changes({ r }: { r: { action: string; old_value: any; new_value:
 }
 
 const ACTIONS: Record<string, string> = {
+  ROW_INSERT: 'Record created', ROW_UPDATE: 'Fields changed', ROW_DELETE: 'Record removed', AUDIT_CHAIN_START: 'Audit lock started', AUDIT_CHAIN_VERIFIED: 'Audit trail verified',
   CHANGE_REQUESTED: 'Change requested', CHANGE_APPROVED: 'Approved and applied', CHANGE_REJECTED: 'Rejected',
   CHANGE_WITHDRAWN: 'Withdrawn', USER_CREATED: 'User created', USER_DETAILS_CHANGED: 'Details changed',
   ROLE_REQUESTED: 'Role requested', ROLE_GRANTED: 'Role granted', ROLE_REJECTED: 'Role rejected', ROLE_REVOKED: 'Role removed',

@@ -1,3 +1,4 @@
+import { DataTable, type Col } from '../components/DataTable';
 import { PagedRows } from '../components/Paged';
 import { createPortal } from 'react-dom';
 import { useEffect, useState } from 'react';
@@ -7,7 +8,7 @@ import { History } from '../components/History';
 import { Field } from '../components/Ui';
 import { DraftList, useDrafts } from '../components/Drafts';
 
-const ROLES = [['REQUESTER', 'Requester'], ['APPROVER', 'Approver'], ['AP_FINANCE', 'AP Finance'], ['MASTER_DATA', 'Master Data'], ['INDEXER', 'Indexer'], ['CFO', 'CFO'], ['DIRECT_TAX', 'Direct Tax'], ['ADMIN', 'Admin'], ['SUPPLIER', 'Supplier']];
+const ROLES = [['REQUESTER', 'Requester'], ['APPROVER', 'Approver'], ['AP_FINANCE', 'AP Finance'], ['MASTER_DATA', 'Master Data'], ['INDEXER', 'Indexer'], ['CFO', 'CFO'], ['DIRECT_TAX', 'Direct Tax'], ['AP_MANAGER', 'AP Manager'], ['AVP_FINANCE', 'AVP / VP Finance'], ['GST_TAX', 'Tax team (GST)'], ['AUDITOR', 'Auditor (read-only)'], ['ADMIN', 'Admin'], ['SUPPLIER', 'Supplier']];
 const OUS = [[722, 'Taloja (722)'], [102, 'Dadra (102)'], [1193, 'Dahej (1193)'], [1499, 'Filtra / Lote (1499)'], [1801, 'Mundra (1801)']] as const;
 export const roleName = (c: string) => ROLES.find(r => r[0] === c)?.[1] ?? c;
 export const ouShort = (o: number) => OUS.find(x => x[0] === o)?.[1].replace(/ \(\d+\)$/, '') ?? String(o);
@@ -16,7 +17,7 @@ export const ouName = (o: number | null) => o == null ? 'All OUs' : OUS.find(x =
 type U = { id: number; login_id: string; full_name: string; user_type: string; employee_code: string | null; status: string;
   last_login_at: string | null; roles: { id: number; role: string; orgId: number | null; status: string }[];
   mobile: string | null; ou_access: number[]; valid_until: string | null; request_ref: string | null; unit: string | null; department: string | null; location: string | null;
-  created_at: string; created_by_name: string | null };
+  created_at: string; created_by_name: string | null; supplier_number?: string | null; supplier_name?: string | null; supplier_ref?: string | null; supplier_status?: string | null };
 
 /** A form or detail screen shown IN the page (prototype style, Mitesh 20-Nov): it replaces the page content until
  *  Back / Cancel is pressed, so a click elsewhere never loses what was typed. Nested screens stack; the last one shows. */
@@ -40,32 +41,43 @@ export function Users({ me }: { me: Me }) {
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [q]);
   const act = async (f: () => Promise<unknown>, ok: string) => { try { await f(); setMsg({ t: 'ok', s: ok }); setModal(null); load(); } catch (e) { setMsg({ t: 'err', s: (e as Error).message }); } };
   const admin = has(me, 'ADMIN'); const [, setLast] = useState<any>(null);
+  // v47h (3.75 / 3.76 point 6): Dorf Ketal users and supplier users on two tabs (Administration only)
+  const [tab, setTab] = useState<'DK' | 'SUP'>('DK');
+  const dk = rows.filter(u => u.user_type !== 'SUPPLIER'), sup = rows.filter(u => u.user_type === 'SUPPLIER');
 
   return <>
     <h1>Users and roles</h1><p className="sub">Each person has their own portal login. Users are created from the employee master. A new role takes effect only after a second Admin approves it.</p>
     <div className="filters"><div className="fld wide"><label>Search</label><input placeholder="name or user ID" value={q} onChange={e => setQ(e.target.value)} /></div>
-      {admin && <button className="btn" onClick={() => setModal({ kind: 'new' })}>Add user</button>}</div>
+      {admin && tab === 'DK' && <button className="btn" onClick={() => setModal({ kind: 'new' })}>Add user</button>}</div>
+    <div className="steps" role="tablist" style={{ margin: '4px 0 12px' }}>
+      <button role="tab" aria-current={tab === 'DK' ? 'step' : undefined} onClick={() => setTab('DK')}>Dorf Ketal users ({dk.length})</button>
+      <button role="tab" aria-current={tab === 'SUP' ? 'step' : undefined} onClick={() => setTab('SUP')}>Supplier users ({sup.length})</button></div>
+    {tab === 'SUP' && <p className="hint small">Supplier logins are created by supplier onboarding (invite), not here.</p>}
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
-    <div className="wrap"><table className="tbl"><thead><tr><th></th><th>Name</th><th>User ID</th><th>Unit / department</th><th>OU access</th><th>Valid until</th><th>Status</th><th>Roles</th><th>Last sign-in</th><th>Added</th><th>Request reference</th></tr></thead>
-      <tbody>{<PagedRows rows={rows} render={u => <tr key={u.id}>
-        <td style={{ whiteSpace: 'nowrap' }}>{!['ENDED', 'DISABLED'].includes(u.status) && <>
+    <DataTable<U> key={tab} id={tab === 'DK' ? 'users' : 'users.sup'} title={tab === 'DK' ? 'Dorf Ketal users' : 'Supplier users'} rows={tab === 'DK' ? dk : sup} sticky={2} empty="No users." cols={[
+      { key: 'status', label: 'Status', render: u => <span className={`tag ${u.status}`}>{u.status}</span> },
+      { key: 'full_name', label: 'Name', value: u => `${u.full_name} ${u.employee_code ?? ''}`, render: u => <>{u.full_name}{u.employee_code && <div className="small mono">{u.employee_code}</div>}</> },
+      { key: 'login_id', label: 'User ID', render: u => <span className="mono">{u.login_id}</span> },
+      ...(tab === 'DK' ? [{ key: 'unit', label: 'Unit / department', value: (u: U) => [u.unit, u.department, u.location].filter(Boolean).join(' · ') }] as Col<U>[]
+        : [{ key: 'supplier_name', label: 'Supplier', value: (u: U) => `${u.supplier_name ?? ''} ${u.supplier_number ?? ''}`, render: (u: U) => <>{u.supplier_name ?? '—'}{u.supplier_number && <div className="small mono">{u.supplier_number}</div>}</>, width: 220 },
+           { key: 'supplier_ref', label: 'Supplier request', value: (u: U) => u.supplier_ref ?? '', render: (u: U) => <span className="mono">{u.supplier_ref ?? ''}</span> },
+           { key: 'supplier_status', label: 'Request status' }] as Col<U>[]),
+      // v46d (Mitesh 30-Nov): OU access and roles are not shown in the list (Change access / Details shows them); can be added back under Columns
+      { key: 'ou', label: 'OU access', hidden: true, value: u => u.ou_access.map(o => ouName(o)).join(', ') },
+      { key: 'valid_until', label: 'Valid until', date: true },
+      { key: 'roles', label: 'Roles', hidden: true, value: u => u.roles.map(r => `${roleName(r.role)} ${r.status}`).join(' '), render: u => <>{u.roles.map(r => <span key={r.id} className={`tag ${r.status}`} title={r.status}>{roleName(r.role)} · {r.orgId ? ouShort(r.orgId) : 'all OUs'}{r.status === 'PENDING' ? ' (pending)' : ''}
+          {r.status === 'ACTIVE' && <button className="btn ghost sm" style={{ border: 0, padding: '0 0 0 4px' }} title="Remove role"
+            onClick={() => confirm(`Remove ${roleName(r.role)} from ${u.full_name}?`) && act(() => api(`/api/role-grants/${r.id}/revoke`, {}), 'Role removed')}>×</button>}</span>)}</>, width: 220 },
+      { key: 'last_login_at', label: 'Last sign-in', date: true, render: u => <span className="small">{fmt(u.last_login_at)}</span> },
+      { key: 'created_at', label: 'Added', date: true, render: u => <span className="small">{fmt(u.created_at)}<div>{u.created_by_name ?? 'install'}</div></span> },
+      ...(tab === 'DK' ? [{ key: 'request_ref', label: 'Request reference' }] as Col<U>[] : []),
+      { key: 'act', label: 'Actions', noFilter: true, value: () => '', render: u => <span className="nw">{!['ENDED', 'DISABLED'].includes(u.status) && <>
           <button className="btn ghost sm" onClick={() => setModal({ kind: 'details', u })}>Change access</button>{' '}
           {u.status === 'LOCKED' && <button className="btn ghost sm" onClick={() => act(() => api(`/api/users/${u.id}/unlock`, {}), 'Unlocked')}>Unlock</button>}{' '}
           <button className="btn ghost sm" onClick={() => act(() => api(`/api/users/${u.id}/resend-invite`, {}), 'Set-password link sent')}>Send link</button>{' '}
           {u.id !== me.id && <button className="btn ghost sm" onClick={() => setModal({ kind: 'end', u })}>End</button>}</>}{' '}
-          <button className="btn ghost sm" onClick={() => setModal({ kind: 'history', u })}>History</button></td>
-        <td>{u.full_name}{u.employee_code && <div className="small mono">{u.employee_code}</div>}</td><td className="mono">{u.login_id}</td>
-        <td className="small">{[u.unit, u.department].filter(Boolean).join(' · ')}{u.location && <div>{u.location}</div>}</td>
-        <td className="small">{u.ou_access.map(o => ouName(o)).join(', ')}</td>
-        <td className="small">{u.valid_until ? String(u.valid_until).slice(0, 10) : ''}</td>
-        <td><span className={`tag ${u.status}`}>{u.status}</span></td>
-        <td>{u.roles.map(r => <span key={r.id} className={`tag ${r.status}`} title={r.status}>{roleName(r.role)} · {r.orgId ? ouShort(r.orgId) : 'all OUs'}{r.status === 'PENDING' ? ' (pending)' : ''}
-          {r.status === 'ACTIVE' && <button className="btn ghost sm" style={{ border: 0, padding: '0 0 0 4px' }} title="Remove role"
-            onClick={() => confirm(`Remove ${roleName(r.role)} from ${u.full_name}?`) && act(() => api(`/api/role-grants/${r.id}/revoke`, {}), 'Role removed')}>×</button>}</span>)}</td>
-        <td className="small">{fmt(u.last_login_at)}</td>
-        <td className="small">{fmt(u.created_at)}<div>{u.created_by_name ?? 'install'}</div></td>
-        <td className="small">{u.request_ref}</td>
-      </tr>} />}</tbody></table></div>
+          <button className="btn ghost sm" onClick={() => setModal({ kind: 'history', u })}>History</button></span> },
+    ]} />
     {modal?.kind === 'new' && <NewUser onClose={() => setModal(null)} onSave={b => act(() => api('/api/users', b), `User created; a set-password link has been e-mailed to ${b.loginId}${b.roles?.length ? `; ${b.roles.length} role(s) wait for a second Admin` : ''}`)} />}
     {modal?.kind === 'details' && <Details u={modal.u} onClose={() => setModal(null)} onSave={b => act(async () => { const r = await api<any>(`/api/users/${modal.u.id}/access`, b); setLast(r); },
       `Saved${b.add.length ? `; ${b.add.length} role(s) sent to a second Admin as one request` : ''}${b.remove.length ? `; ${b.remove.length} role(s) removed` : ''}`)} />}

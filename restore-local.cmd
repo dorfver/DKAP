@@ -1,5 +1,6 @@
 @echo off
 REM Replaces this PC's local test database with a copy made by backup-local.cmd (the newest file in the "backup" folder,
+REM v46j: also clears schema mx (portal copy of Oracle data, v46g) so the restore does not stop on "schema mx already exists".
 REM or the file given: restore-local.cmd backup\dkap_local_20261124_2140.sql). Everything in this PC's local portal is replaced.
 cd /d "%~dp0deploy"
 set "IN=%~1"
@@ -15,7 +16,7 @@ echo Waiting for the database...
 :wait
 timeout /t 3 /nobreak >nul
 docker compose -f docker-compose.local.yml exec -T db pg_isready -U dkap -d dkap >nul 2>&1 || goto wait
-docker compose -f docker-compose.local.yml exec -T db psql -q -U dkap -d dkap -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+docker compose -f docker-compose.local.yml exec -T db psql -q -U dkap -d dkap -c "DROP SCHEMA IF EXISTS mx CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
 docker compose -f docker-compose.local.yml exec -T db psql -q -v ON_ERROR_STOP=1 -U dkap -d dkap < "%IN%"
 if errorlevel 1 (echo Restore failed - send the messages above. & pause & goto :eof)
 echo Restored. Now start the portal: start-local-oracle.cmd (office / VPN) or start-local.cmd (no Oracle).

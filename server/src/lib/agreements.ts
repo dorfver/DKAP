@@ -138,18 +138,61 @@ function overlap(a: string[], b: string[]) {
 }
 
 export type CheckLine = { lineNo: number; description: string; hsnSac?: string | null; qty: number; uom?: string | null; rate: number; taxable?: number;
-  gstRate?: number; period?: string | null; reimbursement?: boolean };
+  gstRate?: number; period?: string | null; reimbursement?: boolean;
+  laneFrom?: string | null; laneTo?: string | null; vehicleType?: string | null; carrier?: string | null; hazardous?: boolean | null; trips?: number | null };
+
+// v46i (Decision Log 3.42 pt 8): lane rates of transport bills. A line with a lane (From, To) is compared only with the rate-card
+// rows of that lane: same vehicle / container type when given, HAZ / non-HAZ when given, and the carrier named on the LR /
+// invoice (option a, Mitesh 02-Dec). Places and types are compared without case, spaces and punctuation.
+const norm = (x: unknown) => String(x ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+const placeHit = (rateText: unknown, line: unknown) => { const a = norm(rateText), b = norm(line); return !!a && !!b && (a === b || a.includes(b) || b.includes(a)); };
+const vehHit = (rate: any, v: unknown) => { const b = norm(v); if (!b) return true; return [rate.vehicle_type, rate.make, rate.item].some(x => norm(x).includes(b)); };
+const hazOf = (rate: any): boolean | null => { const t = ` ${String([rate.item, rate.vehicle_type, rate.remarks].filter(Boolean).join(' ')).toUpperCase()} `;
+  return /\bNON[\s-]*HAZ/.test(t) ? false : /\bHAZ/.test(t) ? true : null; };
+/** The rate-card rows for a line's lane; why = what is missing when none fit. */
+export function laneRates(rates: any[], l: CheckLine): { rows: any[]; carrierRows: any[]; why?: string } {
+  const lane = rates.filter(r => placeHit(r.from_place, l.laneFrom) && placeHit(r.to_place, l.laneTo));
+  if (!lane.length) return { rows: [], carrierRows: [], why: `lane ${l.laneFrom} → ${l.laneTo} is not in the rate card` };
+  const veh = lane.filter(r => vehHit(r, l.vehicleType));
+  if (!veh.length) return { rows: [], carrierRows: [], why: `lane ${l.laneFrom} → ${l.laneTo} has no rate for ${l.vehicleType}` };
+  const haz = l.hazardous == null ? veh : veh.filter(r => hazOf(r) == null || hazOf(r) === l.hazardous);
+  if (!haz.length) return { rows: [], carrierRows: [], why: `lane ${l.laneFrom} → ${l.laneTo} has no ${l.hazardous ? 'HAZ' : 'non-HAZ'} rate` };
+  const car = l.carrier ? haz.filter(r => placeHit(r.make, l.carrier)) : [];
+  return { rows: haz, carrierRows: car };
+}
 export type AgrCheck = { area: string; check: string; result: 'PASS' | 'WARN' | 'FAIL' | 'INFO'; message: string };
 
 /** Matches each line to an agreed charge or a rate-card row and compares; lines that match nothing are flagged (decision 10d). */
 export function lineChecks(a: any, charges: any[], rates: any[], lines: CheckLine[], o: { invoiceDate: string; currency?: string | null; tolerancePct: number;
-  billedPeriods?: Map<string, string[]> }): AgrCheck[] {
+  billedPeriods?: Map<string, string[]>; variance?: { mode: string; blockAbovePct: number } }): AgrCheck[] {
   const out: AgrCheck[] = []; const add = (check: string, result: AgrCheck['result'], message: string) => out.push({ area: 'Agreement', check, result, message });
+  // v44 (item 13): above the agreed rate -> WARN; with setting agreement_variance mode BLOCK, more than blockAbovePct % above -> FAIL
+  const over = (billed: number, agreed: number): AgrCheck['result'] =>
+    o.variance?.mode === 'BLOCK' && agreed > 0 && (billed - agreed) / agreed * 100 > Number(o.variance.blockAbovePct ?? 5) ? 'FAIL' : 'WARN';
+  const pctOver = (billed: number, agreed: number) => agreed > 0 ? ` (${r2((billed - agreed) / agreed * 100)}% above)` : '';
   const tol = (x: number) => Math.max(0.01, Math.abs(x) * o.tolerancePct / 100);
   const cur = (o.currency || 'INR').toUpperCase(); const rc = String(a.rate_currency || 'INR').toUpperCase();
   const fx = cur !== rc;
   for (const l of lines) {
     if (l.reimbursement) continue;   // pass-through (airfare at actual): not an agreed charge
+    // v46i (3.42 pt 8): a transport line with its lane is compared with the lane rates only
+    if (l.laneFrom && l.laneTo && rates.length) {
+      const m = laneRates(rates, l);
+      const what = `${l.laneFrom} → ${l.laneTo}${l.vehicleType ? ` (${l.vehicleType})` : ''}`;
+      if (m.why) { add(`Line ${l.lineNo} lane rate`, 'WARN', `${m.why[0].toUpperCase()}${m.why.slice(1)}: Finance checks the rate`); continue; }
+      const pick = m.carrierRows.length ? m.carrierRows : m.rows;
+      if (!m.carrierRows.length && new Set(m.rows.map(r => norm(r.make))).size > 1) {
+        add(`Line ${l.lineNo} lane rate`, 'WARN', `${what}: ${l.carrier ? `carrier "${l.carrier}" not in the rate card for this lane` : 'no carrier named on the line'}; rates ${[...new Set(m.rows.map(r => `${r.make ?? '—'} ${r.currency ?? rc} ${Number(r.rate)}`))].join(', ')} – Finance picks the carrier`);
+        continue;
+      }
+      const r = pick[0]; const agreed = Number(r.rate); const trips = Number(l.trips || l.qty || 1);
+      if (String(r.currency || rc).toUpperCase() !== cur) { add(`Line ${l.lineNo} lane rate`, 'INFO', `${what}, ${r.make ?? ''}: agreed ${agreed} ${r.currency || rc} per trip; invoice in ${cur}: compare at the exchange rate (${a.exchange_rate_rule || 'rate on the invoice'})`); continue; }
+      const perTrip = trips > 0 ? Number(l.taxable ?? Number(l.rate) * Number(l.qty || 1)) / trips : Number(l.rate);
+      const ok = perTrip <= agreed + tol(agreed);
+      add(`Line ${l.lineNo} lane rate`, ok ? 'PASS' : over(perTrip, agreed), ok ? `${what}, ${r.make ?? 'carrier'}: ${r2(perTrip)} per trip within the agreed ${agreed}`
+        : `${what}, ${r.make ?? 'carrier'}: billed ${r2(perTrip)} per trip, agreed ${agreed}; over by ${r2((perTrip - agreed) * trips)}${pctOver(perTrip, agreed)}`);
+      continue;
+    }
     const lw = words(l.description); const when = l.period ? `${l.period}-01` : o.invoiceDate;
     const inForce = (c: any) => (!c.valid_from || when >= c.valid_from) && (!c.valid_to || when <= c.valid_to);
     const scored = charges.map(c => ({ c, s: overlap(lw, words(c.charge)) + (c.hsn_sac && l.hsnSac && c.hsn_sac === l.hsnSac ? 0.25 : 0) }))
@@ -164,8 +207,8 @@ export function lineChecks(a: any, charges: any[], rates: any[], lines: CheckLin
       const r = rateHit.r; const agreed = Number(r.rate);
       if (fx && String(r.currency || rc).toUpperCase() !== cur) { add(`Line ${l.lineNo} rate`, 'INFO', `Agreed ${r.item} ${agreed} ${r.currency || rc}; invoice in ${cur}: compare at the exchange rate (${a.exchange_rate_rule || 'rate on the invoice'})`); continue; }
       const ok = Number(l.rate) <= agreed + tol(agreed);
-      add(`Line ${l.lineNo} rate`, ok ? 'PASS' : 'WARN', ok ? `${r.item}: ${l.rate} within the agreed ${agreed}${r.uom ? '/' + r.uom : ''}`
-        : `${r.item}: billed ${l.rate}, agreed ${agreed}${r.uom ? '/' + r.uom : ''}; over by ${r2((Number(l.rate) - agreed) * Number(l.qty || 1))}`);
+      add(`Line ${l.lineNo} rate`, ok ? 'PASS' : over(Number(l.rate), agreed), ok ? `${r.item}: ${l.rate} within the agreed ${agreed}${r.uom ? '/' + r.uom : ''}`
+        : `${r.item}: billed ${l.rate}, agreed ${agreed}${r.uom ? '/' + r.uom : ''}; over by ${r2((Number(l.rate) - agreed) * Number(l.qty || 1))}${pctOver(Number(l.rate), agreed)}`);
       if (r.gst_rate != null && l.gstRate != null && Number(r.gst_rate) !== Number(l.gstRate))
         add(`Line ${l.lineNo} GST rate`, 'WARN', `${r.item}: GST ${l.gstRate}% billed, ${r.gst_rate}% in the rate card (for the Tax team)`);
       continue;
@@ -186,13 +229,13 @@ export function lineChecks(a: any, charges: any[], rates: any[], lines: CheckLin
       // fixed quantity x rate billed as one amount (Adani tank: 1,533.105 KL x 280)
       const exp = r2(Number(c.quantity) * fee); const billed = r2(Number(l.taxable ?? l.rate));
       const ok = Math.abs(billed - exp) <= tol(exp);
-      add(`Line ${l.lineNo} amount`, ok ? 'PASS' : 'WARN', ok ? `"${c.charge}": ${Number(c.quantity)} ${c.quantity_uom ?? ''} × ${fee} = ${exp}`
+      add(`Line ${l.lineNo} amount`, ok ? 'PASS' : billed > exp ? over(billed, exp) : 'WARN', ok ? `"${c.charge}": ${Number(c.quantity)} ${c.quantity_uom ?? ''} × ${fee} = ${exp}`
         : `"${c.charge}": expected ${Number(c.quantity)} ${c.quantity_uom ?? ''} × ${fee} = ${exp}, billed ${billed} (difference ${r2(billed - exp)})`);
       continue;
     }
     const ok = Number(l.rate) <= fee + tol(fee);
-    add(`Line ${l.lineNo} rate`, ok ? 'PASS' : 'WARN', ok ? `"${c.charge}": ${l.rate} within the agreed ${fee}${c.basis ? ' ' + c.basis : ''}`
-      : `"${c.charge}": billed ${l.rate}, agreed ${fee}${c.basis ? ' ' + c.basis : ''}; over by ${r2((Number(l.rate) - fee) * Number(l.qty || 1))}`);
+    add(`Line ${l.lineNo} rate`, ok ? 'PASS' : over(Number(l.rate), fee), ok ? `"${c.charge}": ${l.rate} within the agreed ${fee}${c.basis ? ' ' + c.basis : ''}`
+      : `"${c.charge}": billed ${l.rate}, agreed ${fee}${c.basis ? ' ' + c.basis : ''}; over by ${r2((Number(l.rate) - fee) * Number(l.qty || 1))}${pctOver(Number(l.rate), fee)}`);
   }
   // one bill per month on monthly agreements (prototype "Billed twice", C2 same agreement period)
   if (a.billing_frequency === 'Monthly' && o.billedPeriods) {

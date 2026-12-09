@@ -1,7 +1,9 @@
 import { PagedRows } from '../components/Paged';
+import { DataTable } from '../components/DataTable';
 // Vendor › Vendor onboarding: the queue and the review page (prototype VIEWS.onq / reqDetail; FSD A3-A4)
-import { useCallback, useEffect, useState } from 'react';
-import { api, has, type Me } from '../api';
+import { Fragment, useCallback, useEffect, useState } from 'react';
+import { api, has, setActingCase, type Me, ouName, showIds } from '../api';
+import { SupplierRegistration } from './SupplierPortal';
 import { AreaPill, type Check, CheckTable, Field, HistoryCard, Pill, Select, StatusPill, fmtD, pillKind, worst } from '../components/Ui';
 
 type Row = { id: number; ref: string; kind: string; status: string; statusLabel: string; changeKind: string | null; supplier: string; ous: string[]; invitedBy: string;
@@ -9,13 +11,17 @@ type Row = { id: number; ref: string; kind: string; status: string; statusLabel:
 export const DOC_LABEL: Record<string, string> = { PAN: 'PAN card', GST: 'GST registration certificate', GST_DECL: 'GST non-registration declaration', CHEQUE: 'Cancelled cheque / bank letter',
   UDYAM: 'Udyam certificate', MSME_DECL: 'MSME non-registration declaration', LDC: 'Lower-deduction certificate', INCORPORATION: 'Incorporation certificate', TRC: 'TRC / Form 10F',
   QUALITY: 'Quality certificate', BANK_LETTER: 'Bank change letter' };
-const SECS: [string, string][] = [['co', 'Company details'], ['bank', 'Bank details'], ['gst', 'GST addresses'], ['ct', 'Contacts'], ['chk', 'Checks'], ['dk', 'DK-only fields']];
+const SECS: [string, string][] = [['co', 'Company details'], ['bank', 'Bank details'], ['gst', 'GST addresses'], ['ct', 'Contacts'], ['chk', 'Checks'], ['ver', 'Verification'], ['dk', 'DK-only fields']];
 
 export function VendorOnboarding({ me }: { me: Me }) {
   const [rows, setRows] = useState<Row[]>([]); const [sel, setSel] = useState<number | null>(null);
   const [q, setQ] = useState(''); const [st, setSt] = useState('');
   const load = useCallback(() => api<Row[]>(`/api/suppliers/cases?q=${encodeURIComponent(q)}&status=${st}`).then(setRows).catch(() => {}), [q, st]);
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
+  // v44 item 3: AP fills the foreign supplier's form with the supplier's own pages
+  const [fill, setFill] = useState<Row | null>(null);
+  if (fill) return <><div className="head"><div><h1>Foreign supplier: {fill.supplier}</h1><p className="sub">You fill this registration for the supplier ({fill.ref}). Submit it at the end; a second Finance user approves it.</p></div>
+    <button className="btn ghost" onClick={() => { setActingCase(0); setFill(null); load(); }}>Back to the list</button></div><SupplierRegistration /></>;
   if (sel) return <Review id={sel} me={me} back={() => { setSel(null); load(); }} />;
   return <>
     <div className="head"><div><h1>Vendor onboarding</h1><p className="sub">Requests from invite to Active. Open one to review the supplier's details, documents and checks.</p></div></div>
@@ -24,13 +30,16 @@ export function VendorOnboarding({ me }: { me: Me }) {
       <div className="fld"><label>Status</label><Select placeholder="All" value={st} onChange={setSt} options={[{ value: 'SUBMITTED', label: 'Submitted (to review)' }, { value: 'PENDING_INVITE', label: 'Invite awaiting approval' },
         { value: 'INVITED,DRAFT', label: 'Invited / draft' }, { value: 'RETURNED', label: 'Changes requested' }, { value: 'APPROVED,CREATING,ORACLE_ERROR', label: 'With Master Data' },
         { value: 'ACTIVE', label: 'Active' }, { value: 'REJECTED', label: 'Rejected' }]} /></div>
-      <span className="small cnt">{rows.length} requests</span></div>
-    <div className="wrap"><table className="tbl"><thead><tr><th>Request</th><th>Supplier</th><th>OU</th><th>Invited by</th><th>Status</th><th>Checks</th></tr></thead>
-      <tbody>{rows.length ? <PagedRows rows={rows} render={r => <tr key={r.id} className="click" tabIndex={0} onClick={() => setSel(r.id)} onKeyDown={e => e.key === 'Enter' && setSel(r.id)}>
-        <td className="mono">{r.ref}</td><td>{r.supplier}{r.changeKind && <> <Pill k="info">{r.changeKind === 'ADD_SITE' ? 'new GST site' : 'new unit'}</Pill></>}</td><td>{r.ous.join(', ')}</td><td>{r.invitedBy}</td>
-        <td><StatusPill s={r.status} label={r.statusLabel} /></td>
-        <td>{r.checks ? <Pill k={pillKind(r.checks.worst)}>{r.checks.toReview} to review</Pill> : <span className="hint">Not submitted</span>}</td></tr>} />
-        : <tr><td colSpan={6} className="empty">No requests.</td></tr>}</tbody></table></div>
+</div>
+    <DataTable id="onboarding" title="Vendor onboarding" rows={rows} sticky={2} onRow={r => setSel(r.id)} empty="No requests." cols={[
+      { key: 'status', label: 'Status', value: r => r.statusLabel ?? r.status, render: r => <StatusPill s={r.status} label={r.statusLabel} /> },
+      { key: 'ref', label: 'Request', render: r => <span className="mono">{r.ref}</span> },
+      { key: 'supplier', label: 'Supplier', render: r => <>{r.supplier}{(r as any).internalEntry && <> <Pill k="info">foreign</Pill></>}
+          {(r as any).internalEntry && (r as any).invitedById === me.id && ['DRAFT', 'RETURNED', 'INVITED'].includes(r.status) && <> <button className="btn sm" onClick={e => { e.stopPropagation(); setActingCase(r.id); setFill(r); }}>Fill in the form</button></>}
+          {r.changeKind && <> <Pill k="info">{r.changeKind === 'ADD_SITE' ? 'new GST site' : 'new unit'}</Pill></>}</>, width: 200 },
+      { key: 'ous', label: 'OU', value: r => r.ous.join(', ') }, { key: 'invitedBy', label: 'Invited by' },
+      { key: 'checks', label: 'Checks', value: r => r.checks ? r.checks.toReview : '', render: r => r.checks ? <Pill k={pillKind(r.checks.worst)}>{r.checks.toReview} to review</Pill> : <span className="hint">Not submitted</span> },
+    ]} />
   </>;
 }
 
@@ -103,6 +112,7 @@ function Review({ id, me, back }: { id: number; me: Me; back: () => void }) {
   else if (t === 'chk') body = <div className="card"><div className="sec-title"><h3>Automated checks</h3>
     <div className="prow"><Pill k={pillKind(worst(cs))}>{fails ? `${fails} fail` : 'No fails'}</Pill>{can && <button className="btn sm ghost" disabled={busy} onClick={() => act('recheck')}>Run checks again</button>}</div></div>
     <CheckTable checks={cs} /></div>;
+  else if (t === 'ver') body = <VerificationCard id={id} canAct={has(me, 'AP_FINANCE')} />;
   else if (t === 'dk') body = <div className="card"><h3>DK-only fields</h3><p className="hint">{dk.fromOracle ? 'As set up in Oracle on the supplier\'s site; never shown to the supplier.' : 'Filled by Finance; never shown to the supplier.'}</p>
     <div className="form" style={{ marginTop: 10 }}>
       <Field label="Pay group"><Select value={dk.payGroup} disabled={!can} onChange={x => saveDk({ payGroup: x || undefined })} options={v.lists.payGroups.map((p: any) => ({ value: p.code, label: p.meaning }))} /></Field>
@@ -128,15 +138,16 @@ function Review({ id, me, back }: { id: number; me: Me; back: () => void }) {
   return <>
     <div className="prow"><button className="btn sm ghost" onClick={back}>← Vendor onboarding</button><span className="hint">Vendor onboarding review › {d.legalName || v.legalName || v.email}</span></div>
     <div className="head" style={{ marginTop: 10 }}><div><h1>{d.legalName || v.legalName || v.email}</h1>
-      <p className="sub"><StatusPill s={v.status} label={v.statusLabel} /> {v.ref} · invited by {v.invitedBy} on {fmtD(v.invitedAt)} · OU {v.ous.join(', ')}{v.supplierNumber ? ` · supplier ${v.supplierNumber}` : ''}
+      <p className="sub"><StatusPill s={v.status} label={v.statusLabel} /> {v.ref} · invited by {v.invitedBy} on {fmtD(v.invitedAt)} · {v.ous.map((o: any) => ouName(o)).join(', ')}{v.supplierNumber ? ` · supplier ${v.supplierNumber}` : ''}
         {v.changeKind && <> · <Pill k="info">{v.changeKind === 'ADD_SITE' ? 'new GST site' : 'new unit'}</Pill></>}</p></div></div>
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
+    {v.sanctionStale && <div className="note warn" style={{ marginBottom: 12 }}><b>Approval on hold – sanction lists are out of date.</b> {v.sanctionStale} Retry the failed list in Vendors › Sanction screening.</div>}
     <div className="review"><div className="stack">
       {submitted && <div className="card"><div className="stepper">{SECS.map(([k, l], n) => <button key={k} className={`st ${n < ti ? 'done' : n === ti ? 'cur' : ''}`} onClick={() => setT(k)}><b>{n < ti ? '✓' : n + 1}</b>{l}</button>)}</div></div>}
       {body}{nav}
       {v.reviewNote && <div className="note warn"><b>Last note:</b> {v.reviewNote}</div>}
       <HistoryCard rows={v.history} /></div>
-      <aside className="rail"><div className="card"><h3>Review decision</h3><p className="hint">Approve to send the details to Master Data for the Oracle duplicate check and load, or reject with feedback for the supplier to fix.</p>
+      <aside className="rrail"><div className="card"><h3>Review decision</h3><p className="hint">Approve to send the details to Master Data for the Oracle duplicate check and load, or reject with feedback for the supplier to fix.</p>
         {can ? <>
           <Field label="Rejection reason (needed if rejecting)"><textarea rows={3} value={why} onChange={e => setWhy(e.target.value)} placeholder="Explain what the supplier needs to update…" /></Field>
           <button className="btn wide" disabled={!!block || busy} onClick={() => act('approve')}>✓ Approve vendor</button>
@@ -203,7 +214,36 @@ function ToReview({ checks }: { checks: Check[] }) {
 
 export function OracleSites({ sites }: { sites: any[] }) {
   return <div className="wrap"><table className="tbl"><thead><tr><th>OU</th><th>GST registration</th><th>City</th><th>TDS</th><th>Site code</th><th>Oracle</th></tr></thead>
-    <tbody>{sites.map(s => <tr key={s.id}><td>{s.ou} <span className="hint">{s.orgId}</span></td><td className="mono">{s.regType === 'Unregistered' ? 'URD' : s.regType === 'Importer' ? 'IMPORT' : s.gstin}</td>
+    <tbody>{sites.map(s => <tr key={s.id}><td>{s.ou}{showIds() && <span className="hint"> {s.orgId}</span>}</td><td className="mono">{s.regType === 'Unregistered' ? 'URD' : s.regType === 'Importer' ? 'IMPORT' : s.gstin}</td>
       <td>{s.city}</td><td className="small">{s.tdsName ?? s.tdsSection ?? 'No TDS'}</td><td className="mono">{s.siteCode ?? '—'}</td>
-      <td>{s.vendorSiteId ? <Pill k="ok">site {s.vendorSiteId}</Pill> : s.status ? <Pill k="info">{s.status}</Pill> : <Pill>to create</Pill>}</td></tr>)}</tbody></table></div>;
+      <td>{s.vendorSiteId ? <Pill k="ok">{showIds() ? `site ${s.vendorSiteId}` : 'created'}</Pill> : s.status ? <Pill k="info">{s.status}</Pill> : <Pill>to create</Pill>}</td></tr>)}</tbody></table></div>;
+}
+
+/** v44 item 4 (screenshot 3): PAN / GSTIN / Udyam / bank verification - once at submission, AP can run one again or record a manual check. */
+const VTYPE: Record<string, string> = { PAN: 'PAN', GSTIN: 'GSTIN active and name', UDYAM: 'Udyam (MSME)', BANK: 'Bank account (penny-drop)' };
+const VSTAT: Record<string, [string, string]> = { PASS: ['ok', 'Verified'], FAIL: ['bad', 'Failed'], ERROR: ['warn', 'Service error'], MANUAL: ['info', 'Verify manually'], NOT_RUN: ['warn', 'Limit reached'] };
+function VerificationCard({ id, canAct }: { id: number; canAct: boolean }) {
+  const [v, setV] = useState<any>(null); const [m, setM] = useState<{ t: 'ok' | 'err'; s: string } | null>(null);
+  const [man, setMan] = useState<{ hash: string; type: string; ok: boolean; note: string } | null>(null); const [open, setOpen] = useState<string | null>(null);
+  const load = useCallback(() => api(`/api/suppliers/cases/${id}/verifications`).then(setV).catch(e => setM({ t: 'err', s: e.message })), [id]);
+  useEffect(() => { load(); }, [load]);
+  const act = async (body: object) => { setM(null); try { const r = await api<any>(`/api/suppliers/cases/${id}/verifications`, body); setV({ ...v, items: r.items }); setMan(null); setM({ t: 'ok', s: 'Recorded' }); } catch (e: any) { setM({ t: 'err', s: e.message }); } };
+  if (!v) return null;
+  return <div className="card"><div className="sec-title"><h3>Verification</h3><span className="small">{v.provider?.enabled ? `Service: ${v.provider.name}` : 'No verification service connected yet'}</span></div>
+    <p className="hint">Run once when the supplier submits the registration; again only for an item the supplier changed after a return, when you run it again, or on a bank change. Format and check-digit checks run while the supplier types (Checks tab).</p>
+    {m && <div className={`msg ${m.t}`}>{m.s}</div>}
+    <div className="wrap"><table className="tbl"><thead><tr><th>Check</th><th>Value</th><th>Result</th><th>Details</th><th>Reference</th><th>When / by</th><th></th></tr></thead>
+      <tbody>{v.items.length ? v.items.map((r: any) => <Fragment key={r.hash}>
+        <tr key={r.hash}><td>{VTYPE[r.type] ?? r.type}{r.ref && <div className="small mono">{r.ref}</div>}{!r.current && <div className="small">(no longer on the registration)</div>}</td><td className="mono small">{r.subject}</td>
+          <td><Pill k={(VSTAT[r.status] ?? ['info'])[0] as any}>{(VSTAT[r.status] ?? [r.status, r.status])[1]}</Pill></td><td className="small">{r.message}</td>
+          <td className="mono small">{r.reference ?? '—'}</td><td className="small">{fmtD(r.at)}{r.by ? ` · ${r.by}` : ''}<div>{r.trigger.toLowerCase().replace('_', ' ')}</div></td>
+          <td className="prow">{canAct && r.current && <><button className="btn sm ghost" onClick={() => act({ type: r.type, hash: r.hash, action: 'RERUN' })} disabled={!v.provider?.enabled}>Run again</button>
+            <button className="btn sm ghost" onClick={() => setMan({ hash: r.hash, type: r.type, ok: true, note: '' })}>Record manual check</button></>}
+            {r.history.length > 1 && <button className="btn sm ghost" onClick={() => setOpen(open === r.hash ? null : r.hash)}>History ({r.history.length})</button>}</td></tr>
+        {open === r.hash && <tr key={r.hash + 'h'}><td colSpan={7}>{r.history.map((h: any, i: number) => <div key={i} className="small">{fmtD(h.at)} · {h.by ?? 'system'} · {h.trigger.toLowerCase()} · {(VSTAT[h.status] ?? [h.status, h.status])[1]}: {h.message}</div>)}</td></tr>}
+        {man?.hash === r.hash && <tr key={r.hash + 'm'}><td colSpan={7}><div className="prow" style={{ gap: 10, alignItems: 'end' }}>
+          <Field label="Result"><Select value={man!.ok ? 'Verified' : 'Failed'} onChange={x => setMan({ ...man!, ok: x === "Verified" })} options={['Verified', 'Failed']} /></Field>
+          <div style={{ flex: 1 }}><Field label="What you checked" req><input value={man!.note} maxLength={300} placeholder="GST portal: active, legal name matches" onChange={e => setMan({ ...man!, note: e.target.value })} /></Field></div>
+          <button className="btn sm" onClick={() => act({ type: man!.type, hash: man!.hash, action: "MANUAL", ok: man!.ok, note: man!.note })}>Save</button><button className="btn sm ghost" onClick={() => setMan(null)}>Cancel</button></div></td></tr>}
+      </Fragment>) : <tr><td colSpan={7} className="empty">Nothing verified yet: the checks run when the supplier submits.</td></tr>}</tbody></table></div></div>;
 }

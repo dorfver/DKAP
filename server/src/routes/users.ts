@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { ouName, ouNames } from '../lib/ou.js';
 import { z } from 'zod';
 import { pool, settingNum, tx, type Q } from '../db.js';
 import { audit } from '../lib/audit.js';
@@ -10,6 +11,22 @@ import { config } from '../config.js';
 // Segregation of duties (TSD s.4): an Admin may not also approve bills, suppliers or changes.
 // Roles that may not be held together with Admin. AP Finance is allowed with Admin only when
 // ADMIN_WITH_FINANCE=true outside PROD (UAT decision 19-Nov).
+/** Segregation-of-duties conflicts the portal enforces (Admin vs AP Finance / Approver / Master Data), for held + asked roles. */
+function sodOf(held: string[], asked: string[]): string[] {
+  const all = new Set([...held, ...asked]); const out: string[] = [];
+  if (all.has('ADMIN')) for (const r of ADMIN_CONFLICTS()) if (all.has(r))
+    out.push(`ADMIN with ${r}${asked.includes('ADMIN') || asked.includes(r) ? ' (asked now)' : ''}: not allowed – reject one of them`);
+  // v47 (ITGC A8): the Auditor holds no other role
+  if (all.has('AUDITOR') && all.size > 1) out.push(`AUDITOR with ${[...all].filter(r => r !== 'AUDITOR').join(', ')}: the Auditor holds no other role – reject one of them`);
+  return out;
+}
+/** v47 (ITGC A8, 3.48): the Auditor alone, and only for a user with an end date (Valid until). */
+function auditorProblem(after: Set<string>, validUntil: string | Date | null | undefined): string | null {
+  if (!after.has('AUDITOR')) return null;
+  if (after.size > 1) return 'The Auditor role is read-only and is not combined with any other role';
+  if (!validUntil) return 'The Auditor role needs an end date: set "Valid until" for this user first';
+  return null;
+}
 const ADMIN_CONFLICTS = () => config.adminWithFinance ? ['APPROVER', 'MASTER_DATA'] : ['AP_FINANCE', 'APPROVER', 'MASTER_DATA'];
 
 async function activeRoles(db: Q, userId: number): Promise<string[]> {
@@ -24,15 +41,16 @@ export default async function userRoutes(app: FastifyInstance) {
     const r = await pool.query(
       `SELECT u.id, u.login_id, u.full_name, u.user_type, u.employee_code, u.status, u.last_login_at, u.end_date, u.created_at,
               u.mobile, u.ou_access, u.valid_until, u.request_ref, e.unit, e.department, e.location,
-              cb.full_name AS created_by_name,
+              cb.full_name AS created_by_name, sc.supplier_number, sc.legal_name AS supplier_name, sc.portal_ref AS supplier_ref, sc.status AS supplier_status,
               COALESCE(json_agg(json_build_object('id', g.id, 'role', g.role_code, 'orgId', g.org_id, 'status', g.status))
                        FILTER (WHERE g.id IS NOT NULL), '[]') AS roles
          FROM app_user u
          LEFT JOIN employee e ON e.code = u.employee_code
          LEFT JOIN app_user cb ON cb.id = u.created_by
+         LEFT JOIN supplier_case sc ON sc.app_user_id = u.id          -- v47h (3.75 point 6): the supplier of a supplier login
          LEFT JOIN role_grant g ON g.app_user_id = u.id AND g.status IN ('ACTIVE','PENDING')
         WHERE ($1 = '' OR u.login_id LIKE '%'||$1||'%' OR lower(u.full_name) LIKE '%'||$1||'%')
-        GROUP BY u.id, e.unit, e.department, e.location, cb.full_name ORDER BY u.full_name LIMIT 500`, [q]);
+        GROUP BY u.id, e.unit, e.department, e.location, cb.full_name, sc.supplier_number, sc.legal_name, sc.portal_ref, sc.status ORDER BY u.full_name LIMIT 2000`, [q]);
     return r.rows;
   });
 
@@ -165,7 +183,7 @@ export default async function userRoutes(app: FastifyInstance) {
 
   // ---- role grants: requested by an Admin, approved by a second Admin (D36, changed 19-Nov)
   const grantBody = z.object({
-    role: z.enum(['SUPPLIER', 'REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'ADMIN', 'INDEXER']),
+    role: z.enum(['SUPPLIER', 'REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'ADMIN', 'INDEXER', 'CFO', 'DIRECT_TAX', 'AP_MANAGER', 'AUDITOR', 'AVP_FINANCE', 'GST_TAX']),   // v44: CFO, Direct Tax, AP Manager; v47: Auditor, AVP / VP Finance, Tax team (GST)
     orgId: z.number().int().nullable().optional(),
     orgIds: z.array(z.number().int()).optional(),          // several OUs in one request (Mitesh 20-Nov): one grant per OU
     reason: z.string().trim().min(3).max(300),
@@ -174,8 +192,10 @@ export default async function userRoutes(app: FastifyInstance) {
     const id = Number((req.params as { id: string }).id);
     const p = grantBody.safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: 'Role and reason are required' });
-    const u = (await pool.query('SELECT id, login_id, user_type, status, ou_access FROM app_user WHERE id=$1', [id])).rows[0];
+    const u = (await pool.query('SELECT id, login_id, user_type, status, ou_access, valid_until FROM app_user WHERE id=$1', [id])).rows[0];
     if (!u || ['DISABLED', 'ENDED'].includes(u.status)) return reply.code(400).send({ error: 'User not found or ended' });
+    const aud = auditorProblem(new Set([...(await activeRoles(pool, id)), p.data.role]), u.valid_until);
+    if (aud) return reply.code(400).send({ error: aud });
     const orgs: (number | null)[] = p.data.orgIds?.length ? [...new Set(p.data.orgIds)] : [p.data.orgId ?? null];
     for (const o of orgs) if (o && u.ou_access.length && !u.ou_access.includes(o))
       return reply.code(400).send({ error: `The user has no access to ORG_ID ${o}; add it to the user's OU access first` });
@@ -208,9 +228,9 @@ export default async function userRoutes(app: FastifyInstance) {
   app.get('/api/role-grants', { preHandler: requireUser('ADMIN') }, async (req) => {
     const status = (req.query as { status?: string }).status ?? 'PENDING';
     return (await pool.query(
-      `SELECT g.id, g.role_code, g.org_id, g.status, g.reason, g.requested_at, u.login_id, u.full_name,
+      `SELECT g.id, g.role_code, g.org_id, g.status, g.reason, g.requested_at, u.login_id, u.full_name, ar.ref AS request_ref,
               rq.login_id AS requested_by, g.requested_by AS requested_by_id
-         FROM role_grant g JOIN app_user u ON u.id=g.app_user_id JOIN app_user rq ON rq.id=g.requested_by
+         FROM role_grant g JOIN app_user u ON u.id=g.app_user_id JOIN app_user rq ON rq.id=g.requested_by LEFT JOIN access_request ar ON ar.id=g.request_id
         WHERE g.status=$1 ORDER BY g.requested_at DESC LIMIT 500`, [status])).rows;
   });
 
@@ -224,6 +244,16 @@ export default async function userRoutes(app: FastifyInstance) {
       if (!g || g.status !== 'PENDING') return reply.code(400).send({ error: 'Nothing pending with this id' });
       if (Number(g.requested_by) === req.user!.id) return reply.code(403).send({ error: 'A second user must approve your own request' });
       if (Number(g.app_user_id) === req.user!.id) return reply.code(403).send({ error: 'You cannot decide a role for yourself' });
+      // v46d (Mitesh 30-Nov point 17): a role rejected on its own needs the reason (kept in the audit trail)
+      if (verdict === 'reject' && (!note || note.length < 3)) return reply.code(400).send({ error: 'Give the reason for rejecting this role' });
+      if (verdict === 'approve') {
+        const have = (await pool.query(`SELECT role_code FROM role_grant WHERE app_user_id=$1 AND status='ACTIVE'`, [g.app_user_id])).rows.map(r => r.role_code as string);
+        if ((g.role_code === 'ADMIN' && have.some(r => ADMIN_CONFLICTS().includes(r))) || (ADMIN_CONFLICTS().includes(g.role_code) && have.includes('ADMIN')))
+          return reply.code(400).send({ error: `Segregation of duties: ${g.role_code} cannot be held together with ${g.role_code === 'ADMIN' ? have.filter(r => ADMIN_CONFLICTS().includes(r)).join(', ') : 'ADMIN'}` });
+        const vu = (await pool.query('SELECT valid_until FROM app_user WHERE id=$1', [g.app_user_id])).rows[0]?.valid_until;
+        const aud = auditorProblem(new Set([...have, g.role_code]), vu);
+        if (aud) return reply.code(400).send({ error: aud });
+      }
       await tx(async c => {
         await c.query(`UPDATE role_grant SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1`,
           [id, verdict === 'approve' ? 'ACTIVE' : 'REJECTED', req.user!.id, note]);
@@ -265,12 +295,14 @@ export default async function userRoutes(app: FastifyInstance) {
     for (const a of add) {
       if (!known.includes(a.role)) return reply.code(400).send({ error: `Role ${a.role} does not exist` });
       if ((u.user_type === 'SUPPLIER') !== (a.role === 'SUPPLIER')) return reply.code(400).send({ error: 'Suppliers get only the Supplier role; staff never get it' });
-      if (a.orgId != null && !d.ouAccess.includes(a.orgId)) return reply.code(400).send({ error: `${a.role}: ORG_ID ${a.orgId} is not in the user's OU access` });
+      if (a.orgId != null && !d.ouAccess.includes(a.orgId)) return reply.code(400).send({ error: `${a.role}: ${ouName(a.orgId)} is not in the user's unit access` });
       if (keep.some(g => g.role === a.role && (g.orgId == null || g.orgId === a.orgId))) return reply.code(409).send({ error: `${a.role} is already granted or pending for ${a.orgId ?? 'all OUs'}` });
     }
     const after = new Set([...keep.map(g => g.role), ...add.map(a => a.role)]);
     if (after.has('ADMIN') && [...after].some(x => ADMIN_CONFLICTS().includes(x)))
       return reply.code(400).send({ error: config.adminWithFinance ? 'Admin cannot be combined with Approver or Master Data' : 'Admin cannot be combined with AP Finance, Approver or Master Data' });
+    const aud = auditorProblem(after, d.validUntil || null);
+    if (aud) return reply.code(400).send({ error: aud });
     const out = await tx(async c => {
       const code = d.employeeCode?.toUpperCase();
       if (code && !u.employee_code) {
@@ -314,17 +346,26 @@ export default async function userRoutes(app: FastifyInstance) {
   /** Waiting access requests, one row per request with the roles asked for and what the user holds now. */
   app.get('/api/access-requests', { preHandler: requireUser('ADMIN') }, async () => {
     const reqs = (await pool.query(
-      `SELECT r.*, u.login_id, u.full_name, u.ou_access, rq.full_name AS requested_by_name, rq.login_id AS requested_by_login
+      `SELECT r.*, u.login_id, u.full_name, u.ou_access, u.employee_code, u.valid_until, u.status AS user_status, u.user_type, u.mobile,
+              e.department, e.seg_cost_centre, e.location AS emp_location, e.unit AS emp_unit, e.reporting_manager, e.reporting_manager_code, e.email AS emp_email,
+              (SELECT m.email FROM employee m WHERE m.code = e.reporting_manager_code LIMIT 1) AS manager_email,
+              rq.full_name AS requested_by_name, rq.login_id AS requested_by_login
          FROM access_request r JOIN app_user u ON u.id=r.app_user_id JOIN app_user rq ON rq.id=r.requested_by
+         LEFT JOIN employee e ON e.code = u.employee_code
         WHERE r.status='PENDING' AND EXISTS (SELECT 1 FROM role_grant g WHERE g.request_id=r.id AND g.status='PENDING')
         ORDER BY r.requested_at DESC LIMIT 200`)).rows;
     const out = [];
     for (const r of reqs) {
       const g = (await pool.query(`SELECT id, role_code, org_id, status FROM role_grant WHERE app_user_id=$1 AND status IN ('ACTIVE','PENDING') ORDER BY role_code, org_id NULLS FIRST`, [r.app_user_id])).rows;
-      out.push({ id: Number(r.id), kind: r.kind, userId: Number(r.app_user_id), loginId: r.login_id, fullName: r.full_name, reason: r.reason, requestedAt: r.requested_at,
+      out.push({ id: Number(r.id), ref: r.ref, kind: r.kind, userId: Number(r.app_user_id), loginId: r.login_id, fullName: r.full_name, reason: r.reason, requestedAt: r.requested_at,
         requestedBy: r.requested_by_name ?? r.requested_by_login, requestedById: Number(r.requested_by), ouBefore: r.ou_before, ouAfter: r.ou_after ?? r.ou_access, removed: r.removed,
         asked: g.filter(x => x.status === 'PENDING').map(x => ({ grantId: Number(x.id), role: x.role_code, orgId: x.org_id == null ? null : Number(x.org_id) })),
-        holds: g.filter(x => x.status === 'ACTIVE').map(x => ({ role: x.role_code, orgId: x.org_id == null ? null : Number(x.org_id) })) });
+        holds: g.filter(x => x.status === 'ACTIVE').map(x => ({ role: x.role_code, orgId: x.org_id == null ? null : Number(x.org_id) })),
+        // v46d (Mitesh 30-Nov point 17): who the person is, so the second Admin can judge the roles asked for
+        person: { employeeCode: r.employee_code, department: r.department, costCentre: r.seg_cost_centre, location: r.emp_location, unit: r.emp_unit,
+          manager: r.reporting_manager, managerCode: r.reporting_manager_code, managerEmail: r.manager_email, email: r.emp_email, mobile: r.mobile,
+          userType: r.user_type, status: r.user_status, validUntil: r.valid_until, ouAccess: r.ou_access },
+        sod: sodOf(g.filter(x => x.status === 'ACTIVE').map(x => x.role_code), g.filter(x => x.status === 'PENDING').map(x => x.role_code)) });
     }
     return out;
   });
@@ -338,6 +379,12 @@ export default async function userRoutes(app: FastifyInstance) {
       if (Number(r.requested_by) === req.user!.id) return reply.code(403).send({ error: 'A second Admin must approve your own request' });
       if (Number(r.app_user_id) === req.user!.id) return reply.code(403).send({ error: 'You cannot decide your own access' });
       if (verdict === 'reject' && (!note || note.length < 3)) return reply.code(400).send({ error: 'Give the reason for rejecting' });
+      if (verdict === 'approve') {   // v47: the Auditor alone and with an end date, checked again when approved
+        const all = (await pool.query(`SELECT role_code FROM role_grant WHERE app_user_id=$1 AND (status='ACTIVE' OR (status='PENDING' AND request_id=$2))`, [r.app_user_id, id])).rows.map(x => x.role_code as string);
+        const vu = (await pool.query('SELECT valid_until FROM app_user WHERE id=$1', [r.app_user_id])).rows[0]?.valid_until;
+        const aud = auditorProblem(new Set(all), vu);
+        if (aud) return reply.code(400).send({ error: aud });
+      }
       const n = await tx(async c => {
         const gs = (await c.query(`UPDATE role_grant SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE request_id=$1 AND status='PENDING' RETURNING id, role_code, org_id`,
           [id, verdict === 'approve' ? 'ACTIVE' : 'REJECTED', req.user!.id, note])).rows;

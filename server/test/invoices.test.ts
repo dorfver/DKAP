@@ -85,7 +85,7 @@ describe('non-PO invoice (Release 3, option A)', () => {
     expect(r.statusCode).toBe(200);
     id = r.json().id;
     expect(r.json()).toMatchObject({ status: 'PENDING_APPROVAL', total: 11800 });
-    expect(r.json().ref).toMatch(/^B\d{7}$/);
+    expect(r.json().ref).toMatch(/^IN\d{8}$/);
     // duplicate number is refused
     const dup = await app.inject({ method: 'POST', url: '/api/supplier/invoices', headers: { cookie: sup }, payload: { draft: draft(), file: { fileName: 'inv.pdf', mime: 'application/pdf', base64: PDF } } });
     expect(dup.statusCode).toBe(400);
@@ -100,6 +100,11 @@ describe('non-PO invoice (Release 3, option A)', () => {
     const view = (await app.inject({ method: 'GET', url: `/api/invoices/${id}`, headers: { cookie: fin1 } })).json();
     expect(view.oracleSites).toEqual([{ vendorSiteId: 5809293, siteCode: 'THANE-194C', tds: 'Sec. 194(C)' }]);
     expect(view.glProposal[0]).toBe('11');
+    // v43m: accounts only from the matrix – AP cannot code until the supplier has a row in the OU (Mitesh 25-Nov)
+    expect((await app.inject({ method: 'PUT', url: `/api/invoices/${id}/coding`, headers: { cookie: fin1 },
+      payload: { vendorSiteId: 5809293, lines: [{ lineNo: 1, glAccount: '11.622319.9951.1201.211.103.00.0000.000' }] } })).json().error).toMatch(/approval matrix row/);
+    await pool.query(`INSERT INTO approval_matrix(org_id, supplier_number, expense_type, natural_account, product, client, cost_centre, location, approver1_name, approver1_email, value_to)
+      VALUES (722,'33805','TEMP','622319','9951','1201','211','103','Ravi','ravi@dorfketal.com',NULL)`);
     const bad = await app.inject({ method: 'PUT', url: `/api/invoices/${id}/coding`, headers: { cookie: fin1 },
       payload: { vendorSiteId: 5809293, lines: [{ lineNo: 1, glAccount: '12.622319.9951.1201.211.103.00.0000.000' }] } });
     expect(bad.statusCode).toBe(200);
@@ -157,6 +162,7 @@ describe('non-PO invoice (Release 3, option A)', () => {
 
   it('approval matrix: two levels from the row, account limited to the row (Decision 12), bands pick the row', async () => {
     const l2 = await makeUser('sunil@dorfketal.com', ['APPROVER']);
+    await pool.query(`UPDATE approval_matrix SET status='ENDED' WHERE expense_type='TEMP'`);
     await pool.query(`INSERT INTO approval_matrix(org_id, supplier_number, expense_type, natural_account, product, client, cost_centre, location, approver1_name, approver1_email, approver2_name, approver2_email, value_to)
       VALUES (722,'33805','CONSULTANCY','621503','9951','1201','205','101','Ravi','ravi@dorfketal.com','Sunil','sunil@dorfketal.com',NULL),
              (722,'33805','DETENTION','612206','9951','1201','211','103','Ravi','ravi@dorfketal.com','Sunil','sunil@dorfketal.com',25000),
@@ -181,8 +187,7 @@ describe('non-PO invoice (Release 3, option A)', () => {
     expect(v.status).toBe('AP_REVIEW');
     expect(v.glProposal).toEqual(['11', '621503', '9951', '1201', '205', '101', '00', '0000', '000']);
     // Decision 12: 622319 is not in this supplier's rows
-    await app.inject({ method: 'PUT', url: `/api/invoices/${id4}/coding`, headers: { cookie: fin1 },
-      payload: { vendorSiteId: 5809293, lines: [{ lineNo: 1, glAccount: '11.622319.9951.1201.211.103.00.0000.000' }] } });
-    expect((await app.inject({ method: 'POST', url: `/api/invoices/${id4}/send`, headers: { cookie: fin1 } })).json().error).toMatch(/not in this supplier's approval matrix/);
+    expect((await app.inject({ method: 'PUT', url: `/api/invoices/${id4}/coding`, headers: { cookie: fin1 },
+      payload: { vendorSiteId: 5809293, lines: [{ lineNo: 1, glAccount: '11.622319.9951.1201.211.103.00.0000.000' }] } })).json().error).toMatch(/not in this supplier's approval matrix/);
   });
 });

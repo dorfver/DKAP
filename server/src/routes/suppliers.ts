@@ -7,22 +7,25 @@
 //   Master Data: Ready for Oracle (duplicate check; Create in Oracle / Link existing & add site) · Created / linked
 // Segregation of duties: inviter ≠ approver ≠ Master Data user (Users and roles, Solution Design).
 // Oracle: READ-ONLY views V11 / V12 / V13 for lookups; writes only through XXDK_AP_PORTAL_PKG (supplierCreate.ts).
+import { ouName, ouNames } from '../lib/ou.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { pool, settingNum, tx, type Q } from '../db.js';
 import { config } from '../config.js';
 import { audit } from '../lib/audit.js';
+import { manual, rerun, verifications, verifySubmission } from '../lib/verify.js';
 import { sendMail } from '../lib/mail.js';
 import { hasRole, newSecret, requireUser, sha256 } from '../lib/auth.js';
 import { lovList } from '../lib/lov.js';
-import { oracle, oracleConfigured } from '../lib/oracle.js';
+import { oracle, oracleConfigured, oracleLive } from '../lib/oracle.js';
 import { CONSTITUTIONS, STATES, accountHash, encrypt, maskGstin, maskPan, type Check } from '../lib/kyc.js';
 import {
   ACCT_TYPES, ACTIVITY, BUSINESS, ENTERPRISE, NO_TDS, OPEN, OUS, REG_TYPES, STEPS, STEP_AREAS, type GstRow, type Reg,
   allErrors, branchKnown, formChecks, loadForm, maskedForm, msmeDff, onboardingFields, oracleDuplicates, runChecks, stepErrors, tdsTypeOf, termDays,
 } from '../lib/onboarding.js';
 import { caseSanction, listsStale, screenCase } from '../lib/sanctions.js';
+import { PROVINCE_LISTS, foreignAddressErrors, oracleProvince } from '../lib/foreignAddress.js';
 
 const err = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const dkMail = z.string().trim().toLowerCase().email().refine(s => s.endsWith('@dorfketal.com'), 'copy-to e-mails must be @dorfketal.com');
@@ -131,10 +134,12 @@ async function planSites(db: Q, k: any) {
 }
 
 async function oracleSites(db: Q, caseId: number) {
-  return (await db.query(`SELECT o.*, s.gstin, s.reg_type, s.city, s.state_code FROM supplier_oracle_site o JOIN supplier_site s ON s.id = o.gst_site_id
+  return (await db.query(`SELECT o.*, s.gstin, s.reg_type, s.city, s.state_code, s.country, s.province, s.pin, s.address_line1, s.address_line2 FROM supplier_oracle_site o JOIN supplier_site s ON s.id = o.gst_site_id
                            WHERE o.case_id=$1 ORDER BY o.org_id, o.id`, [caseId])).rows.map(r => ({
     id: Number(r.id), orgId: r.org_id, ou: OUS[r.org_id] ?? String(r.org_id), gstin: maskGstin(r.gstin), regType: r.reg_type, city: r.city,
-    tdsSection: r.tds_section, tdsName: r.tds_name, siteCode: r.site_code, vendorSiteId: r.vendor_site_id == null ? null : Number(r.vendor_site_id), status: r.oracle_status }));
+    tdsSection: r.tds_section, tdsName: r.tds_name, siteCode: r.site_code, vendorSiteId: r.vendor_site_id == null ? null : Number(r.vendor_site_id), status: r.oracle_status,
+    // v46g point 6: address of a site outside India, for Master Data to correct before Retry
+    gstSiteId: Number(r.gst_site_id), country: r.country ?? 'IN', province: r.province ?? null, zip: r.pin ?? null, address1: r.address_line1 ?? null, address2: r.address_line2 ?? null }));
 }
 
 /** The case's history as the prototype shows it: the decisions, not every draft save (those stay in the audit trail). */
@@ -161,13 +166,22 @@ async function caseView(db: Q, id: number, me?: number) {
     submittedAt: k.submitted_at, approvedBy: names.appr, approvedAt: k.approved_at, masterBy: names.md, reviewNote: k.review_note,
     vendorId: k.vendor_id == null ? null : Number(k.vendor_id), supplierNumber: k.supplier_number, sanction: k.sanction,
     ...m, docs, checks, dk: k.dk ?? {}, msmeDff: msmeDff(f.d, docs.some(x => x.kind === 'MSME_DECL')),
-    oracleSites: await oracleSites(db, id), oracleStep: k.oracle_step, oracleLog: k.oracle_log ?? [], dup: k.dup,
+    oracleSites: await oracleSites(db, id), oracleStep: k.oracle_step, oracleLog: k.oracle_log ?? [], dup: k.dup, provinces: PROVINCE_LISTS,
     lists: await dkLists(db, f.d, k.ou_ids[0]), block: me !== undefined && k.status === 'SUBMITTED' ? await approveBlock(db, k, me, checks) : null,
+    // v46d (Mitesh 30-Nov point 7): say up front when approvals wait for the sanction lists, whatever else is open
+    sanctionStale: me !== undefined && ['SUBMITTED', 'APPROVED'].includes(k.status) ? await listsStale(db) : null,
     history: await history(db, id),
   };
 }
 
 async function ownCase(req: FastifyRequest) {
+  // v44 item 3: the AP Finance user who registered a foreign supplier fills its form (header x-dk-case); no supplier login
+  const acting = Number(req.headers['x-dk-case'] ?? 0);
+  if (acting && hasRole(req.user, 'AP_FINANCE')) {
+    const k = (await pool.query('SELECT * FROM supplier_case WHERE id=$1 AND internal_entry AND invited_by=$2', [acting, req.user!.id])).rows[0];
+    if (!k) throw err(403, 'Only the Finance user who registered this foreign supplier fills its form');
+    return k;
+  }
   const c = (await pool.query('SELECT * FROM supplier_case WHERE app_user_id=$1', [req.user!.id])).rows[0];
   if (!c) throw err(404, 'No registration found for your user');
   return c;
@@ -183,7 +197,7 @@ export function siteStateIssues(rows: Record<string, any>[]): string[] {
   for (const r of rows) {
     if (!r.gstin || !/^\d{2}/.test(String(r.gstin))) continue;
     const g = String(r.gstin).slice(0, 2); const sc = codeOf(r.state);
-    if (sc && sc !== g) out.push(`site ${r.vendor_site_code} (OU ${r.org_id}, ${r.city ?? ''} ${STATES[sc]}) has GSTIN ${maskGstin(r.gstin)} of ${STATES[g] ?? g}`);
+    if (sc && sc !== g) out.push(`site ${r.vendor_site_code} (${ouName(r.org_id)}, ${r.city ?? ''} ${STATES[sc]}) has GSTIN ${maskGstin(r.gstin)} of ${STATES[g] ?? g}`);
   }
   return [...new Set(out)];
 }
@@ -251,6 +265,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
     justification: z.string().trim().min(3, 'Business justification is mandatory').max(1000),
     ccEmails: z.array(dkMail).max(2).default([]),
     oracleKey: z.string().trim().toUpperCase().optional(),
+    internalEntry: z.boolean().default(false),   // v44 item 3: foreign supplier, filled by the internal team
   });
   app.post('/api/suppliers/invite', { preHandler: requireUser('AP_FINANCE') }, async (req, reply) => {
     const p = inviteBody.safeParse(req.body);
@@ -259,6 +274,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
     if (d.email.endsWith('@dorfketal.com')) return reply.code(400).send({ error: 'A supplier user cannot be a @dorfketal.com address' });
     for (const o of d.ouIds) if (!OUS[o]) return reply.code(400).send({ error: `ORG_ID ${o} is not an operating unit in scope` });
     let rows: Record<string, any>[] = []; let oracleBank: string | null = null;
+    if (d.internalEntry && d.kind !== 'NEW') return reply.code(400).send({ error: 'Only a new foreign supplier is registered by the internal team' });
     if (d.kind === 'NEW') {
       if (d.legalName.length < 3) return reply.code(400).send({ error: 'Supplier name is mandatory' });
     } else {
@@ -306,19 +322,21 @@ export default async function supplierRoutes(app: FastifyInstance) {
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
           [d.kind, d.kind === 'NEW' ? 'INVITED' : 'PENDING_INVITE', d.legalName, d.email, d.ouIds, newOus, d.purpose, d.sponsor, d.justification, d.ccEmails,
            rows[0]?.vendor_id ?? null, rows[0]?.supplier_number ?? null, rows.find(r => r.pan)?.pan ?? null, me(req),
-           JSON.stringify(d.kind === 'EXISTING' ? { legalName: d.legalName, pan: rows.find(r => r.pan)?.pan ?? undefined, domestic: 'Domestic', currency: 'INR', oracleBank: oracleBank ?? undefined } : { legalName: d.legalName })]);
+           JSON.stringify(d.kind === 'EXISTING' ? { legalName: d.legalName, pan: rows.find(r => r.pan)?.pan ?? undefined, domestic: 'Domestic', currency: 'INR', oracleBank: oracleBank ?? undefined }
+             : d.internalEntry ? { legalName: d.legalName, domestic: 'Import', cemail: d.email } : { legalName: d.legalName })]);
         caseId = Number(r.rows[0].id);
-        await c.query(`UPDATE supplier_case SET portal_ref = 'S' || lpad(id::text, 6, '0') WHERE id=$1`, [caseId]);
+        await c.query(`UPDATE supplier_case SET portal_ref = next_ref('SP') WHERE id=$1 AND portal_ref IS NULL`, [caseId]);
         if (d.kind === 'EXISTING') await prefillFromOracle(c, caseId, rows);
       }
       await audit(c, { actorId: me(req), action: 'SUPPLIER_INVITED', entity: 'supplier_case', entityKey: String(caseId),
                        newValue: { kind: d.kind, legalName: d.legalName, email: d.email, ouIds: d.ouIds, newOus, supplierNumber: rows[0]?.supplier_number }, ip: req.ip });
       // NEW: the link goes out now (the inviter cannot approve the supplier later).
       // EXISTING: portal access to an Oracle supplier's data, or a new OU site, needs a second Finance user first.
-      if (d.kind === 'NEW') await createSupplierUser(c, caseId, me(req));
+      if (d.internalEntry) await c.query(`UPDATE supplier_case SET internal_entry=true, status='DRAFT', updated_at=now() WHERE id=$1`, [caseId]);
+      else if (d.kind === 'NEW') await createSupplierUser(c, caseId, me(req));
       return { id: caseId, ref: (await c.query('SELECT portal_ref FROM supplier_case WHERE id=$1', [caseId])).rows[0].portal_ref };
     });
-    return { ...out, status: d.kind === 'NEW' ? 'INVITED' : 'PENDING_INVITE' };
+    return { ...out, status: d.internalEntry ? 'DRAFT' : d.kind === 'NEW' ? 'INVITED' : 'PENDING_INVITE' };
   });
 
   async function createSupplierUser(c: Q, caseId: number, actor: number) {
@@ -342,15 +360,16 @@ export default async function supplierRoutes(app: FastifyInstance) {
     const { status = '', q = '' } = req.query as Record<string, string>;
     const rows = (await pool.query(
       `SELECT c.id, c.portal_ref, c.kind, c.status, c.change_kind, c.legal_name, c.contact_email, c.ou_ids, c.supplier_number, c.invited_at, c.submitted_at,
-              c.approved_at, c.data->>'legalName' AS reg_name, iu.full_name AS invited_by_name, au.full_name AS approved_by_name, c.checks, c.oracle_step
+              c.approved_at, c.data->>'legalName' AS reg_name, iu.full_name AS invited_by_name, au.full_name AS approved_by_name, c.checks, c.oracle_step, c.internal_entry, c.invited_by
          FROM supplier_case c JOIN app_user iu ON iu.id = c.invited_by LEFT JOIN app_user au ON au.id = c.approved_by
         WHERE NOT c.oracle_only AND ($1 = '' OR c.status = ANY(string_to_array($1, ',')))
-          AND ($2 = '' OR c.legal_name ILIKE '%'||$2||'%' OR c.contact_email ILIKE '%'||$2||'%' OR c.supplier_number ILIKE '%'||$2||'%' OR c.portal_ref ILIKE '%'||$2||'%')
+          AND ($2 = '' OR c.legal_name ILIKE '%'||$2||'%' OR c.contact_email ILIKE '%'||$2||'%' OR c.supplier_number ILIKE '%'||$2||'%' OR c.portal_ref ILIKE '%'||$2||'%' OR c.former_ref ILIKE '%'||$2||'%')
         ORDER BY c.updated_at DESC LIMIT 300`, [status, q.trim()])).rows;
     return rows.map(r => {
       const cs: Check[] = r.checks ?? [];
       const worst = cs.some(x => x.result === 'FAIL') ? 'FAIL' : cs.some(x => x.result === 'WARN') ? 'WARN' : cs.length ? 'PASS' : null;
       return { id: Number(r.id), ref: r.portal_ref, kind: r.kind, status: r.status, statusLabel: STATUS_LABEL[r.status], changeKind: r.change_kind,
+        internalEntry: !!r.internal_entry, invitedById: Number(r.invited_by),
         supplier: r.reg_name || r.legal_name || r.contact_email, email: r.contact_email, ous: r.ou_ids.map((o: number) => OUS[o] ?? o), supplierNumber: r.supplier_number,
         invitedBy: r.invited_by_name, invitedAt: r.invited_at, approvedBy: r.approved_by_name, approvedAt: r.approved_at, oracleStep: r.oracle_step,
         checks: worst ? { worst, toReview: cs.filter(x => x.result !== 'PASS').length } : null };
@@ -496,10 +515,57 @@ export default async function supplierRoutes(app: FastifyInstance) {
   });
 
   const oraBody = z.object({ action: z.enum(['CREATE', 'LINK', 'STOP']), vendorId: z.number().int().optional(), note: z.string().trim().max(1000).optional() });
+  // v46g point 6: Master Data corrects the address of a site outside India that Oracle rejected (e.g. AP_INVALID_TCA_ERROR), then Retry
+  app.put('/api/suppliers/cases/:id/site-address/:siteId', { preHandler: requireUser('MASTER_DATA') }, async (req, reply) => {
+    const id = Number((req.params as any).id), siteId = Number((req.params as any).siteId);
+    const p = z.object({ addressLine1: z.string().trim().min(3).max(240), addressLine2: z.string().trim().max(240).optional().nullable(), city: z.string().trim().min(1).max(60),
+      province: z.string().trim().min(1).max(150), zip: z.string().trim().min(1).max(20) }).safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: 'Address line 1, city, state / province and ZIP are mandatory' });
+    const k = (await pool.query('SELECT status FROM supplier_case WHERE id=$1', [id])).rows[0];
+    if (!k) return reply.code(404).send({ error: 'Not found' });
+    if (!['APPROVED', 'ORACLE_ERROR'].includes(k.status)) return reply.code(400).send({ error: 'The address can be corrected only before the site is in Oracle' });
+    const s0 = (await pool.query(`SELECT s.* FROM supplier_site s WHERE s.id=$1 AND s.case_id=$2 AND NOT s.oracle_known
+                                    AND NOT EXISTS (SELECT 1 FROM supplier_oracle_site o WHERE o.gst_site_id=s.id AND o.vendor_site_id IS NOT NULL)`, [siteId, id])).rows[0];
+    if (!s0) return reply.code(400).send({ error: 'That site is already in Oracle or not on this request' });
+    if (!s0.country || s0.country === 'IN') return reply.code(400).send({ error: 'Only sites outside India are corrected here' });
+    const bad = foreignAddressErrors(s0.country, { province: p.data.province, pin: p.data.zip, addressLine1: p.data.addressLine1 });
+    if (Object.keys(bad).length) return reply.code(400).send({ error: Object.values(bad).join('; ') });
+    const nv = { address_line1: p.data.addressLine1, address_line2: p.data.addressLine2 || null, city: p.data.city, province: oracleProvince(s0.country, p.data.province), pin: p.data.zip };
+    await tx(async c => {
+      await c.query('UPDATE supplier_site SET address_line1=$2, address_line2=$3, city=$4, province=$5, pin=$6 WHERE id=$1', [siteId, nv.address_line1, nv.address_line2, nv.city, nv.province, nv.pin]);
+      await audit(c, { actorId: me(req), action: 'SUPPLIER_SITE_ADDRESS_FIXED', entity: 'supplier_case', entityKey: String(id),
+        oldValue: { site: siteId, address1: s0.address_line1, city: s0.city, province: s0.province, zip: s0.pin }, newValue: { site: siteId, ...nv }, ip: req.ip });
+    });
+    return { ok: true };
+  });
+
   app.post('/api/suppliers/cases/:id/oracle', { preHandler: requireUser('MASTER_DATA') }, async (req, reply) => {
     const id = Number((req.params as { id: string }).id);
     const p = oraBody.safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: 'Pick create, link or stop' });
+    // v46g point 7: the duplicate supplier / bank check runs again LIVE in Oracle just before creation (the screens read the portal copy).
+    // A duplicate the earlier check did not show stops the creation and Master Data is told.
+    if (p.data.action !== 'STOP' && oracleConfigured()) {
+      const f = await loadForm(pool, id);
+      if (f && f.k.status === 'APPROVED') {
+        const pan = String(f.d.pan ?? f.k.pan ?? '').toUpperCase();
+        const r = await oracleDuplicates(f.k, pan, f.gst.filter(g => g.gstin).map(g => String(g.gstin)), [f.bank?.account_hash, ...f.gst.map(g => g.bank?.hash)].filter(Boolean) as string[],
+          f.d.legalName ?? f.k.legal_name, true);
+        if (!r.ran) return reply.code(409).send({ error: `The live duplicate check in Oracle could not run: ${r.checks[0]?.message ?? 'Oracle not reachable'}. Try again.` });
+        const known = new Set(((f.k.dup?.rows ?? []) as any[]).map(x => `${x.rule}|${x.vendorId}`));
+        // the case's own Oracle supplier, and the one Master Data links to, are not new duplicates
+        const own = [f.k.vendor_id, p.data.action === 'LINK' ? p.data.vendorId : null].filter(x => x != null).map(Number);
+        const fresh = r.rows.filter(x => (x.result === 'FAIL' || x.rule.startsWith('Same bank')) && !known.has(`${x.rule}|${x.vendorId}`)
+          && !(own.includes(x.vendorId) && !x.rule.startsWith('Same bank')));
+        if (fresh.length) {
+          const dup = { at: new Date().toISOString(), ran: true, rows: r.rows, message: null, live: true };
+          await pool.query('UPDATE supplier_case SET dup=$2 WHERE id=$1', [id, JSON.stringify(dup)]);
+          await audit(pool, { actorId: me(req), action: 'SUPPLIER_DUPLICATE_LIVE_STOP', entity: 'supplier_case', entityKey: String(id), newValue: { found: fresh }, ip: req.ip });
+          return reply.code(409).send({ error: `Not created: the live check in Oracle found ${fresh.map(x => `${x.rule.toLowerCase()} – ${x.vendorName} (${x.supplierNumber})`).join('; ')}. `
+            + 'The duplicate check below is updated: review it, then Link existing, Create or Stop.' });
+        }
+      }
+    }
     return tx(async c => {
       const k = (await c.query('SELECT * FROM supplier_case WHERE id=$1 FOR UPDATE', [id])).rows[0];
       if (!k) throw err(404, 'Not found');
@@ -525,8 +591,8 @@ export default async function supplierRoutes(app: FastifyInstance) {
         vendorId = vendorId ?? p.data.vendorId ?? (hard[0]?.vendorId ?? null);
         if (!vendorId) throw err(400, 'No existing Oracle supplier to link to: Create in Oracle');
         if (!k.vendor_id && !hard.some((h: any) => h.vendorId === vendorId)) throw err(400, 'Link only to the supplier the duplicate check found');
-        // sites that already exist in Oracle (same OU, GSTIN and TDS section) are linked, not created again
-        const ora = await oracle();
+        // sites that already exist in Oracle (same OU, GSTIN and TDS section) are linked, not created again (read live: v46g point 7)
+        const ora = await oracleLive();
         const ex = await ora.select(`SELECT vendor_site_id, vendor_site_code, org_id, gstin, tds_section, supplier_number FROM apps.xxdk_ap_portal_sup_v
                                       WHERE vendor_id = :v AND (inactive_date IS NULL OR inactive_date > SYSDATE)`, { v: vendorId });
         const plan = (await c.query(`SELECT o.id, o.org_id, o.tds_section, s.gstin FROM supplier_oracle_site o JOIN supplier_site s ON s.id=o.gst_site_id
@@ -553,7 +619,9 @@ export default async function supplierRoutes(app: FastifyInstance) {
     mdCheck(k, req);
     if (!oracleConfigured()) throw err(409, 'Oracle is not connected on this server');
     // a cancelled or failed import request (WAIT_*): the next run reads the interface and re-submits the import for the rows still NEW
-    await c.query(`UPDATE supplier_case SET status='CREATING', oracle_req=CASE WHEN oracle_step LIKE 'WAIT_%' THEN NULL ELSE oracle_req END, updated_at=now() WHERE id=$1`, [k.id]);
+    // v46i (3.42 pt 7): a rejected site is loaded again (corrected values) instead of re-reading the old rejected row
+    await c.query(`UPDATE supplier_case SET status='CREATING', oracle_req=CASE WHEN oracle_step LIKE 'WAIT_%' THEN NULL ELSE oracle_req END,
+                     site_reload=(oracle_step='WAIT_SITES'), updated_at=now() WHERE id=$1`, [k.id]);
     return 'CREATING';
   });
 
@@ -589,12 +657,12 @@ export default async function supplierRoutes(app: FastifyInstance) {
       bank: f.bank ? { masked: `XXXXXX${f.bank.account_last4}`, bank: f.bank.bank_name ?? br.bank ?? null, branch: f.bank.branch_name ?? br.branch ?? null, address: f.bank.bank_address ?? br.address ?? null, known: br.known } : null,
       checks, fields: F, editable: EDITABLE.includes(k.status),
       lists: { constitutions: Object.keys(CONSTITUTIONS), business: BUSINESS, regTypes: REG_TYPES, enterprise: ENTERPRISE, activity: ACTIVITY, acctTypes: ACCT_TYPES,
-               currencies: (await lovList(pool, 'ora_currency') ?? []).map(x => x.code), states: STATES, steps: STEPS, stepAreas: STEP_AREAS },
+               currencies: (await lovList(pool, 'ora_currency') ?? []).map(x => x.code), states: STATES, provinces: PROVINCE_LISTS, steps: STEPS, stepAreas: STEP_AREAS },
       requests: (await pool.query(`SELECT ref, requested_at, status, account_last4, ifsc, oracle_status, hold_status FROM bank_change WHERE case_id=$1 ORDER BY id DESC`, [caseId])).rows,
       sites: k.status === 'ACTIVE' || k.change_kind ? await oracleSites(pool, caseId) : [],
     };
   }
-  app.get('/api/supplier/registration', { preHandler: requireUser('SUPPLIER') }, async (req) => supplierView(Number((await ownCase(req)).id)));
+  app.get('/api/supplier/registration', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE') }, async (req) => supplierView(Number((await ownCase(req)).id)));
   // bank, branch and address from the IFSC (Oracle bank branch list V13, READ-ONLY)
   app.get('/api/supplier/ifsc', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE') }, async (req) => {
     const code = String((req.query as { code?: string }).code ?? '').trim().toUpperCase();
@@ -607,7 +675,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
   const regBody = z.object({
     d: z.record(z.string(), z.union([z.string().max(1000), z.boolean(), z.null()])).default({}),
     gst: z.array(z.object({ id: z.number().int().optional(), regType: z.string(), gstin: str(15), addressLine1: str(), addressLine2: str(), addressLine3: str(), addressLine4: str(),
-                            city: str(60), stateCode: str(2), pin: str(10) })).max(40).optional(),
+                            city: str(60), stateCode: str(2), province: str(150), pin: str(10) })).max(40).optional(),
     account: z.object({ acct: z.string().trim().max(34).optional(), acct2: z.string().trim().max(34).optional() }).optional(),
     siteBanks: z.array(z.object({ siteId: z.number().int(), use: z.boolean(), acct: z.string().trim().max(34).optional(), acct2: z.string().trim().max(34).optional(),
                                   ifsc: z.string().trim().toUpperCase().max(11).optional(), holder: z.string().trim().max(240).optional(), acctType: z.string().max(20).optional() })).max(40).optional(),
@@ -624,7 +692,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
   /** Checks while the supplier types (prototype: a check shows as soon as the PAN, GSTIN, IFSC … is typed; Mitesh 21-Nov).
    *  Nothing is saved: the typed values are laid over the saved draft and the same supplier checks run. */
   const previewBody = z.object({ d: regBody.shape.d, gst: regBody.shape.gst, account: regBody.shape.account });
-  app.post('/api/supplier/preview', { preHandler: requireUser('SUPPLIER') }, async (req, reply) => {
+  app.post('/api/supplier/preview', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE') }, async (req, reply) => {
     const c = await ownCase(req);
     const p = previewBody.safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: 'Not a valid form' });
@@ -634,7 +702,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
     for (const [k, v] of Object.entries(p.data.d)) if (allowed.has(k)) d[k] = typeof v === 'string' ? (UPPER.has(k) ? v.trim().toUpperCase() : v.trim()) : v;
     if (c.kind === 'EXISTING') { d.legalName = f.d.legalName ?? c.legal_name; if (f.d.pan) d.pan = f.d.pan; }
     const gst: GstRow[] = p.data.gst ? p.data.gst.map(g => ({ id: g.id, regType: g.regType, gstin: (g.gstin ?? '').toUpperCase() || null, stateCode: g.stateCode ?? null,
-      addressLine1: g.addressLine1 ?? null, city: g.city ?? null, pin: g.pin ?? null, oracleKnown: f.gst.find(x => x.id === g.id)?.oracleKnown,
+      addressLine1: g.addressLine1 ?? null, city: g.city ?? null, province: g.province ?? null, pin: g.pin ?? null, oracleKnown: f.gst.find(x => x.id === g.id)?.oracleKnown,
       bank: f.gst.find(x => x.id === g.id)?.bank ?? null })) : f.gst;
     const ifsc = String(d.ifsc ?? '').toUpperCase();
     const br = /^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc) ? await branchKnown(ifsc) : { known: null };
@@ -644,7 +712,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
   });
 
   /** Saves one step (the draft saves on every Next / Back / step click) and returns its errors and checks. */
-  app.put('/api/supplier/registration/:step', { preHandler: requireUser('SUPPLIER') }, async (req, reply) => {
+  app.put('/api/supplier/registration/:step', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE') }, async (req, reply) => {
     const stepNo = Number((req.params as { step: string }).step);
     if (!(stepNo >= 0 && stepNo <= 6)) return reply.code(400).send({ error: 'Unknown step' });
     const c = await ownCase(req);
@@ -669,14 +737,14 @@ export default async function supplierRoutes(app: FastifyInstance) {
         for (const g of rows) {
           if (!REG_TYPES.includes(g.regType)) throw err(400, 'Pick the registration type');
           const vals = [g.regType, !['Unregistered', 'Importer'].includes(g.regType), ['Unregistered', 'Importer'].includes(g.regType) ? null : (g.gstin ?? '').toUpperCase() || null,
-            g.stateCode || null, g.addressLine1 || null, g.addressLine2 || null, g.addressLine3 || null, g.addressLine4 || null, g.city || null, g.pin || null, isImport(d) ? d.country ?? 'XX' : 'IN'];
+            g.stateCode || null, g.addressLine1 || null, g.addressLine2 || null, g.addressLine3 || null, g.addressLine4 || null, g.city || null, g.pin || null, isImport(d) ? d.country ?? 'XX' : 'IN', isImport(d) ? oracleProvince(d.country, g.province) : null];
           const mine = g.id && old.find(o => Number(o.id) === g.id);
           if (mine) {
             if (mine.oracle_known) { keep.push(g.id!); continue; }            // a site Oracle already has stays as it is
-            await x.query(`UPDATE supplier_site SET reg_type=$2, gst_registered=$3, gstin=$4, state_code=$5, address_line1=$6, address_line2=$7, address_line3=$8, address_line4=$9, city=$10, pin=$11, country=$12 WHERE id=$1`, [g.id, ...vals]);
+            await x.query(`UPDATE supplier_site SET reg_type=$2, gst_registered=$3, gstin=$4, state_code=$5, address_line1=$6, address_line2=$7, address_line3=$8, address_line4=$9, city=$10, pin=$11, country=$12, province=$13 WHERE id=$1`, [g.id, ...vals]);
             keep.push(g.id!);
-          } else keep.push(Number((await x.query(`INSERT INTO supplier_site(case_id, reg_type, gst_registered, gstin, state_code, address_line1, address_line2, address_line3, address_line4, city, pin, country)
-                                                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`, [id, ...vals])).rows[0].id));
+          } else keep.push(Number((await x.query(`INSERT INTO supplier_site(case_id, reg_type, gst_registered, gstin, state_code, address_line1, address_line2, address_line3, address_line4, city, pin, country, province)
+                                                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`, [id, ...vals])).rows[0].id));
         }
         const drop = old.filter(o => !keep.includes(Number(o.id)) && !o.oracle_known).map(o => Number(o.id));
         if (drop.length) { await x.query(`DELETE FROM supplier_doc WHERE case_id=$1 AND kind IN ('GST','GST_DECL') AND ref_id = ANY($2)`, [id, drop]);
@@ -760,7 +828,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
                         newValue: { kind: p.data.kind, fileName: p.data.fileName, bytes: buf.length }, ip: req.ip });
     return Number(r.rows[0].id);
   }
-  app.post('/api/supplier/docs', { preHandler: requireUser('SUPPLIER'), bodyLimit: 8 * 1024 * 1024 }, async (req, reply) => {
+  app.post('/api/supplier/docs', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE'), bodyLimit: 8 * 1024 * 1024 }, async (req, reply) => {
     const c = await ownCase(req);
     // an active supplier adding a GST site uploads its certificate to the new (saved, not yet sent) site (Mitesh 24-Nov)
     const b = req.body as { kind?: string; refId?: number };
@@ -781,7 +849,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
     return supplierView(Number(c.id));
   });
 
-  app.post('/api/supplier/submit', { preHandler: requireUser('SUPPLIER') }, async (req, reply) => {
+  app.post('/api/supplier/submit', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE') }, async (req, reply) => {
     const c = await ownCase(req);
     if (!['DRAFT', 'RETURNED'].includes(c.status)) return reply.code(400).send({ error: c.status === 'INVITED' ? 'Fill in the registration first' : 'Already submitted' });
     const f = (await loadForm(pool, Number(c.id)))!;
@@ -801,7 +869,24 @@ export default async function supplierRoutes(app: FastifyInstance) {
       for (const to of [inv?.login_id, ...(c.cc_emails ?? [])].filter(Boolean))
         await sendMail(x, to, `Supplier registration submitted: ${f.d.legalName}`, `${f.d.legalName} has submitted its registration (${c.portal_ref}). It is in Vendor › Vendor onboarding for a Finance user other than the inviter to review.`);
     });
+    // v44 item 4: the paid checks run once now (re-submission after a return: only the changed items)
+    try { await verifySubmission(pool, Number(c.id), c.status === 'RETURNED' ? 'RESUBMIT' : 'SUBMIT', me(req)); } catch { /* AP sees "verify manually" */ }
     return { ok: true, status: 'SUBMITTED' };
+  });
+
+  // v44 item 4: verification results (screenshot 3) - AP runs one again or records a manual check
+  app.get('/api/suppliers/cases/:id/verifications', { preHandler: requireUser('AP_FINANCE', 'MASTER_DATA', 'CFO') }, async (req) =>
+    ({ items: await verifications(pool, Number((req.params as any).id)), provider: ((await pool.query(`SELECT value FROM setting WHERE key='kyc_provider'`)).rows[0]?.value ?? {}) }));
+  app.post('/api/suppliers/cases/:id/verifications', { preHandler: requireUser('AP_FINANCE') }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const b = z.object({ type: z.enum(['PAN', 'GSTIN', 'UDYAM', 'BANK']), hash: z.string().length(64), action: z.enum(['RERUN', 'MANUAL']),
+      ok: z.boolean().optional(), note: z.string().trim().max(300).optional() }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: 'Invalid request' });
+    if (b.data.action === 'MANUAL' && (!b.data.note || b.data.ok === undefined)) return reply.code(400).send({ error: 'Say what you checked and the result' });
+    if (b.data.action === 'RERUN') await rerun(pool, id, b.data.type, b.data.hash, me(req));
+    else await manual(pool, id, b.data.type, b.data.hash, me(req), !!b.data.ok, b.data.note!);
+    await audit(pool, { actorId: me(req), action: `KYC_${b.data.action}`, entity: 'supplier_case', entityKey: String(id), newValue: { type: b.data.type, ok: b.data.ok }, ip: req.ip });
+    return { items: await verifications(pool, id) };
   });
 
   // ------------------------------------------------------------ Supplier, registered: "Add a GST site" (comes back to Finance)

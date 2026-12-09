@@ -18,6 +18,16 @@ export const config = {
     user: process.env.SMTP_USER ?? '',
     pass: process.env.SMTP_PASS ?? '',
     from: process.env.SMTP_FROM ?? 'ap.portal@dorfketal.com',
+    // v46i (3.41 pt 1): encryption with the relay - off (plain, port 25 relay without TLS), try (STARTTLS when offered,
+    // certificate not checked: internal relays often have an internal certificate), verify (STARTTLS required, certificate checked)
+    tls: (['off', 'try', 'verify'].includes(String(process.env.SMTP_TLS ?? 'try').toLowerCase()) ? String(process.env.SMTP_TLS ?? 'try').toLowerCase() : 'try') as 'off' | 'try' | 'verify',
+  },
+  // v46i (3.41 pt 4): invoice mailbox read through Microsoft Graph (app registration with Mail.ReadWrite on that mailbox only)
+  graph: {
+    tenantId: process.env.GRAPH_TENANT_ID ?? '',
+    clientId: process.env.GRAPH_CLIENT_ID ?? '',
+    clientSecret: process.env.GRAPH_CLIENT_SECRET ?? '',
+    mailbox: process.env.INTAKE_MAILBOX ?? '',
   },
   // requests per minute per IP on login, code, set-password and forgot-password
   authRateMax: Number(env('AUTH_RATE_MAX', '10')),

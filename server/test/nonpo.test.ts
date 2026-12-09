@@ -65,6 +65,9 @@ beforeAll(async () => {
      VALUES ('NEW','ACTIVE','DK PORTAL TEST OB13 PRIVATE LIMITED','ob13@example.com','{722}','x','x','x',$1,$2,5113698,'33806',$3) RETURNING id`, [apprId, supId, PAN])).rows[0].id);
   gstSite = Number((await pool.query(`INSERT INTO supplier_site(case_id, reg_type, gstin, state_code, city) VALUES ($1,'Registered',$2,'27','THANE') RETURNING id`, [caseId, gst('27')])).rows[0].id);
   await pool.query(`INSERT INTO supplier_oracle_site(case_id, gst_site_id, org_id, site_code, tds_section, vendor_site_id, oracle_status) VALUES ($1,$2,722,'THANE-194J','Sec. 194(J)',5809300,'DONE')`, [caseId, gstSite]);
+  // v43m: accounts come from the matrix only – the supplier's row for the account the tests use
+  await pool.query(`INSERT INTO approval_matrix(org_id, supplier_number, expense_type, natural_account, product, client, cost_centre, location, approver1_name, approver1_email, value_to)
+    VALUES (722,'33806','CONSULTANCY','622319','9951','1201','211','103','Ravi','ravi@dorfketal.com',NULL)`);
   taloja = Number((await pool.query(`SELECT id FROM ou_location WHERE org_id=722 AND inv_org_id=726`)).rows[0].id);
   sup = await signIn(app, 'ob13@example.com'); appr = await signIn(app, 'ravi@dorfketal.com'); appr2 = await signIn(app, 'neha@dorfketal.com');
   req1 = await signIn(app, 'amit@dorfketal.com'); fin1 = await signIn(app, 'fin1@dorfketal.com'); fin2 = await signIn(app, 'fin2@dorfketal.com');
@@ -218,7 +221,7 @@ describe('non-PO: credit / debit and the rest (22-Nov)', () => {
   });
 
   it('advance: against an open PO, checks before submit, proforma mandatory -> approver from the master -> AP -> PREPAYMENT', async () => {
-    const adv = { caseId, orgId: 722, against: 'PO', poNumber: '4500123', amount: 25000, description: 'Advance for trucks' };
+    const adv = { caseId, orgId: 722, against: 'PO', poNumber: '4500123', amount: 25000, description: 'Advance for trucks', expectedInvoiceDate: '2099-12-31' };   // v47: mandatory
     expect((await inj(req1, 'POST', '/api/advances', { ...adv, amount: 200000, proforma: file })).json().error).toMatch(/limit/);
     expect((await inj(req1, 'POST', '/api/advances', { ...adv, amount: 70000, proforma: file })).json().error).toMatch(/within the PO value/);
     expect((await inj(req1, 'POST', '/api/advances', adv)).json().error).toMatch(/Proforma/);
@@ -254,7 +257,7 @@ describe('non-PO: credit / debit and the rest (22-Nov)', () => {
     expect(s.rights[0].ouName).toBeTruthy();
     const w = s.suppliers.find((x: any) => x.number === '29934');
     expect(w).toMatchObject({ key: 'O29934', portal: false, orgId: 722 });
-    const adv = { caseId: null, supplierNumber: '29934', orgId: 722, against: 'NONPO', poNumber: 'PI-77', amount: 15000, description: 'Advance for the Mundra trip' };
+    const adv = { caseId: null, supplierNumber: '29934', orgId: 722, against: 'NONPO', poNumber: 'PI-77', amount: 15000, description: 'Advance for the Mundra trip', expectedInvoiceDate: '2099-12-31' };
     const pv = (await inj(req1, 'POST', '/api/advances/preview', adv)).json();
     expect(pv.checks.find((c: any) => c.check === 'Proforma invoice (PI)').result).toBe('WARN');
     expect(pv.checks.find((c: any) => c.check === 'Supplier in Oracle').result).toBe('PASS');

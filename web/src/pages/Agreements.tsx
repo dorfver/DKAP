@@ -1,8 +1,9 @@
+import { DataTable } from '../components/DataTable';
 // v43 Agreements & rate contracts as in the prototype (contracts / contractDetail; D31, D35; coverage s.4 A1-A9).
 // List → detail (facts bar, billing by period, agreed charges / rate card, invoices booked, versions); new agreement from its file
 // (AI reads it, an AP Finance user checks and confirms, a second AP Finance user approves); amend = new version; chase list.
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { api, has, type Me } from '../api';
+import { api, has, type Me, ouName } from '../api';
 import { Lov } from '../components/Lov';
 import { AcctPick } from '../components/AcctPick';
 import { Field, Pill, Select, fileToUpload, fmtD } from '../components/Ui';
@@ -36,18 +37,18 @@ export function Agreements({ me, openBill }: { me: Me; openBill: (id: number) =>
       {(['ACTIVE', 'OPEN', 'ALL'] as const).map(t => <button key={t} className={`btn sm ${tab === t ? '' : 'ghost'}`} onClick={() => setTab(t)}>{t === 'ACTIVE' ? 'In force' : t === 'OPEN' ? 'Drafts & waiting for approval' : 'All'}</button>)}
       <input placeholder="Agreement, supplier or title – press Enter" value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') load(); }} style={{ minWidth: 280 }} />
     </div>
-    <div className="wrap"><table className="tbl"><thead><tr><th>Agreement</th><th>Supplier</th><th>Type / billing basis</th><th>OU</th><th>Valid</th>
-      <th className="num">Booked to date</th><th className="num">Value cap</th><th>Used</th><th>Bills</th></tr></thead>
-      <tbody>{rows?.map(a => { const v = VALIDITY[a.validity]; const st = STATUS[a.status];
-        return <tr key={a.id} className="click" tabIndex={0} onClick={() => setSel(a.id)} onKeyDown={e => { if (e.key === 'Enter') setSel(a.id); }}>
-          <td className="mono">{a.agreementNo}{a.versionNo > 1 && <span className="small"> v{a.versionNo}</span>}{a.status !== 'ACTIVE' && <div><Pill k={st[0]}>{st[1]}</Pill></div>}</td>
-          <td>{a.supplierName}<div className="small mono">{a.supplierNumber}</div></td>
-          <td>{a.contractType}<div className="small">{a.billingBasis ?? a.title}</div></td>
-          <td>{a.ouName ?? a.orgId}</td>
-          <td style={{ whiteSpace: 'nowrap' }}>{fmtD(a.validFrom)} – {a.validTo ? fmtD(a.validTo) : 'open-ended'}{v && a.status === 'ACTIVE' && <div><Pill k={v[0]}>{v[1]}</Pill></div>}</td>
-          <td className="num">{amt(a.booked)}</td><td className="num">{amt(a.valueCap)}</td>
-          <td>{a.usedPct == null ? '—' : <Pill k={a.usedPct > 90 ? 'bad' : a.usedPct > 70 ? 'warn' : 'ok'}>{a.usedPct}%</Pill>}</td><td>{a.invoices}</td></tr>; })}
-        {rows && !rows.length && <tr><td colSpan={9} className="small">{tab === 'ACTIVE' ? 'No agreements in force yet. + New agreement reads one from its file.' : 'None.'}</td></tr>}</tbody></table></div>
+    {rows && <DataTable id={`agr.${tab}`} title="Agreements" rows={rows} sticky={2} onRow={a => setSel(a.id)} empty={tab === 'ACTIVE' ? 'No agreements in force yet. + New agreement reads one from its file.' : 'None.'} cols={[
+      { key: 'status', label: 'Status', value: a => a.status === 'ACTIVE' ? (VALIDITY[a.validity]?.[1] ?? 'In force') : STATUS[a.status]?.[1] ?? a.status,
+        render: a => a.status === 'ACTIVE' ? (VALIDITY[a.validity] ? <Pill k={VALIDITY[a.validity]![0]}>{VALIDITY[a.validity]![1]}</Pill> : <Pill k="ok">In force</Pill>) : <Pill k={STATUS[a.status]?.[0]}>{STATUS[a.status]?.[1] ?? a.status}</Pill> },
+      { key: 'ref', label: 'Reference', render: a => <span className="mono">{a.ref}{a.versionNo > 1 && <span className="small"> v{a.versionNo}</span>}</span> },
+      { key: 'agreementNo', label: 'Agreement no.', render: a => <span className="mono">{a.agreementNo}</span> },
+      { key: 'supplierName', label: 'Supplier', value: a => `${a.supplierName} ${a.supplierNumber ?? ''}`, render: a => <>{a.supplierName}<div className="small mono">{a.supplierNumber}</div></> },
+      { key: 'contractType', label: 'Type / billing basis', value: a => `${a.contractType ?? ''} ${a.billingBasis ?? a.title ?? ''}`, render: a => <>{a.contractType}<div className="small">{a.billingBasis ?? a.title}</div></> },
+      { key: 'ouName', label: 'OU', value: a => a.ouName ?? a.orgId },
+      { key: 'validFrom', label: 'Valid from', date: true }, { key: 'validTo', label: 'Valid to', date: true, render: a => a.validTo ? fmtD(a.validTo) : 'open-ended' },
+      { key: 'booked', label: 'Booked to date', num: true, total: true }, { key: 'valueCap', label: 'Value cap', num: true },
+      { key: 'usedPct', label: 'Used', render: a => a.usedPct == null ? '—' : <Pill k={a.usedPct > 90 ? 'bad' : a.usedPct > 70 ? 'warn' : 'ok'}>{a.usedPct}%</Pill> },
+      { key: 'invoices', label: 'Bills' }]} />}
   </>;
 }
 
@@ -67,19 +68,20 @@ function AgreementDetail({ id, me, onBack, onOpen, openBill }: { id: number; me:
     ['Supplier', a.supplierName, a.supplierNumber],
     ['Type', a.contractType, a.billingBasis ?? a.billingFrequency ?? ''],
     ['Period', <>{fmtD(a.validFrom)}<br />to {a.validTo ? fmtD(a.validTo) : 'no end date'}</>, days == null ? `Renewal alert ${a.renewalAlertDays} days before expiry` : days < 0 ? 'Expired' : `${days} days left · alert ${a.renewalAlertDays} days before`],
-    ['Owner / OU', a.ownerName ?? '—', a.ouName ?? a.orgId],
+    ['Owner / OU', a.ownerName ?? '—', a.ouName ?? (a.orgId ? ouName(a.orgId) : 'not set')],
     ['Booked to date', `₹${amt(u.total)}`, a.valueCap ? `of ₹${amt(a.valueCap)} cap · ${u.pct}% used` : 'no value cap'],
   ];
   return <>
-    <div className="crumbs"><button className="btn sm ghost" onClick={onBack}>← Agreements & rate contracts</button><span className="small">Agreements › {a.agreementNo}</span></div>
+    <div className="crumbs"><button className="btn sm ghost" onClick={onBack}>← Agreements & rate contracts</button><span className="small">Agreements › {a.ref} · {a.agreementNo}</span></div>
     {err && <div className="msg err">{err}</div>}{ok && <div className="msg ok">{ok}</div>}
     <div className="card sumbar">
       <div className="sb1"><div><span className="small">AGREEMENT{a.versionNo > 1 ? ` · VERSION ${a.versionNo}` : ''}</span>
-        <h2 style={{ margin: '2px 0' }}>{a.agreementNo} <Pill k={a.status === 'ACTIVE' && days != null && days < 0 ? 'bad' : st[0]}>{a.status === 'ACTIVE' && days != null && days < 0 ? 'Expired' : st[1]}</Pill></h2>
+        <h2 style={{ margin: '2px 0' }}><span className="mono">{a.ref}</span>{a.versionNo > 1 ? ` v${a.versionNo}` : ''} · {a.agreementNo} <Pill k={a.status === 'ACTIVE' && days != null && days < 0 ? 'bad' : st[0]}>{a.status === 'ACTIVE' && days != null && days < 0 ? 'Expired' : st[1]}</Pill></h2>
         <div className="small">{a.title}{a.documentKind ? ` · ${a.documentKind}` : ''}{a.parentRef ? ` · changes ${a.parentRef}` : ''}</div></div>
         <div className="sbr">
           {fin && a.status === 'ACTIVE' && <button className="btn sm" onClick={() => act('amend', {}, 'Amendment started as a new version (draft)')}>Amend</button>}
           {a.readingId && <a className="btn sm ghost" href={`/api/agreements/${id}/file`} target="_blank" rel="noreferrer">View agreement</a>}
+          {Array.from({ length: a.extraFiles ?? 0 }, (_, k) => <a key={k} className="btn sm ghost" href={`/api/agreements/${id}/file?n=${k + 1}`} target="_blank" rel="noreferrer">File {k + 2}</a>)}
           {fin && a.status === 'DRAFT' && <><button className="btn sm ghost" onClick={() => setEdit(true)}>Change</button>
             <button className="btn sm" onClick={() => act('confirm', {}, 'Confirmed: a second AP Finance user approves it')}>Confirm</button>
             <button className="btn sm ghost" onClick={() => { if (confirm('Discard this draft?')) act('discard', {}, 'Draft discarded'); }}>Discard</button></>}
@@ -145,17 +147,24 @@ function AgreementDetail({ id, me, onBack, onOpen, openBill }: { id: number; me:
 /** A6: upload the file → AI reads it → draft form. "Enter by hand" skips the reading. */
 function NewAgreement({ onDone }: { onDone: (id: number | null) => void }) {
   const [state, setState] = useState<'pick' | 'reading' | 'form'>('pick'); const [err, setErr] = useState(''); const [draft, setDraft] = useState<any>(null); const [fileName, setFileName] = useState('');
-  const start = async (f: File) => {
-    setErr(''); setFileName(f.name); setState('reading');
+  // several files of one agreement (Inward / Outward / Export sheets) are read together into one draft (Mitesh 25-Nov)
+  const start = async (files: File[]) => {
+    setErr(''); setFileName(files.map(f => f.name).join(', ')); setState('reading');
     try {
-      const u = await fileToUpload(f);
-      const mime = f.name.toLowerCase().endsWith('.xlsx') ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : u.mime;
-      const { id } = await api<any>('/api/reading', { purpose: 'AGREEMENT', file: { ...u, mime } });
-      for (let i = 0; i < 120; i++) {
+      const ids: number[] = [];
+      for (const f of files) {
+        const u = await fileToUpload(f);
+        const mime = f.name.toLowerCase().endsWith('.xlsx') ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : u.mime;
+        ids.push((await api<any>('/api/reading', { purpose: 'AGREEMENT', file: { ...u, mime } })).id);
+      }
+      for (let i = 0; i < 150; i++) {
         await new Promise(r => setTimeout(r, i < 5 ? 2000 : 4000));
-        const r = await api<any>(`/api/reading/${id}`);
-        if (r.status === 'DONE') { setDraft(await api(`/api/agreements/draft-from-reading/${id}`)); setState('form'); return; }
-        if (r.status === 'FAILED') throw new Error(`The file could not be read (${r.error ?? 'error'}): enter the agreement by hand`);
+        const rs = await Promise.all(ids.map(id => api<any>(`/api/reading/${id}`)));
+        const bad = rs.findIndex(r => r.status === 'FAILED');
+        if (bad >= 0) throw new Error(`${files[bad].name} could not be read (${rs[bad].error ?? 'error'}): remove it or enter the agreement by hand`);
+        if (rs.every(r => r.status === 'DONE')) {
+          setDraft(await api(ids.length === 1 ? `/api/agreements/draft-from-reading/${ids[0]}` : `/api/agreements/draft-from-readings?ids=${ids.join(',')}`)); setState('form'); return;
+        }
       }
       throw new Error('Reading takes longer than expected: open it again from Drafts later, or enter it by hand');
     } catch (e: any) { setErr(e.message); setState('pick'); }
@@ -164,10 +173,10 @@ function NewAgreement({ onDone }: { onDone: (id: number | null) => void }) {
   return <>
     <div className="crumbs"><button className="btn sm ghost" onClick={() => onDone(null)}>← Agreements & rate contracts</button></div>
     <div className="card"><h2>New agreement</h2>
-      <p className="sub">Upload the agreement, addendum, rate letter or rate sheet (PDF, scan, or .xlsx). AI reads the parties, period, charges and rates; you check them against the file and confirm. A second AP Finance user approves before bills are checked against it.</p>
+      <p className="sub">Upload the agreement, addendum, rate letter or rate sheet (PDF, scan, or .xlsx) – several files of one agreement at once (e.g. Inward, Outward and Export rate sheets) make one agreement, each rate tagged with its file. AI reads the parties, period, charges and rates; you check them against the file and confirm. A second AP Finance user approves before bills are checked against it.</p>
       {err && <div className="msg err">{err}</div>}
       {state === 'reading' ? <div className="msg info">Reading {fileName}… long scans take up to a few minutes.</div>
-        : <div className="row"><label className="btn">Choose file<input type="file" hidden accept=".pdf,.jpg,.jpeg,.png,.xlsx" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) start(f); }} /></label>
+        : <div className="row"><label className="btn">Choose file(s)<input type="file" hidden multiple accept=".pdf,.jpg,.jpeg,.png,.xlsx" onChange={e => { const f = Array.from(e.target.files ?? []).slice(0, 10); e.target.value = ''; if (f.length) start(f); }} /></label>
           <button className="btn ghost" onClick={() => { setDraft({ header: { contractType: 'Service agreement', rateCurrency: 'INR', billingCurrency: 'INR' }, charges: [], rates: [] }); setState('form'); }}>Enter by hand</button></div>}
     </div></>;
 }
@@ -195,7 +204,7 @@ function AgreementForm({ initial, agreementId, onDone, fileUrl }: { initial: any
         quantity: c.quantity === null || (c.quantity as any) === '' ? null : Number(c.quantity),
         glAccount: c.glAccount && c.glAccount.split('.').every(Boolean) ? c.glAccount : header.glAccount })), rates: agreementId ? rates : rates ?? [] };
       if (agreementId) { await api(`/api/agreements/${agreementId}`, body, 'PUT'); onDone(agreementId); }
-      else { const r = await api<any>('/api/agreements', { ...body, readingId: initial.readingId ?? null }); onDone(r.id); }
+      else { const r = await api<any>('/api/agreements', { ...body, readingId: initial.readingId ?? null, extraReadingIds: initial.extraReadingIds ?? [] }); onDone(r.id); }
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
   const inp = (k: string, props: any = {}) => <input value={h[k] ?? ''} onChange={e => set(k, e.target.value)} {...props} />;

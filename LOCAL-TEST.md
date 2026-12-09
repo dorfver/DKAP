@@ -220,3 +220,395 @@ Office PC: portal running → **backup-local.cmd** → copy the new file from th
 Laptop (Docker Desktop, same zip unpacked): put the file in the `backup` folder → **restore-local.cmd** → **start-local.cmd**
 (or start-local-oracle.cmd on VPN). Same test logins and passwords. The copy holds test supplier data and uploaded files: keep it on the
 company OneDrive, do not e-mail it. A request waiting on Oracle continues when the laptop reaches EBS_TEST (VPN).
+
+## v43l – Mitesh's review of the Wowtruck bills (Document1, 25-Nov 14:14)
+1. **Submit invoice** looks like the prototype: dashed drop zone in a card, "Type of invoice" card, "Credit notes and supplementary invoices" card listing your booked invoices (or "No booked invoice to adjust yet").
+2. **Taxable 0**: a value longer than the field (two vehicle numbers) made the checks fail silently. Limits raised, and any check error now shows in red above the form.
+3. **References on freight bills**: DK export invoice (DPRE/…, MPRE/…, DHPRE/…) goes to Sales document; shipping bill (S/B NO) and bill of entry (BE NO) to Shipment document; container no. (ISO check digit) to its own field; Wowtruck's job / voucher numbers (EXP/MUM/…, EXEM/…, MTPT/…) are ignored; DK shipment ref …/M/26-27/… goes to Shipment document "Dorf Ketal shipment ref".
+4. **Debit / credit note**: original invoice is a warning, not required.
+5. **Duplicate** ("already booked") shows as a red banner on top with **Discard this file**.
+6. **Dorf Ketal person** list: each person once (Taloja).
+7. **Lines**: columns aligned, UOM and GST visible; line references in a 4-column grid.
+8. **Rounding**: CGST and SGST rounded each (5739.00 = 4863.56 + 437.72 + 437.72), no extra round-off.
+9. **DK GSTIN shared by several locations** (27AAACD3819P1ZB): the location named on the bill (Taloja / Lote …) is picked.
+10. **SEZ unit** (Mundra / Dahej SEZ) bill without GST: sent to Oracle as IGST 0% (LUT). For Tax team confirmation.
+11. **Approvers on the bill** ("1st Approver-Paris Sir, 2nd Approver-Manoj Puthran Sir"): the first name matching exactly one person is put in "Dorf Ketal person".
+12. **Direct Tax review** only for foreign suppliers (no Indian GSTIN and foreign currency / country) or the case marked Import. Existing domestic bills were cleared at install.
+13. **Required documents**: an LR copy attached as supporting counts for "Proof of delivery / LR"; AP can mark a document as "It is in the invoice file". POD is required because Masters › Document checklist says so: change it to warning-only there if you prefer.
+14. **No approval matrix row** for the supplier: AP Review says "add it in Masters › Approval & GL matrix first"; then **Propose again from the matrix** on the Accounting tab (account, product, cost centre from the matrix / approver).
+15. **GL date** in a closed AP or GL period is refused at once (field cleared with the reason) and on Save.
+16. **Company segment** comes from the GSTIN / location and cannot be changed (all account pickers).
+17. **LOV**: type 624208 and press **Tab** – the highlighted value is taken.
+18. **Bills tab**: OU filter shows OU names; Approver filter lists everyone on the approval chains.
+19. **Agreements**: Choose file(s) – pick the Inward, Outward and Export sheets together; one draft, each rate tagged with its file; "File 2 / File 3" buttons to view them.
+20. **Master Data**: the "Retrying the failed step" note goes once the step moves on; city "Mumbai City" makes MUMBAI site codes.
+
+## v43m – Mitesh's replies on v43l (25-Nov 14:56)
+1. **Direct Tax review** only for foreign suppliers of **services**: a line with a SAC (99…) or with no HSN. A bill whose lines all carry a goods HSN does not go to Direct Tax (confirmed by the DT team).
+2. **Accounts from the matrix only**: no matrix row for the supplier in the OU → AP cannot save accounting or send; the natural account list shows only the supplier's matrix accounts.
+3. **Unregistered supplier**: the Dorf Ketal location the supplier picks sets the company and location (hint on the field).
+5. **Total check**: when the total worked out from the lines differs from the total printed on the bill (as read), a yellow warning shows on the submit page.
+4. **Import shipment**: "504346/M/26-27/0098" → Shipment document "Dorf Ketal import shipment no. (Oracle)" = M/26-27/0098, and new field **Consignment no.** = 504346. Lines already saved are split at install.
+
+## v43n – Dorf Ketal numbers checked in Oracle (Mitesh 25-Nov 19:53 "finalized")
+First run `Queries\DK_AP_Portal_Oracle_Views_v1.30.sql` on EBS_TEST (as APPS: re-create V21, create V31–V35 and grants; VA checks as XXDK_PORTAL). Without the new views the checks below say "could not be checked in Oracle now".
+1. **Reading** (N1, N2): DK GST invoices EXP/26130057, DOM/… are kept as the sales document (not dropped as Wowtruck job numbers); "1st / 2nd Approval Person" names fill Dorf Ketal person; OSP challans TCHN/… and commercial invoices …EXP/26-27/… are read too.
+2. **Checks before submit – "DK references"**: every number on a line is looked up in Oracle in all five units:
+   - found → green (document, unit, date; for a shipment: supplier, PO, receipt);
+   - not found → warning **only on freight / C&F / import type bills** (matrix rows), with "Did you mean …?" when two digits are swapped (EXP/26310057 → EXP/26130057, Dahej);
+   - "/1" revised invoices match with or without;
+   - cancelled custom invoice (FPRE/26-27/0002) → warning "CANCELLED";
+   - no shipment number but a container or BL / AWB → "Found from container … import shipment M/26-27/0098 – please confirm";
+   - export S/B or BL → checked against the custom invoice (warning if it belongs to another one; S/B entered late, so warnings only);
+   - OSP challan → LR / vehicle on the bill against the move order, where Oracle has them.
+3. **AP review – "Expected cost in Oracle LCM"** (AP only): per line, the LCM expected amount for this supplier and the line's DK documents, next to the billed taxable value and the difference.
+4. **Approval matrix row from LCM** (L2): when several matrix rows fit a bill, the LCM expense type picks the row (also on "Propose again from the matrix"). Mapping in Masters › Settings › `lcm_matrix_map` – loaded with the Wowtruck matrix types; **check "Transportation from Factory to Origin Port" → "Freight Export"**.
+
+## v44 – Controls, usability and payments (Mitesh 26-Nov 14:48 "build all three")
+Migration 037 runs at start. No Oracle view change.
+
+**Controls**
+1. **Invite code (item 1).** Invite a supplier, open the link: a 6-digit code is e-mailed first; the password is set only with it ("Send a new code" if it expired). Staff set-password links are unchanged.
+2. **Foreign supplier (item 3).** Invite supplier › "Foreign supplier (our team fills the form)" › Vendor onboarding › *Fill in the form*. Domestic or import = Import: tax ID optional, no PAN / GST / MSME steps, bank = account, SWIFT, IBAN, bank name and address, company registration certificate (optional). Submit; a **second** Finance user approves as usual.
+   **Oracle test on EBS_TEST (promised):** let Master Data create it – check in Oracle that the supplier has no PAN / GST registration, the site is in the supplier's country, the bank account carries SWIFT / IBAN, and the TDS type is Foreign.
+3. **Paid KYC checks (item 4).** Vendor onboarding › a submitted case › **Verification** tab. While no provider is connected (setting `kyc_provider` enabled = false) each item shows "Manual" – *Record manual check*. Each item is checked once; a return / re-submit checks only changed items; *Run again* counts towards `maxCallsPerCheck`.
+4. **Not an invoice (item 6).** Upload a file the reader marks "not a supplier document": red banner, Submit blocked; *Discard* or attach it as supporting.
+5. **GSTIN not approved (item 9).** A bill whose read GSTIN (same PAN) is not an approved registration of the supplier – or still waiting for approval – cannot be submitted; it stays a draft.
+6. **Agreement variance (item 13).** Setting `agreement_variance` = WARN (now). Change it to `{"mode":"BLOCK","blockAbovePct":5}` (maker-checker): a rate more than 5 % above the agreement blocks the bill.
+7. **MSME master update (item 8).** A Micro / Small supplier whose Oracle MSME field does not say so: on submission a task goes to Amar Varma (My work › MSME master updates); the bill carries on. It closes itself when Oracle shows MSME, or *Mark done*.
+
+**My work (item 7)** – menu › My work. Owners come from Masters › **Work owners** (seeded from your table by name; pick each person's portal login once they are users – maker-checker). Department HOD master, employee master has *Reporting manager (employee code)* and *E-mail* (load them). SLAs: setting `work_sla`.
+- Reminder on the due day, level 1 when missed, level 2 two working days later (Mon–Sat). Check e-mails in the dev mail page.
+- *Reassign* (owner, escalation receiver, AP Manager, Admin) only to a user with the same role; audit trail action WORK_REASSIGNED.
+- Grant **AP Manager** to Rajesh Sankaran (Users and roles – CFO and Direct Tax can now be granted there too; that was refused before).
+
+**Usability** – every main list (Bills, AP queue, My approvals, My invoices, Vendor onboarding, Master data, Masters, Users, Audit, Indexer, Direct Tax, Document expiry, Agreements, Advances, Accounting pending, Payments, My work): click a header to sort, filter under each header (`>1000`, `10..20`, `=X`, `!X`, `2026-11`), Advanced filter, Saved views (this browser), Date range chip, Clear, Columns, totals, ⬇ Excel (.xlsx). First two columns stay put when scrolling sideways.
+S2 menu search (Enter opens the first match) and section icons · S5 source markers QR / PDF / AI / TYPED on the internal bill head (supplier view unchanged) · S6 a field that depends on another is grey with "Pick … first" (masters; supplier invoice: approver after the location) · S9 bill lines one row each, ▸ opens the references in a grey row.
+
+**Payments** – bill › *Oracle and payment*: invoice amount, TDS (from Oracle), debit notes, paid, balance and each payment (date, number, amount, UTR, balance after, payment advice). Supplier › **Payments**: one row per payment with the invoices / TDS it settled; *PDF* (print page – Save as PDF) and *Excel* payment advice.
+
+## v44a – look and feel (Mitesh 26-Nov, finalized 23:36; v44b 23:44: sign-in page footer "Dorf-Ketal Chemicals India Limited")
+Migration 038 adds the user's theme. No Oracle change.
+1. **Sign-in page (Option C):** green to grey with the triangle stripes, the Dorf Ketal logo on a white plate at top left, "Dorf Ketal Supplier Portal", the sign-in card at the right a little above the bottom, milex ("Our brand") at the foot of the card. Same for forgot password, login code, set password and change password. On a phone the card sits under the title.
+2. **Top bar:** ☰ button, DK logo plate, "AP Portal" for Dorf Ketal users / "Supplier Portal" for suppliers, name and roles, 🎨 theme switch, Sign out.
+3. **Menu:** an icon bar. Point at it – it opens over the page (sections with their pages, search, Expand all); move away – it closes. Click ☰ – it stays open and the page moves right (button turns dark); click ☰ again – back to icons. The choice is remembered in the browser.
+4. **Themes:** green (default for everyone) or blue (the earlier colours) with 🎨 Switch to blue / green; same screens. The choice is saved for the user (try another browser – it follows). Page area white, darker text, light table header with a coloured line under it.
+5. Phone: no icon bar; the menu is the scrolling row as before.
+
+## v45 – one reference per record + audit trail lock (Mitesh 27-Nov "build v45 = references + audit-trail lock")
+Migration 039 renumbers every record and locks the audit trail. Oracle: package **v3.0** (Queries\DK_AP_Portal_Supplier_Pkg_v3.0.sql) fills REFERENCE_1, REFERENCE_2 and EXTERNAL_DOC_REF on AP_INVOICES_INTERFACE; the portal works with v2.9 too (the extra fields are then ignored).
+1. **References:** every record shows a 10-character reference – IN bills / credit notes / DK debit notes / LD / advances, SP registrations, BC bank changes, EM e-mails, AG agreements (with version), PV provision runs, MC master changes, AR access requests, SN sanction matches, MT MSME tasks, QA internal questions, DC documents, RB recurring schedules, OO out-of-office, KV KYC checks. Old test records are renumbered; search by the old number still finds them ("former reference"), and Oracle keeps the old number for bills already sent.
+2. **Oracle invoice:** send a new bill; in Oracle (or Queries\DK_AP_Portal_Reference_Recon_v1.0.sql, READ-ONLY) Reference 1 = portal reference, Reference 2 = approver code, External document reference = "Portal IN…; submitted by …; approved by …; sent by …". Provision journal batch name carries the PV reference and maker / approver.
+3. **Audit trail:** Audit page › **Verify audit trail** (Admin) → "Chain intact", number sealed. Changing a master (e.g. employee department) shows a ROW_UPDATE line with old → new and the approver as the user.
+4. **No deletes:** removing a department HOD now ends it (status ENDED) instead of deleting it. Bills, suppliers, masters, settings cannot be deleted in the database.
+5. Locally the portal still runs as the database owner. The server set-up (INSTALL.md 2a) runs it as `dkap_app` and adds pgaudit.
+
+## v46 – PO / GRN / invoices and PO copy (Mitesh 27-Nov 15:50 "Finalized"; Decision Log 3.24 / 3.25)
+Migration 040. Oracle: views **v1.31** and package **v3.1** (includes v3.0 of v45). Nothing of v45 had been run yet, so the steps below are **v45 and v46 together, in this order**.
+
+**A. Oracle team (EBS_TEST)**
+1. Run `Queries\DK_AP_Portal_Reference_Recon_v1.1.sql` **R4 and R5** (READ-ONLY): no DK code or data may already use AP_INVOICES_ALL.REFERENCE_1 / REFERENCE_2 / EXTERNAL_DOC_REF. Save as RECON_R4R5.xlsx. If anything is found, stop and send it.
+2. `Queries\DK_AP_Portal_Oracle_Views_v1.31.sql`: run **PC36** first (expect 4 rows; else send it and skip V39), then **PART v1.31** as APPS (V09, V10 re-created; V36–V39 new; GRANTs), then **VA09–VA39** as XXDK_PORTAL → V131_VALIDATION.xlsx.
+3. `Queries\DK_AP_Portal_Supplier_Pkg_v3.1.sql`: **PP7** (READ-ONLY, XXDK_POENGGYN source), then **PART 1** as APPS (spec + body; replaces v3.0 – do not create v3.0 separately), then **I0**.
+4. Add the six PO print programs to each DK_AP_PORTAL Payables responsibility's request group (INSTALL 3e).
+5. **PP8 / PP9**: print one approved PO of a portal test supplier, open the URL from PP9 on the portal server – it must download a PDF.
+
+**B. IT (UAT server)**
+6. v45: `APP_DB_PASSWORD` and `PG_LOG_DIR` in `deploy/.env`, log folder owned by uid 70 (INSTALL 2a), then `docker compose build && docker compose up -d` (pgaudit database image).
+7. v46: route from the portal server to the EBS web tier (dkoracledev:8010); `ORACLE_WEB_URL` only if needed (INSTALL 3e).
+
+**C. Mitesh (portal + EBS_TEST)**
+8. v45 check: send one non-PO bill to Oracle, then `DK_AP_Portal_Reference_Recon_v1.1.sql` **R0 / R1**: Reference 1 = portal reference, Reference 2 = approver, External doc ref = "Portal IN…; submitted by …". Audit page › Verify audit trail → "Chain intact".
+9. Settings: `po_contacts` (Stores per OU, Tax, buyer fallback), `portal_go_live` (e.g. today for the test).
+10. Test POs / GRNs on EBS_TEST, cases A–I as listed on 27-Nov (portal test supplier OB10 or OB12, Pay on Receipt site; supplier invoice number in Packing Slip and on the receipt's India tax screen; deliver and run Pay on Receipt unless the case says otherwise; **do not edit or validate the ERS invoices** – that is part of the test):
+   - **A** 1 line qty 100, one GRN for 100 → auto-link, all checks pass; key the ERS → Done.
+   - **B** qty 200, two GRNs 120 + 80 with the same packing slip → both GRNs auto-linked; two ERS invoices, AP keys -A and -B (shown only once both exist).
+   - **C** qty 100 at ₹100, bill at ₹105 → Price check; AP: Debit note (611201) or "Oracle is wrong" → buyer e-mailed; the fix closes by itself after the PO is revised.
+   - **D** qty 1,000, GRN 997, bill 1,000 → Quantity WARN (0.3% ≤ 0.5%); AP: Adjustment (612605).
+   - **E** qty 50, GRN 50, then Return to Vendor 5 → Oracle's RTV debit memo listed on the bill.
+   - **F** qty 10, received **not delivered** → "Waiting for delivery to stores"; Stores e-mail after 5 days (po_contacts).
+   - **G** need-by in the past, Note to Vendor "LD will be applicable after 2 weeks @1% per week, max 5%", late GRN → LD WARN with the amount; Debit note.
+   - **H** PO with no GRN yet → supplier saves a draft; e-mail "GRN ready" once the GRN is posted; then submits.
+   - **I** import supplier, PO in USD, Bill of Entry number in Packing Slip → AP confirms the GRN (TC-3.7).
+   Send the PO, GRN and ERS invoice numbers; Invoices › Purchase orders shows each PO with its GRNs, portal bills and copies.
+11. *(v46a replaces 11–12, see below)* Supplier: My POs & GRNs → PO → **Bill this PO**. Save a draft before the GRN (no submit); post the GRN → e-mail "GRN ready" within 5 minutes → submit.
+12. AP: Invoices › **PO bills** → open the bill: confirm GRN, decide checks (Accept / Debit note / Adjustment / Oracle is wrong / Return to supplier – only for GST type, invoice number, GSTIN), key in Oracle what "What AP keys on the ERS invoice" shows (Invoice Num, Invoice Received Date, Description starting with the IN reference), validate; within 5 minutes the bill shows Done and the supplier sees "Accepted by Dorf Ketal". My work shows only the AP stages.
+13. PO copy: approve (or revise) a PO of the portal supplier → within 15 minutes Invoices › **Purchase orders** shows the copy DC… DONE and the supplier gets the e-mail with the PDF attached; the existing automailer to DK people is unchanged. A new portal supplier gets its open POs printed once. 3 failed tries → My work "PO copy could not be printed".
+14. Invoices › **ERS not claimed**: ERS invoices of portal suppliers on/after go-live with no portal bill after 15 days.
+
+Not in v46: advance application on PO / non-PO bills (v47, 3.24 Q8); the portal never updates AP_INVOICES_ALL – AP keys the three fields (3.24 Q5).
+
+## v46a – PO screens as the prototype (Mitesh 27-Nov 19:19 "finalized"; Decision Log 3.27)
+Same logic as v46; the screens are rebuilt to the prototype. Migration 041. Oracle: views **v1.32** (package stays v3.1). Run v46 steps 1–10 and 13–14 first if not done yet; v46 steps 11–12 are replaced by 6–9 below.
+
+**A. Oracle team (EBS_TEST)**
+1. `Queries\DK_AP_Portal_Oracle_Views_v1.32.sql`: **PC37–PC40** as APPS (READ-ONLY; gate entry tables, attachment grants, attachment categories on POs, freight / FOB lookups). Send them if a pre-check does not give the expected result, and stop.
+2. **PART v1.32** as APPS (V09 / V10 re-created with more columns; V40 gate entries, V41 PO attachments, V42 attachment files, V43 PO people, V44 PO header; GRANTs).
+3. **VA40–VA44** as XXDK_PORTAL → save as **V132_VALIDATION.xlsx** (with the time VA43 / VA44 take).
+
+**B. Mitesh (portal settings)**
+4. Masters › Settings: `po_attachment_supplier_categories` = the attachment categories a supplier may see (default `["To Supplier"]`; take the list from PC39). Quotation comparative statements and other internal categories must not be in it.
+5. A DK Requester's employee code (Masters › Users, e.g. P01109) must be the PER_ALL_PEOPLE_F employee number: that person then sees, under Invoices › Purchase orders, the POs where they prepared, requested or approved the requisition, created / bought or approved the PO, or are the requester on a PO distribution.
+
+**C. Test (cases A–I of v46 step 10)**
+6. Supplier: **My POs & GRNs** – one card per PO with filters; **Open PO** → tabs Header & terms · Lines & delivery schedule · Receipts (GRN, gate inward) · Invoices & advances · Attachments (only the supplier categories; the PO copy).
+7. Supplier: **Submit invoice** → upload → on the check page "Invoice against" = **Dorf Ketal PO**, PO number, then on each line the **PO line** (fills description / rate / HSN / UOM) and the **GRN** (or "Let the portal pick"). No GRN yet → **Save as draft**; the GRN-ready e-mail comes within 5 minutes; My invoices → the draft → **Continue the draft** → Submit. My invoices has a **Type** filter (PO / non-PO); a PO bill opens with tabs Details · Invoice PDF · 3-way match · Checks · History.
+8. AP: **AP review queue** / **Bills** – **Type** filter (PO invoice / Non-PO) and **Matching** (Review required / Matched / No PO); PO bills come straight to the queue, MSME first. Open the bill → **3-way match** tab: grid PO / Receipt / Bill per line, Open match analysis (on the page), GRN links (Confirm / Change), one card per issue with **Accept** and **Ask** (a choice only where more than one outcome applies, the suggested one pre-selected; comment needed), **Accept all LOW**, the **LD proposal** (accepting raises the LD debit note for a second AP Finance user). Price / quantity debit notes are raised the same way. **Accounting & tax** is read-only from Oracle.
+9. Decision panel: **Approve** = Released (nothing is loaded into Oracle – Oracle already has the ERS invoice); with open issues a comment is needed. Then Details › **In Oracle** shows, per ERS invoice, what AP keys (Invoice Num, Invoice Received Date, Description) and what Oracle has now; after keying and validation the bill moves to **Validated** (trail Submitted › AP review › Released › Validated › Paid). **Reject** / **Query supplier** as for non-PO bills.
+10. Invoices › **Purchase orders** (AP and DK Requester): filters PO, vendor, dates, OU, ship-to, status, buyer → the same 5-tab PO page (AP sees all attachment categories and can print the PO copy now). **ERS not claimed** stays under Invoices.
+11. Gate entry: a receipt whose India Receipt DFF **ATTRIBUTE6** holds the gate entry number links to it (Receipts tab "Gate inward"); ATTRIBUTE12 (invoice amount) and ATTRIBUTE14 (invoice date) and the gate entry's supplier invoice number help the GRN scoring.
+
+Not in v46a (to confirm with Mitesh): PO **revision history** card and **Inspection / Warranty** fields on Header & terms (prototype) – they need a view on the PO archive tables / the DFF that holds them; columns not in the DK_EBS_* files yet.
+
+## v46b – performance, REFERENCE_1/2, PO copy only, OPM quality step (Mitesh 29-Nov 12:42 "finalized"; Decision Log 3.29)
+Migration 042. Oracle: views **v1.33**, package **v3.2**, recon **v1.2**. Replaces v46a steps 4 (attachment setting) and the VA42–VA44 checks.
+
+**A. Oracle team (EBS_TEST), as APPS**
+1. `Queries\DK_AP_Portal_Oracle_Views_v1.33.sql`: run **only PART v1.33** at the end of the file (drops V41 / V42, re-creates V43 / V44, creates V45 / V46 / V47, with GRANTs).
+2. As XXDK_PORTAL: VA45–VA49 → **V133_VALIDATION.xlsx** (each must come back in seconds; note any that does not).
+3. `Queries\DK_AP_Portal_Supplier_Pkg_v3.2.sql`: PART 1 (spec, then body) in place of v3.1 → I0 (both VALID). PP7–PP9 need not be repeated.
+
+**B. Mitesh (portal)**
+4. Masters › Settings › **po_contacts** › `qc`: the QC e-mail per OU (722, 102, 1193, 1499, 1801). Stores / Tax / buyer fallback as before.
+5. (Optional) **po_match** › `qcWaitStatuses` (default `["Awaiting_QC_approval"]`): lot statuses that mean "waiting for QC".
+
+**C. Test**
+6. Purchase orders as a DK Requester (employee code on the login): the list opens in seconds and shows only their POs (last 24 months + open).
+7. PO page: the Attachments tab shows only the PO copy.
+8. OPM (case J): a GRN on PO 11536513 (org 501 Taloja Plant) with the lot left at Awaiting_QC_approval → bill › Details › In Oracle shows "Waiting for quality", Checks shows "quality (lot QC)", QC gets an e-mail every day; after QC accepts the lot the bill moves on.
+9. Discrete (case F): a PO to e.g. 505 Taloja Engineering, GRN received only → "Waiting for delivery to stores", Stores e-mail after 5 days.
+10. LD (case G, PO says only "LD Applicable"): the LD panel shows the PO text with "no rate given: AP to decide"; AP enters the amount.
+11. Non-PO bill to Oracle (only after step 3): `Queries\DK_AP_Portal_Reference_Recon_v1.2.sql` R0–R3 and **R6** (no row: REFERENCE_1 / 2 empty); External Doc Ref = "Portal IN…; submitted by …".
+
+## v46d – screen and control fixes (Mitesh 30-Nov "upto 17, finalized for v46d"; Decision Log 3.32)
+Migration 043 (new master Department HOD by OU + cost centre; PO copy "last try"). Oracle: views **v1.34** (two new read-only views) after a pre-check. Point 18 (batch send to Oracle every 15 minutes) is the next version.
+
+**A. Oracle team (EBS_TEST), as APPS**
+1. `Queries\DK_AP_v46d_PO_Address_PreCheck_v1.0.sql` PC1–PC4 → **V46D_PRECHECK.xlsx**. PC1 must list PO_HEADERS_ALL.BILL_TO_LOCATION_ID and the 10 HR_LOCATIONS_ALL columns (they are not in the DK_EBS extracts). If not, stop and send the file.
+2. `Queries\DK_AP_Portal_Oracle_Views_v1.34.sql`: PART v1.34 (V48 PO_PARTY_V, V49 LOCATION_V, with GRANTs); then VA50–VA51 as XXDK_PORTAL → **V134_VALIDATION.xlsx**. Until this runs, the PO page shows ship-to as before.
+
+**B. Mitesh (portal)**
+3. Masters › **Department HOD**: one row per cost centre (employee master cost centre) and OU; leave the OU empty when the same HOD covers that cost centre in all OUs. A row for one OU wins over the all-OUs row. The old "by name" list stays in use only where no row matches.
+4. Masters › Work owners › Change: rows seeded from your 26-Nov list now say "From your list: <name> – no portal login yet" until you pick the login.
+
+**C. Test**
+5. Menu: line icons with a short label; the page you are on is highlighted. Sign out and sign in again: Home opens (a link from an e-mail still opens its page).
+6. Admin › Users: OU access and Roles columns are hidden (Columns chooser adds them back; user details still show them). Any date filter: `15-11-2026`, `11-2026`, `2026`, `01-11-2026..15-11-2026`, `>15-11-2026`. Scroll a wide list: the header stays above the frozen left columns.
+7. Sanction screening: a list not downloaded / failed has its own **Retry this list** button. **Re-screen all suppliers now** shows "Re-screen running since hh:mm" and goes on if you leave the page. A supplier review page says on top when approval is held because the lists are out of date.
+8. Bill review (AP queue and approvals): tick **Show invoice beside** – tabs on the left, decision panel and the invoice copy on the right; the choice is remembered on this PC. A bill whose last Oracle step failed shows Oracle's message and the step in a red box on top.
+9. PO page › Header: **Bill to** (location, address, DK GSTIN) and **Ship to** (location, address); a line shipped elsewhere is marked on the Lines tab (needs step 2).
+10. **Print the PO copy now** sends the print to Oracle at once; the message gives the request id and the PDF appears within a minute or two (the page refreshes itself). Copies not printed yet show tries, Oracle request, last try, next try and last error.
+11. Approval matrix › Add: pick the 1st approver – the cost centre fills from their employee master (still changeable; theirs is first in the list).
+12. Non-PO bill opened by AP (or "Propose again from the matrix"): Checks › Routing says "Re-checked on … by …" and which part of the matrix did not match (supplier, OU, value band, ended row, approver named).
+13. Approvals › Waiting for approval › **Details**: employee code, department / cost centre, location, reporting manager and e-mail, login, valid until, held vs asked roles, SoD conflicts in red; approve or reject each role (a rejected role needs the reason), or Approve all as before.
+14. Administration › AI reading service is visible to Admin only.
+- v46d1 (30-Nov, after V134_VALIDATION.xlsx): Oracle keeps city / state in the address lines (TOWN_OR_CITY and REGION_* are empty for DK locations), so the address is shown as Oracle holds it. A bill-to location that is not in the OU / GST master (e.g. Ambernath, R & D, Bay Area) shows the DK GSTIN only when its OU has one GSTIN; in OU 722 (three GSTINs) it shows "check the GSTIN on the PO copy" instead of guessing.
+- v46d2 (30-Nov, laptop): the build fetches Debian packages over HTTPS (some networks block plain HTTP to deb.debian.org: "Unable to locate package libaio1t64" / exit code 100). Portal unchanged.
+- v46d3 (30-Nov, laptop): npm downloads in the build are slower but steadier (4 at a time, longer timeouts, retries, one more try); fixes "npm error Exit handler never called" on an unsteady network. Portal unchanged.
+
+## v46e – wrong requester, invoice beside (Option A), batch send to Oracle (Mitesh 30-Nov 22:43 "Finalized"; Decision Log 3.33)
+Migration 044 (status "Routing to fix", wrong-requester count, MSME return flag, oracle batches; settings `wrong_requester` and `oracle_batch`).
+Oracle: package **v3.4a** (`Queries\DK_AP_Portal_Supplier_Pkg_v3.4a.sql`; v3.4 + history inside the spec + pkg_version). Until v3.4 is created, queued bills are sent one by one as before.
+
+**A. Oracle team (EBS_TEST), as APPS**
+1. Create spec + body of `DK_AP_Portal_Supplier_Pkg_v3.4a.sql` (not v3.4). Then I0 (both VALID), PK3 (LOAD_INVOICE, SUBMIT_BATCH_IMPORT, SUBMIT_BATCH_VALIDATION, PKG_VERSION) and PK5 (3.4a). Then `DK_AP_Portal_View_Comments_v1.0.sql` (comments on the existing views; CM1). Admin › Oracle connection then shows package 3.4a and views v1.34 as OK.
+
+**B. Test**
+2. Master data › Ready for Oracle: open the approved supplier – the page shows (it was blank).
+3. Bill review › tick **Show invoice beside**: decision bar on top of the left half (amount, status, buttons in one row, note), tabs and bill below it; the invoice fills the right half and stays as you scroll.
+4. **Not mine**: as the waiting approver (My approvals › open the bill) click **Not mine – return to AP**, give the reason and, if you know, the right person. The supplier gets an e-mail; the bill shows in the AP queue as "Routing to fix".
+5. As AP Finance open it: the Routing to fix box shows who returned it, why, the suggested person and how many wrong selections this supplier made in 90 days. **Send to this person** (level 1 = routed again from the matrix with that person). From the 3rd time in 90 days **Return to supplier – wrong requester** appears – not for MSME suppliers, unless listed in Masters › **MSME suppliers returned like non-MSME** (maker-checker). The supplier picks the right person and submits the same bill again.
+6. Supplier › Submit invoice: after picking the Dorf Ketal location, the person on the supplier's last clean bill there is filled in; a person who is on none of the supplier's matrix rows gets a warning.
+7. **Batch send**: AP › Send to Oracle now queues the bill ("Waiting for the next batch at hh:mm"); every 15 minutes the bills of each OU go in one group (`DKAPB-<batch>-<OU>`), one import and one validation; credit / debit notes too. **Send now (urgent)** sends one bill at once; advances always go at once. Oracle check: PK4 in the v3.4 file lists the batches. Settings › `oracle_batch` (minutes, or enabled false = every bill at once).
+
+## v46f – portal version, About page, update note, TEST label (Mitesh 30-Nov 23:44 "finalized"; Decision Log 3.35)
+Migration 045. Package v3.4a and the view comments as in v46e (Admin › Oracle connection and the About page show them).
+1. Bottom right of every page (sign-in page too): `DK AP Portal v46f · built <date time> IST`. Click it (signed in): **About the portal** – version, release date, build time, server start, database update level, environment and, for Admin / AP Finance, the Oracle package and views versions. Also in the menu: My account › About the portal.
+2. After signing in, each user sees once "Portal updated to v46f – what changed"; Close hides it until the next version.
+3. Top bar: an orange **TEST** label (setting `portal_display.envLabel`).
+4. At go-live (cutover): setting `portal_display` = `{"showBuildTime":false,"envLabel":""}` – only the version shows, no label. The release log starts then.
+5. Each start of the portal writes PORTAL_STARTED with the version to the audit trail.
+
+## v46g – portal copy of Oracle data, PO revisions, foreign addresses, saved invoices (Mitesh 01-Dec; Decision Log 3.36)
+
+Before: views v1.35 run (V135_VALIDATION.xlsx OK). After the update: Admin › Oracle connection › **Full load now** (TEST only; on Production it runs at 01:00 IST).
+
+1. **Copy of Oracle data** – Admin › Oracle connection › *Portal copy of Oracle data*: one row per part and OU; *Last runs* lists each run with its time. After the full load the line "Screens read the copy for" lists all four parts. Change a PO in Oracle (need-by date), wait 15 minutes, open the PO page: the new date shows. A run over 10 minutes shows in red and Admin gets an e-mail.
+2. **PO under revision (DK user)** – open a PO in *Requires reapproval*: red card "revision N in progress" with each change (price, quantity, dates, new shipment, terms) against the approved revision.
+3. **PO under revision (supplier)** – My POs & GRNs shows the approved revision only (no new lines, approved price / quantity); the PO copy is the approved one. A PO never approved does not show. Submit invoice on that PO: Submit is greyed with "PO is currently under revision and approval…"; *Save as draft* works. When the PO is approved again the supplier gets an e-mail to submit it.
+4. **AP** – a bill on a PO under revision: 3-way match shows "PO revision waiting for approval"; Approve / release is refused. After 7 days the buyer (copy AP) gets a reminder, then every 7 days.
+5. **Error names the line** – Accounting on a non-PO bill with an account not in the supplier's matrix: "Line 2: account 612208 – not in this supplier's approval matrix (allowed: …)".
+6. **Agreement 30 MB** – AP Finance › new agreement with a 25 MB PDF: read. 35 MB: "The file is larger than 30 MB – split it or save it as a smaller PDF".
+7. **Supplier ERS statuses** – supplier PO page › Invoices & advances: an ERS invoice not billed shows "Waiting for your tax invoice" with **Submit invoice for this GRN** (opens Submit invoice with the PO filled); then "With Dorf Ketal AP", "Accepted – due dd-mm-yyyy", "Paid on dd-mm-yyyy". The voucher number shows only from Accepted.
+8. **Menu** – click a group: the heading turns white, the arrow turns, its pages slide open as tiles; clicking another group closes the first.
+9. **Supplier outside India** – registration, GST sites step with country US: State is a list of 2-letter codes; ZIP 380002 refused ("US ZIP is 12345 or 12345-6789"); address line 1 "USA" refused. **Test supplier 33807**: Master data › Ready for Oracle › the case › *Address of the site outside India*: line 1 street, State TX, ZIP; Save address; then **Retry**.
+10. **Saved invoices** – Submit invoice › check page › Save (non-PO): it lists under *Saved, not sent* on the Submit invoice page and in My invoices › Saved, not sent, with "File kept". Open: the file and the values come back. Reminder e-mail after 30 days; removed after 60.
+11. **Duplicate check before creation** – Master Data › Create in Oracle runs the PAN / GSTIN / bank check again in Oracle itself; a new duplicate stops the creation and the duplicate table updates.
+
+## v46h – POs older than 2 years leave the portal; notices and reminders (Mitesh 01-Dec; Decision Log 3.36 v46h)
+
+1. **2-year limit** – a PO with a PO date more than 24 months ago (open or not) does not show: supplier My POs & GRNs, Submit invoice ("Not an open PO of yours…"), Purchase orders list and search (also by exact number), DK Requester's POs. Setting `po_months`.
+2. **Open bill exception** – a bill already in the portal on such a PO (draft, with AP, released, waiting for Oracle) still opens its PO and 3-way match; the PO still does not show in the lists. Once the bill is closed the PO goes.
+3. **Notices** (switch on: Masters › Settings › `po_reminders`, `ageNotice.enabled` true) – each morning after 09:00 IST: POs leaving within 30 days get the first notice, within 15 days the second: one e-mail per buyer, one consolidated e-mail per supplier on the portal, one summary per OU to AP Finance. Each notice once per PO.
+4. **Reapproval** (`reapproval.enabled`) – Mondays after 09:00 IST: one e-mail per buyer with their POs under revision for 7 days or more; AP Finance of the OU gets a copy when a supplier bill waits on one of them.
+5. **Closure** (`closure.enabled`; needs views v1.36a) – on the 1st after 09:00 IST: one e-mail per buyer with open POs of the last 24 months that are over 12 months old with no receipt for 12 months; AP Manager gets a count per buyer per OU. Nothing is ever sent about POs older than 24 months (v46h1).
+
+## v46i – colour, supplier reading screens, e-mail and invoice mailbox, lane rates, unit names, site Retry (Mitesh 02-Dec 18:42 "finalized"; Decision Log 3.40–3.42)
+
+Before: in `deploy\.env` add (values from IT; the secret only through the secure channel – type it yourself):
+`GRAPH_TENANT_ID=…`, `GRAPH_CLIENT_ID=…`, `GRAPH_CLIENT_SECRET=…`, `INTAKE_MAILBOX=aptestho@dorfketal.com`. Sending stays in the test mailbox on this PC (port 25 to the relay is open only for the UAT server).
+Oracle (EBS_TEST): package v3.5 (`Queries\DK_AP_Portal_Supplier_Pkg_v3.5.sql`, then I0, PK3, PK5 = 3.5).
+
+1. **Colour (3.40)** – sign-in page starts in #02B176; menu and top bar #02B176 with white labels; Sign in button unchanged.
+2. **Supplier upload (3.42 pts 3, 5)** – upload one or more invoices: each row shows "Reading…" with Check & submit greyed, then the button turns on; no reading panel, "Show the reading" or VERIFIED tags on the check page. A file that could not be read: the page asks to fill in the details.
+3. **Saved invoice without file (pt 2)** – open WTEXPCR260041 (saved 01-Dec): the page asks to attach the file again; after Replace file, **Read again** fills the fields. Or delete it and upload again.
+4. **Reading (pt 4)** – a digital PDF without e-invoice QR: invoice number, date, taxable, GST and total come from the PDF text (Indexer › Show the full reading › source PDF); AI still reads the lines. Disconnect the network for a minute while uploading: the row stays "Reading…" and the reading finishes once the network is back (tries again after 1, 3 and 6 minutes). Wowtruck0075: Dorf Ketal GSTIN / location = Taloja (bill-to PIN 410208), not left empty.
+5. **Unit names (pt 6)** – as AP Finance: messages, lists and cards show Taloja / Dadra / Dahej / Lote / Mundra, no OU numbers or Oracle request / site ids ("supplier … has rows only in Mundra, not in Dahej"). As Admin or Master Data the ids still show where they did.
+6. **What-changed note (pt 1)** – a supplier sees only the two supplier lines; a Dorf Ketal user sees the full note.
+7. **Lane rates (pt 8)** – agreement AG00000002 (Wowtruck; correct it first: Active, period, OU). A Wowtruck non-PO bill › Details › Lines › **Lanes (transport rate card)**: e.g. From Ambernath, To Hyderabad, Vehicle 16 MT, Carrier Gajanan Good, Trips 1 › Save lanes › Checks tab shows "Line 1 lane rate" PASS / WARN with the carrier's agreed rate. A supplier never sees the lane fields or these checks.
+8. **Foreign site Retry (pt 7)** – supplier 33807 (US): Master Data › the case › Retry: the log shows "Reloaded 1 corrected site(s)…" and then the site created; if Oracle rejects it again, the reason is shown (e.g. AP_INVALID_TCA_ERROR) with the unit name. Check with PK6 of the package script.
+9. **Invoice mailbox (3.41)** – Masters › Settings › `mail_intake`: enabled true (second user approves). Send a mail with an invoice PDF to aptestho@dorfketal.com. Administration › Oracle connection › Invoice mailbox › **Read now**: the mail shows "To the Indexer queue"; Intake › Indexer queue has a new EM item (source e-mail, created by "E-mail intake"); in Outlook the mail is in the folder "Processed". A mail without attachment goes to "Not an invoice". Read now again: nothing is read twice.
+10. **UAT allow-list (3.41)** – on the UAT server (relay open): Masters › Settings › `mail_allow_to` = ["your.name@dorfketal.com", …]. Mail to anyone else shows BLOCKED in the mail log and is not sent; an empty list sends nothing.
+
+## v46j – Indexer screen like Submit invoice, e-mail files, work-owner fix, sign-in colour (Mitesh 03-Dec 01:38 "finalized"; Decision Log 3.44)
+Install: unzip over D:\DKAP (keep deploy\.env), then `start-local.cmd` (or `start-local-oracle.cmd`). The image is rebuilt (two new mail packages from the npm registry); migration 050 runs by itself. No Oracle change: package v3.5, views v1.36a.
+1. Sign-in page: #02B176 for the left half, then the gradient to dark green and grey.
+2. Admin › Oracle connection › Oracle objects: views show **v1.36a – OK** (was "v1.36 – Older").
+3. Masters › Work owners: open a Mundra NONPO row, add the 1st / 2nd owner logins only, Save. *Waiting for approval* shows only the logins changed – **Bills stays NONPO**. A second AP Finance user approves without an error. Try to change a Mundra row to Bills = All while the PO row exists: refused at once with the reason.
+4. Intake › Indexer queue › add invoices: Came by shows **E-mail, Digital, Scanned**; no browser address list pops up over the fields. Under E-mail, add a mail saved from Outlook (.msg) or another mail program (.eml) with an invoice PDF attached: one item per attachment, From and Subject filled from the mail. Under Digital / Scanned an .eml / .msg is refused.
+5. Open an item whose supplier GSTIN belongs to one portal supplier: **1. Supplier – Linked by GSTIN** at the top (Change unlinks it and it is not linked again by itself), then the same screen as Submit invoice: the PDF shows inside the page, header with labels **AI – Check / From E-Invoice QR / Typed**, the key above the form, lines, references, checks, CONFIRM ticks (a ticked field shows **✓ Checked**); Submit creates the bill as before. Reject / Skip are below.
+6. An item with no portal supplier: Supplier card first (pick, or none), then the fields with the same labels, CONFIRM tick before **Confirm for AP & next**.
+7. Backup / restore between PCs: `restore-local.cmd` alone now works (it clears schema mx as well).
+
+## v47 – advances, GSTR-2B and GST hold (A1), reconciliation, Auditor, Stores contacts, viewer (Mitesh 03-Dec 19:12 "finalized - both together"; Decision Log 3.46–3.56, 3.58)
+Install: unzip over D:\DKAP (keep deploy\.env), then `start-local-oracle.cmd`. Migration 051 runs by itself. Oracle team first: views **v1.37** and package **v3.6** (INSTALL.md v47 line). Admin › Oracle connection then shows package 3.6 and views v1.37 – OK.
+1. Any bill with its invoice copy: **⇔ Wide view** gives the invoice about two thirds of the screen (Edge shows its tools as icons); the PDF opens fitted to the width; **⇤ Normal view** back. The choice is kept on every invoice page.
+2. Click the version at the bottom right, or My account › About the portal: **pop-up** over the page; close it and the page (and anything typed) is as it was. My account › **Portal colours** (the top-bar button is gone).
+3. Users: grant **AVP / VP Finance** and **AP Manager** (second Admin approves). Auditor: set Valid until first, then grant **Auditor** alone; sign in as the auditor: every page and Excel download, a yellow "view only" line, any change refused.
+4. New advance: **Supplier's invoice expected by** is required. For a supplier with an advance past its date (paid before the portal: payment date + 120 days), the checks show "Earlier advance overdue" and the route ends with the AP Manager and the AVP / VP Finance (both approve under Approvals › My approvals).
+5. A validated, unpaid bill of a supplier with open advances: My work › **Apply advances**; on the bill (Details) the card **Advances to apply** shows the advances with the suggested amount; **Apply … in Oracle** (package v3.6). Compare one application with a Workbench application on another invoice of the same supplier (package script AP1–AP4, incl. the TDS on the prepayment). Within 30 minutes the application shows **Confirmed in Oracle**. Or **Not now** with the reason.
+6. Advances › **Advance ageing & closing**: buckets, overdue advances, **Close…** (refund / write-off / debit note) → the AP Manager approves on the same page / My work.
+7. Users: grant **Tax team (GST)** to the Tax user. Invoices › **GSTR-2B match** › Upload: pick the DK GSTIN and month, attach the GSTR-2B Excel downloaded from the GST portal; results: In 2B / Amount differs / Not in 2B / ITC not available; tab **In 2B, no portal bill**.
+8. A bill not in 2B whose Oracle due date is within 5 days: My work › **GST not in 2B: hold the GST?** for the AP user who sent it. In the Invoice Workbench split the GST into its own instalment and hold it, then **Done: GST split and held in Oracle** – within 30 minutes the card shows that Oracle has the held instalment. (Or **Not held** with the reason.) After a later 2B has it: **release** task.
+9. A bill paid in full while not in 2B: e-mail to the AP user, the reporting manager (employee master) and the AP Manager; My work until the follow-up is recorded on the bill.
+10. Administration › **Portal ↔ Oracle reconciliation**: per unit and day, and the exceptions (stuck, Oracle error, amount differs, Oracle invoice of source DK_AP_PORTAL without a portal bill). The AP Managers get the exceptions at 09:00.
+11. Masters › **Stores contacts**: add Taloja with two owners; a GRN fix on a PO bill now goes to the 1st owner (2nd when the 1st is out of office). On a PO bill: **Flag to buyer** (GST rate / HSN / price) e-mails the PO buyer; My work until closed.
+12. Supplier: Payments shows a **GST** column (held / released); My advances shows **Invoice due by**.
+
+## v47a – advance application out of the portal (Mitesh 07-Dec 13:20 / 13:44 "finalized"; Decision Log 3.60)
+Install: unzip over D:\DKAP (keep deploy\.env), then start-local-oracle.cmd. Oracle: views v1.37 only – package v3.6 is **not** to be created (Admin › Oracle connection asks for package 3.5 and views v1.37). v47 steps 1–4 and 6–12 stay; step 5 becomes:
+5. A validated, unpaid bill of a supplier with open advances: My work › **Open advances: apply in Oracle** for the AP user who sent the bill. On the bill (Details) the card **Open advances of this supplier** lists them read-only with the suggested amount and order; there is no Apply button. Apply one in the Oracle Invoice Workbench (Actions › Apply / Unapply Prepayment): within 30 minutes the card shows it under **Applied in Oracle** and the My work item closes. Or press **Not needed** with the reason.
+
+## v47b – old advances in one weekly mail; V56 hourly (Mitesh 07-Dec 14:29 "finalized"; Decision Log 3.64)
+
+Views v1.37 are on EBS_TEST, so the portal now reads about 2,400 open prepayments, of which about 1,584 are more than 120 days old.
+
+1. Oracle connection page (last status runs): after the first status run the detail shows `open_prepayments: <count>`. The runs within the next hour show `open_prepayments: not due (every 60 minutes)`; the first run after an hour reads V56 again.
+2. Advances › Advance ageing & closing: the old advances appear in the buckets (most "Over 180 days"). The text under the page title says old advances are mailed once a week.
+3. Test mailbox (/dev/mail): on any day there is **no** "Advance overdue …" or "Dorf Ketal advance …" mail for an advance paid before the portal – to AP or to any supplier.
+4. On a Monday (or set Masters › Settings › advance_control › oldDigestWeekday to today's day: 0 Sunday … 6 Saturday, then wait for the next 10-minute run): each AP Manager gets one mail "Old advances past their date – <n> advance(s), ₹<total>", with totals per unit, the 25 largest suppliers and the CSV DK_old_advances_<date>.csv. It comes only once that day. Set oldDigestWeekday back to 1 afterwards.
+5. Raise a portal advance with an expected invoice date of today + 7 days on a test supplier: the "invoice due" reminder still goes to the requester and the supplier as in v47.
+
+## v47c – Retry of a site rejected in one unit and waiting in others (Mitesh 07-Dec 15:20 "finalized"; Decision Log 3.65)
+
+Before: package v3.7 created on EBS_TEST (PKG37_VALIDATION.xlsx: PK10 two rows, I0 VALID, PK11 = 3.7 (07-Dec-2026)).
+
+1. Administration › Oracle connection › Oracle objects for the portal: package 3.7, no warning.
+2. Vendor › foreign test supplier 33807 (SP00000004), status Oracle error at WAIT_SITES (HOUSTON (Taloja) AP_DUP_PARTY_SITE_NAME): press **Retry WAIT_SITES** once.
+3. The Oracle integration log shows "Reloaded 1 corrected site(s), corrected 3 waiting site(s) (4 on the address the supplier already has in another OU); SITES import request …", then one SITES import request per unit, then "Sites created: …" with HOUSTON for all five units, and the bank, registration and verify steps.
+4. Run `Queries\DK_AP_v47c_Site_Reload_Check_v1.0.sql` (read-only) and save SITE_RELOAD_CHECK.xlsx: RC3 shows HOUSTON in all 5 units on party site 5512195 / location 160565.
+5. If a unit is rejected again, do not press Retry a second time: save SITE_RELOAD_CHECK.xlsx and send it.
+
+## v47d – foreign bank by SWIFT, contact through Oracle's API (Mitesh 07-Dec 16:11 "finalized"; Decision Log 3.66)
+
+Before: package v3.8 created on EBS_TEST (PKG38_VALIDATION.xlsx: PK12 lists CREATE_VENDOR_CONTACT with the parameters and record fields named in the script, I0 VALID, PK13 = 3.8 (07-Dec-2026) and CREATE_CONTACT listed).
+
+1. Administration › Oracle connection › Oracle objects for the portal: package 3.8, no warning.
+2. Vendor › foreign test supplier 33807 (SP00000004), Oracle error at BANKS ("Parameter Country Code is required"): press **Retry BANKS** once.
+3. The Oracle integration log shows a CONTACT_API line "Contact created on HOUSTON (contact …)" (or WARN with Oracle's own message – the supplier still goes on), then for each of the 5 HOUSTON sites "Bank account assigned to the site (assignment …)" and the payment method, then REGS and VERIFY ("Active: supplier 33807").
+4. Run `Queries\DK_AP_v47d_Bank_Contact_Result_v1.0.sql` (read-only) and save BANK_CONTACT_RESULT.xlsx: BR1 one contact, BR2 one account on ICBKCNBJTZC / CN, BR3 five assignments.
+5. If BANKS fails again, do not press Retry a second time: save BANK_CONTACT_RESULT.xlsx and send it with the log line.
+
+## v47e – GSTR-2B consolidated report; invoice screen; Indexer Save (Mitesh 07-Dec 18:29 "finalized"; Decision Log 3.68)
+
+GSTR-2B (Invoices › GSTR-2B match, as a Tax team user):
+1. Upload › Dorf Ketal GSTIN: the list starts with "All Dorf Ketal GSTINs – consolidated report" and no longer shows the ISD GSTIN 27AAACD3819P3Z9 (Malad HO, GSTR-6A in v48). Pick All, the month field says "From the file".
+2. Upload `Process Documents\GSTR-2B Consolidated Report upto Oct-26.xlsx`: the message reads about "8224 row(s) read – 8224 new, 0 updated, 0 unchanged, 0 amended", GSTINs 24AAACD3819P2ZG, 24AAACD3819P3ZF, 26AAACD3819P1ZD, 27AAACD3819P1ZB (and the other 2B GSTINs, as the report is the entity's), months 2026-04 to 2026-10.
+3. Uploads tab: one row "Consolidated report" with those GSTINs, months and counts. Uploading the same file again is refused ("uploaded already").
+4. In 2B, no portal bill: credit notes (e.g. WT052670022 of July) show as Credit note, separate from the invoice WT052670022 of May; "Type in 2B" shows R / SEWOP / C / D and B2B / B2BA / CDN.
+5. Match results: a Wowtruck portal bill to Mundra SEZ without GST is "In 2B" when its number is in the file; it never gets a GST hold task.
+6. Next month: save the report "upto Nov" and upload it with All – only the November documents count as new; a changed document counts as updated.
+
+Invoice screen (supplier Submit invoice, or Indexer):
+7. Type a quantity or rate: the line Taxable and GST and the totals change at once, even when the checks take longer.
+8. A file read by both the PDF text and the AI (same invoice number / date), with the GSTINs of the master and amounts that add up: those fields show "✓ Verified" (no CONFIRM tick) and the check "Fields confirmed against the image" passes. Change the invoice number by hand: it needs the tick again.
+9. A freight bill (Wowtruck): under Supporting documents the required documents (LR, proof of delivery, e-way bill) each have "Shown on the invoice itself"; tick LR and POD: the two FAILs turn PASS ("Shown on the invoice itself (ticked)"). After submitting, the bill's Documents show them as "Shown on the invoice itself (ticked by …)".
+
+Indexer:
+10. Open WT112650584, tick fields, press Save: "Saved on this queue item …". The queue shows it as "Saved – in progress" (by you) and the new tile "Saved – in progress" counts it; "To index" no longer does.
+11. Open it again: the values and ticks are back. No new "Saved, not sent" copy is made (the two old copies from 07-Dec can be deleted from Submit invoice › Saved, not sent).
+
+## v47f – GSTR-2B link by hand and column bands; Indexer list = invoice screen (Mitesh 07-Dec 19:50 "Finalized"; Decision Log 3.69)
+
+GSTR-2B (Invoices › GSTR-2B match):
+1. Match results: above the column names there are three coloured bands – Result, Portal bill, GSTR-2B. The 2B side has its own Number, Date, Type (Invoice · R · B2B), Taxable, GST and 2B month. Download to Excel: the headings read "Portal bill – Taxable", "GSTR-2B – Taxable" and so on.
+2. As a Tax team user, on a bill "Not in 2B yet" or "Amount differs" press "Link to 2B…": the list shows 2B rows of the same Dorf Ketal GSTIN and supplier GSTIN that no bill has, closest amount and date first. Pick one, type the reason, Link. The result changes (e.g. "In 2B") and the note starts "Linked by hand by <you> – <reason>"; under the result it says "linked by hand".
+3. Press Match again: the link stays.
+4. In 2B, no portal bill: "Link to a bill…" on a row lists the portal bills of the same GSTINs not yet in 2B; linking works the same way. A 2B row already linked to one bill cannot be linked to a second ("unlink it there first").
+5. Unlink (reason required): the bill is matched again by the portal on its own. As an AP user the Link / Unlink buttons are not shown.
+6. Admin › Audit: GSTR2B_LINKED_BY_HAND and GSTR2B_UNLINKED with the reason.
+
+Indexer:
+7. After install, items still "To index" that were read before v47e show "Reading" for a minute or two, then come back (read once more).
+8. The queue: "Fields to check" and the "N fields" pill now match the invoice screen – fields from the QR, "✓ Verified" (PDF text and AI agree, GSTINs of the master, amounts that add up and match the lines) and ticks saved on the item are not counted. Wowtruck items that showed 7 fields each should show far fewer, often 0.
+9. A new item: the supplier shows as "Linked by GSTIN" in the queue as soon as the reading is done, before anyone opens it.
+10. Open an item: fields show "✓ Verified" (hover for the reason) or "✓ Checked (saved)". "Read again" (bottom, next to Skip for now) sends the file for one more reading; the supplier link and the saved values stay.
+11. GSTR-2B as second source: an item whose supplier's 2B (uploaded already) has the same invoice number, date and taxable value shows invoice number and date as "✓ Verified" – hover: "In GSTR-2B (supplier's filing)".
+
+
+## v47g – e-mail intake, pre-load, GSTR-6A, reconciliation, submit bar (Mitesh 08-Dec 14:40 "finalized. also include GSTR-6A"; Decision Log 3.70 – 3.73)
+
+Invoice screen:
+1. Submit a bill with a failing check: the bar at the bottom stays in view and lists the failed checks as links; "Show all" lists them; pressing one scrolls to the field (it flashes red).
+2. Indexer: open a queue item – the fields already ✓ Verified on the queue show ✓ Verified at once. Submit an item: no file error.
+
+GSTR-2B / 6A (Invoices › GSTR-2B match):
+3. Match results show Voucher no. and GL date, GST difference, Taxable difference (0.00 when matched) and Remarks; Link / Unlink are small buttons.
+4. Press an invoice number: the bill opens read-only (also for a Tax team user).
+5. Link: opens a full page with search and filters; Back returns to the results.
+6. Upload Process Documents\Consolidated_GSTR_6A_042026050055.csv with "All Dorf Ketal GSTINs": the upload shows layout GSTR6A; ISD bills (27AAACD3819P3Z9) are matched against it.
+
+Reconciliation:
+7. Admin › Settings: set portal_go_live (e.g. 2026-12-01). "Oracle invoice, no portal bill" lists only Oracle invoices created from that date. Debit / credit memos no longer show an amount difference only because of the sign.
+8. As AP Manager: "Mark as explained" on an exception, reason ≥ 5 characters; it moves to the Explained list; Undo brings it back. Admin › Audit: RECON_EXPLAINED.
+
+E-mail intake (needs the Oracle supplier copy – mirror on):
+9. Send an invoice by mail from a supplier in Oracle but not on the portal: the queue item shows the supplier as "Linked from Oracle" – no Master Data step.
+10. A supplier whose PAN is in Oracle but not this GSTIN: AP Finance sees "Add GST site" in My work, pre-filled from the invoice; Start sends the site for approval. The Indexer cannot start it.
+11. A supplier not in Oracle: AP Finance sees "Add supplier"; Start opens a supplier request (internal entry) with the invoice's details.
+12. An invoice from SBI (20164) or another excluded payee: no task; the note says it is excluded from automatic linking.
+13. An invoice with a Udyam number: the bill shows MSME and the 45-day date; an MSME master update task opens if the master is not MSME.
+
+Pre-load and set-up:
+14. Admin › Supplier pre-load: upload the RS7 output (column SUPPLIER_NUMBER). The plan shows load / excluded / not active / already. A second Admin approves: the reference records are made.
+15. Admin › Approval set-up check: the list of gaps per unit ("Stops approvals" first).
+
+## v47h – blank invoice screen fixed, Back to the list, Link column, Unsaved changes, sanction summary, user tabs (Mitesh 08-Dec 16:23 "finalized"; Decision Log 3.75 / 3.76)
+
+1. Intake › Indexer queue: open a "Saved – in progress" item – the invoice screen shows (no blank page). Submit invoice opens the same screen.
+2. GSTR-2B match › Match results: filter or scroll, press an invoice number, then "← GSTR-2B match": you are back on Match results with the same filters and scroll. Same from My work, Bills and My approvals.
+3. GSTR-2B Match results as Tax team: Link / Unlink is the third column and stays in view while scrolling right. Same on "In 2B, no portal bill".
+4. Purchase orders (or any list): type in the search, change a filter or the date range, then go to another page – no "Unsaved changes" pop-up. Start typing in a form (e.g. Submit invoice) and leave – the pop-up still comes.
+5. Vendor › Sanction screening: the four tiles at the top – last re-screen (date and time), suppliers screened, new possible matches, next re-screen (Monday) with the last download. Under Lists, "Screening runs" lists past runs.
+6. Administration › Users and roles: tabs "Dorf Ketal users (n)" and "Supplier users (n)"; Add user only on the first; the supplier tab shows supplier, number, request and its status.
+
+## v47i – faster Submit, Pending with, Next for approval, Sending to Oracle card, TDS of the site (Mitesh 08-Dec 18:09 "finalized"; Decision Log 3.78 / 3.79)
+
+1. Submit a bill with Dorf Ketal references (Indexer or Submit invoice): it is saved within about 30 seconds even when Oracle is slow; the button counts the seconds. If Oracle took longer, the checks show "still being checked" and, once Oracle answers, the real result (Admin › Audit: INVOICE_REFS_CHECKED_LATE). Server log: SUBMIT_TIMING with the time of each step.
+2. Bills / AP review queue / My approvals: column "Pending with" (person, stage, since). Open a bill: "Pending with" under Status. As a supplier: no names, no routing, no agreement or TDS notes.
+3. As an approver with two bills waiting: Approve the first – "Next for approval (1 left) →" opens the second; "Back to the list" returns.
+4. Home (AP Finance): card "Sending to Oracle"; send a bill, the queued number and next batch time show; "Oracle errors" / "in Oracle today" open Bills filtered.
+5. A Wowtruck bill (agreement not Active): the checks show "No Active agreement … the rate is not checked"; the agreement in draft is named.
+6. Accounting & tax › TDS: "Oracle will deduct SEC. 194(C) at …% ≈ ₹…" with the lower-deduction certificate when there is one. Pick a site whose section does not fit the lines (e.g. a 194(J) site on a freight bill): a TDS check row appears, and Send asks for a reason (Admin › Audit: INVOICE_TDS_CONFIRMED). After validation, the applied rate is compared with the site's rate.
+7. Refresh on a bill being sent: "Refreshing…", then "Updated hh:mm:ss"; a changed status flashes.
+8. After installing: the "what changed" note lists v47i only; the version shows at the bottom of the left menu, not over the Submit bar.

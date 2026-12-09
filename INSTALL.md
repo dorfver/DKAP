@@ -17,13 +17,34 @@ The portal database is PostgreSQL 16, which runs in its own container on the sam
 ## 2. First install
 ```bash
 unzip DK_AP_Portal_R1.zip -d /opt/dkap && cd /opt/dkap/deploy
-cp .env.example .env && chmod 600 .env      # fill BASE_URL, DB_PASSWORD, SMTP_*; UAT keeps ADMIN_WITH_FINANCE=true
-docker compose build                         # builds image dkap-portal:r1
-docker compose up -d                         # starts db + app; app applies database changes at start
+cp .env.example .env && chmod 600 .env      # fill BASE_URL, DB_PASSWORD, SMTP_*; UAT keeps ADMIN_WITH_FINANCE=true (APP_DB_PASSWORD, PG_LOG_DIR: empty until go-live)
+docker compose build                         # builds dkap-portal:r1 and dkap-db:16-pgaudit
+docker compose up -d                         # db, then migrate (database changes), then app
 docker compose logs -f app                   # wait for "Server listening"
 curl -s http://127.0.0.1:8080/api/health     # {"ok":true,"env":"uat"}
 ```
-Use only letters and digits in `DB_PASSWORD`, or URL-encode it, because it goes inside `DATABASE_URL`.
+Use only letters and digits in `DB_PASSWORD` and `APP_DB_PASSWORD`, or URL-encode them, because they go inside `DATABASE_URL`.
+
+### 2a. Database logins and the database log (v45, ITGC B1) – switched on at go-live
+**Until go-live (Mitesh 30-Nov-2026, Decision Log 3.30):** one database password (`DB_PASSWORD`) for the migrations and the portal;
+no `dkap_app` login, no server log folder (the database log stays in the Docker volume `dkap_pglog`). The portal's own audit trail
+is unchanged: hash-chained (Audit page › Verify audit trail), audit rows cannot be changed or deleted, no hard deletes, field change log.
+**At go-live** (PROD Cutover checklist): IT sets `APP_DB_PASSWORD` and `PG_LOG_DIR` in `.env`, creates the log folder
+(`sudo mkdir -p /var/log/dkap-pg && sudo chown 70:70 /var/log/dkap-pg && sudo chmod 750 /var/log/dkap-pg`), changes the app's
+`DATABASE_URL` in `docker-compose.yml` to `postgres://dkap_app:${APP_DB_PASSWORD}@db:5432/dkap` and runs `docker compose up -d`.
+From then on the table below applies.
+
+| Login | Who holds the password | Used by | Can do |
+|---|---|---|---|
+| `dkap` (owner, `DB_PASSWORD`) | IT only, in the password safe | the `migrate` step at each start; backups | everything (design changes) |
+| `dkap_app` (`APP_DB_PASSWORD`) | IT; given only to the `app` container | the portal | read and write data; cannot change the table design, cannot change or delete audit rows, cannot truncate |
+| `dkap_readonly` (`READONLY_DB_PASSWORD`, optional) | IT; issued on request | reports, auditor extracts | read only; no sign-in tokens or password history |
+
+- The `migrate` step sets the `dkap_app` / `dkap_readonly` passwords from `.env` every start, so a password is changed by editing `.env` and running `docker compose up -d`.
+- The `app` container never receives `DB_PASSWORD`. Nobody from the AP team holds the owner password.
+- pgaudit writes design changes, role changes and any data change made directly in the database (not through the portal) to the database log in `PG_LOG_DIR` (default `/var/log/dkap-pg`, one file per day). The portal's own changes are not repeated there; they are in the portal audit trail, which is hash-chained (Audit page › Verify audit trail).
+- IT keeps the log files for at least 8 years (same as the books) and copies them to the company backup with the database dumps.
+- Upgrading an existing UAT from v44b or earlier: add `APP_DB_PASSWORD` and `PG_LOG_DIR` to `.env`, create the log folder as above, then `docker compose build && docker compose up -d`. The data volume is used as it is (same PostgreSQL 16 Alpine base).
 
 ## 3. Load the starting data and the first users (once)
 UAT (decided 19-Nov): two people, each Admin + AP Finance (needs `ADMIN_WITH_FINANCE=true` in `.env`):
@@ -60,7 +81,7 @@ A failed run is shown on that page with the Oracle error and is retried at the n
 
 ## 3c. Supplier onboarding (from package v17)
 - Add `DATA_KEY=` to `deploy/.env` (generate once with `openssl rand -base64 32`; keep it in the password safe, never change it). It encrypts supplier bank account numbers in the portal database. Without it, saving a supplier bank account fails with "DATA_KEY is not set".
-- The proxy must accept uploads up to 10 MB (`client_max_body_size 10m`; supplier documents are up to 3 MB each, setting supplier_doc_max_mb).
+- The proxy must accept uploads up to 45 MB (`client_max_body_size 45m`; supplier documents are up to 3 MB each, setting supplier_doc_max_mb; agreements up to 30 MB from v46g).
 - Duplicate checks read V11 / V12 / V13 (read-only).
 - Creating approved suppliers in Oracle (from v22): there is no on/off setting. It needs the Oracle connection (step 3b) and the package `XXDK_AP_PORTAL_PKG` from Queries\DK_AP_Portal_Supplier_Pkg_v1.6.sql (spec and body VALID, EXECUTE granted to XXDK_PORTAL).
   1. AP Finance approves the request (the inviter plus one other AP Finance user).
@@ -74,12 +95,39 @@ A failed run is shown on that page with the Oracle error and is retried at the n
 - Lists: Oracle connection › Run now on "Lists of values" loads the purchase GST rates per OU (view V16) into the gst_rate list; until then the Taloja rates from the pre-checks are used.
 - Settings: invoice_payment_method (DK_ELEC_METHOD), invoice_round_off_account (per OU), invoice_max_age_days (180), oracle_invoice_poll_seconds (30).
 
+## 3e. PO bills and PO copies (v46, Decision Log 3.24 / 3.25)
+- Oracle: views **v1.31** (Queries\DK_AP_Portal_Oracle_Views_v1.31.sql, PART v1.31: V09 / V10 re-created with more columns, V36–V39 new) and package **v3.1** (Queries\DK_AP_Portal_Supplier_Pkg_v3.1.sql = v3.0 + `submit_po_print` / `po_print_url`). v3.1 replaces v3.0; create v3.1 directly if v3.0 was never created.
+- Oracle: add the PO print programs to the request group of **each DK_AP_PORTAL Payables responsibility**: DK Dadra PO Print (DKCIPOPRINT), DK Taloja PO Print (DKCPOTLJ), DK Dahej PO Print (DKCPODHJ), DK Mundra PO Print (DKCPOMUNDRA), DK Dahej PO Print- Engg (DKCPODHJ_ENGG), DK Taloja PO Print- Engg (DKCPOIND_ENGG). Without this the print request is refused and the copy goes to My work after 3 tries.
+- Network: the portal server must reach the **EBS web tier** (EBS_TEST: dkoracledev port 8010) over HTTP(S) to download the printed PDF from the view-output link. If the server reaches it by another name, set `ORACLE_WEB_URL` in `deploy/.env` (e.g. `http://dkoracledev:8010`).
+- Settings (Masters › Settings, maker-checker): `po_contacts` (Stores e-mail per OU, Tax e-mail, buyer fallback), `portal_go_live` (YYYY-MM-DD; ERS invoices before it are never claimed), `po_match` (scores, tolerances, alert days), `po_copy` (on/off, every 15 minutes, 3 tries, e-mail with the PDF).
+- Jobs: PO bills read-back every 5 minutes; PO copies every `po_copy.intervalMinutes`. Both run only when Oracle is configured, one server at a time.
+- v46f: migration 045; the version comes from `release.json` and the build time is set by the Docker build. **At go-live:** Masters › Settings › `portal_display` = `{"showBuildTime":false,"envLabel":""}` (UAT: envLabel `UAT`).
+- v46g: migration 046 and **views v1.35** (run `DK_AP_Portal_Oracle_Views_v1.35.sql` before or with this release; until then the screens keep reading Oracle live). The portal copy of Oracle data (schema `mx`; about 50,000 POs and 27,000 supplier sites on PROD) loads at 01:00 IST the first night (or Admin › Oracle connection › Full load now); settings `oracle_copy`, `agreement_doc_max_mb`, `draft_keep`. If a reverse proxy is put in front of the portal later, its upload limit must allow 45 MB (agreements).
+- v46i (Decision Log 3.40–3.42): migration 049 runs by itself. Oracle: package **v3.5** (`Queries\DK_AP_Portal_Supplier_Pkg_v3.5.sql`, spec + body as APPS; I0, PK3, PK5 – new `reload_sites`, reject reasons from AP_SUPPLIER_INT_REJECTIONS); without it everything works except Retry of a rejected supplier site. **E-mail (UAT):** `SMTP_HOST=172.25.25.188`, `SMTP_PORT=25`, no user / password, `SMTP_FROM=aptest.portal@dorfketal.com`, `SMTP_TLS=try` (off / try / verify), `MAIL_LOG_ONLY=false`; outside PROD real mail goes only to the addresses in Masters › Settings › `mail_allow_to` (empty = nothing is sent; others are kept as BLOCKED in the mail log). **Invoice mailbox (D30):** `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET` (secure channel only), `INTAKE_MAILBOX=aptestho@dorfketal.com`; outbound HTTPS to login.microsoftonline.com and graph.microsoft.com; then Masters › Settings › `mail_intake` enabled true (secretExpires = the secret's expiry, Admin is warned 30 days before); Administration › Oracle connection › Invoice mailbox › Read now. The nightly Lists of values run now also loads the PIN code and town of each Dorf Ketal location (V49) for the bill-to matching.
+- v47a (Decision Log 3.60, Mitesh 07-Dec): advance application through the portal removed (phase 2). **Oracle: package stays v3.5 – do not create v3.6**; views **v1.37** still needed. No migration, no .env change. Install v47a directly (it contains v47).
+- v47b (Decision Log 3.64, Mitesh 07-Dec 14:29): weekly consolidated mail of old advances to the AP Managers instead of mails one by one; open advances (V56) read once an hour. Migration **052_v47b.sql** (runs by itself: settings advance_control.oldDigestWeekday = 1 Monday, oracle_open_prepay_minutes = 60). Oracle: package v3.6 (on EBS_TEST, also for PROD, 3.63) and views v1.37 (on EBS_TEST since 07-Dec). No .env change. Install v47b directly (it contains v47 and v47a).
+- v47c (Decision Log 3.65, Mitesh 07-Dec 15:20): Retry of a rejected supplier site also corrects the units still waiting with the old address and reuses the address the supplier already has in Oracle. **Oracle: package v3.7** (`Queries\DK_AP_Portal_Supplier_Pkg_v3.7.sql`: PK10, PART 1, I0, PK11 → PKG37_VALIDATION.xlsx) – replaces v3.6 on EBS_TEST and is the version for PROD. No migration, no .env change. Install v47c directly (it contains v47 – v47b).
+- v47d (Decision Log 3.66, Mitesh 07-Dec 16:11): foreign bank by SWIFT in BRANCH_NUMBER with the bank's home country; contact through Oracle's contact API when the import rejects it without a reason. **Oracle: package v3.8** (`Queries\DK_AP_Portal_Supplier_Pkg_v3.8.sql`: PK12, PART 1, I0, PK13 → PKG38_VALIDATION.xlsx) – replaces v3.7 on EBS_TEST and is the version for PROD. No migration, no .env change. Install v47d directly (it contains v47 – v47c).
+- v47e (Decision Log 3.68, Mitesh 07-Dec 18:29): GSTR-2B consolidated report, invoice screen speed and two-source verification, "shown on the invoice" tick for required documents, Indexer Save on the queue item. Migration **053_v47e.sql** (runs by itself: GSTR-2B document key and upload coverage, index_item saved columns, setting gstr2b.excludeGstins = the ISD GSTIN). Oracle unchanged (package v3.8, views v1.37). No .env change. Install v47e directly (it contains v47 – v47d).
+- v47f (Decision Log 3.69, Mitesh 07-Dec 19:50): GSTR-2B link by hand (Tax team), column bands, Indexer list count = invoice screen, AI values kept with each reading, Read again, GSTR-2B as second source. Migration **054_v47f.sql** (runs by itself: gst_match manual-link columns, doc_reading ai_result / reread_note; queue items still to index that were read before v47e are put back for one more reading – each uses the AI once, so a large queue takes some minutes and a small AI cost). Oracle unchanged (package v3.8, views v1.37). No .env change. Install v47f directly (it contains v47 – v47e).
+- v47g (Decision Log 3.70 – 3.73, Mitesh 08-Dec 14:40): e-mail intake from suppliers not on the portal (Oracle look-up, AP Finance tasks), supplier pre-load with two-Admin approval, Udyam → MSME, GSTR-6A, GSTR-2B voucher / GL date / differences, reconciliation sign and go-live, Mark as explained, submit bar, approval set-up check, search panels. Migration **055_v47g.sql** (runs by itself: recon_explained, intake_supplier_task, supplier_preload, setting supplier_preload with the exclusions, return_type on 2B rows). Set **portal_go_live** (Admin › Settings) before the reconciliation is used in UAT. The pre-load needs the nightly Oracle copy of suppliers (mx.sup_v, already in the mirror). Oracle unchanged (package v3.8, views v1.37). No .env change. Install v47g directly (it contains v47 – v47f).
+- v47h (Decision Log 3.75 / 3.76, Mitesh 08-Dec 16:23): blank invoice screen of v47g fixed; Back returns to the page the bill was opened from; GSTR-2B Link column frozen; Unsaved changes only for data entry; Sanction screening summary and runs; Users and roles in two tabs. **No migration**, no .env change, Oracle unchanged (package v3.8, views v1.37). Install v47h directly (it contains v47 – v47g). For developers: `web` build now runs a hooks check first (`npm run lint`), and `server/test/ui-smoke.ts` opens every page in headless Chrome before a release.
+- v47i (Decision Log 3.78 / 3.79, Mitesh 08-Dec 18:09): Submit time limits and mail after the save, Pending with, Next for approval, Sending to Oracle card, Agreement row, TDS of the site with AP confirmation, Refresh feedback, update note since last seen, version line in the left menu. **No migration**, no .env change, **no package change** (npm ci stays cached), Oracle unchanged (package v3.8, views v1.37). The mail relay now times out after 15 s / 30 s instead of 2 / 10 minutes. Install v47i directly (it contains v47 – v47h).
+- v47j (Decision Log 3.82, Mitesh 08-Dec 20:39): outside PROD the bootstrap command adds the bootstrap users to `mail_allow_to` before it e-mails their set-password links (printed: "Added to the UAT mail list …"; audit MAIL_ALLOW_ADDED). In PROD the list is not used and nothing is added. No migration, no .env change, no package change. Install v47j directly (it contains v47 – v47i).
+- v47 (Decision Log 3.46–3.56, 3.58): migration 051 runs by itself. **Oracle:** package **v3.6** (`Queries\DK_AP_Portal_Supplier_Pkg_v3.6.sql`: PK7 first, then spec + body as APPS; I0, PK8, PK9; then the EBS_TEST comparison AP1–AP4 – new `apply_prepay`) and views **v1.37** (`Queries\DK_AP_Portal_Oracle_Views_v1.37.sql`: V54 payment schedules, V55 prepayment applications, V56 open prepayments; VA60–VA63 as XXDK_PORTAL). Without v3.6 an advance becomes an "Apply in Oracle" task; without v1.37 the GST hold read-back, the advance list on a bill and the application read-back stay empty. No new .env setting. New settings (Masters › Settings): `advance_control`, `gstr2b`, `recon`. New roles to grant (two Admins): **Tax team (GST)** for the 2B upload, **AVP / VP Finance**, **Auditor** (only with Valid until). Masters › **Stores contacts** to fill per OU / location.
+- v46j: migration 050 (index_item.supplier_by); two npm packages for e-mail files (mailparser, @kenjiuno/msgreader) are fetched while building from registry.npmjs.org as before. No Oracle change (package v3.5, views v1.36a). No new .env setting.
+- v46h: migration 047 and **views v1.36a** (`DK_AP_Portal_Oracle_Views_v1.36a.sql`, needed only for the monthly closure reminder; v46h1 adds migration 048). POs older than `po_months` (24) from the PO date are not shown. **At go-live:** Masters › Settings › `po_reminders` – set `ageNotice.enabled`, `reapproval.enabled` and `closure.enabled` to true.
+- v46e: package **v3.4a** (`DK_AP_Portal_Supplier_Pkg_v3.4a.sql`, spec + body as APPS; I0, PK3, PK5) and the one-time `DK_AP_Portal_View_Comments_v1.0.sql`; Admin › Oracle connection shows whether Oracle has the package and views this portal needs. Migration 044 runs by itself. Bills sent by AP go in a batch per OU every 15 minutes (setting `oracle_batch`); without v3.4 in Oracle they go one by one.
+- v46d: pre-check **DK_AP_v46d_PO_Address_PreCheck_v1.0.sql**, then views **v1.34** (PART v1.34: V48 PO_PARTY_V, V49 LOCATION_V; VA50–VA51 as XXDK_PORTAL). Migration 043 runs by itself. PO copies: a print already submitted is collected every minute; the bill read-back and the copies run separately.
+- v46b: views **v1.33** (PART v1.33 only, then VA45–VA49 as XXDK_PORTAL), package **v3.2** (REFERENCE_1 / 2 left empty), setting po_contacts.qc per OU. Migration 042 runs by itself.
+- v46a: views **v1.32** (Queries\DK_AP_Portal_Oracle_Views_v1.32.sql: PC37–PC40, PART v1.32 – V09 / V10 re-created, V40–V44 new – then VA40–VA44 as XXDK_PORTAL). Setting `po_attachment_supplier_categories` (default `["To Supplier"]`). Migration 041 runs by itself at start-up.
+
 ## 4. Reverse proxy (example, nginx)
 ```nginx
 server {
   listen 443 ssl; server_name <uat address>;
   ssl_certificate /etc/ssl/dkap.crt; ssl_certificate_key /etc/ssl/dkap.key;
-  client_max_body_size 10m;
+  client_max_body_size 45m;     # 30 MB agreements (v46g)
   location / { proxy_pass http://127.0.0.1:8080; proxy_set_header Host $host;
                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto https; }
 }
@@ -100,14 +148,16 @@ RELEASE=r<n> docker compose build && RELEASE=r<n> docker compose up -d
 Database changes are applied once at start (table `schema_migration`). To roll back, start the previous image tag and restore the backup taken before the upgrade.
 
 Without internet on the server (no access to Docker Hub and the npm registry), build on a machine that has it – Mitesh's PC already has Docker Desktop – then copy the images across:
-`docker save dkap-portal:r1 postgres:16-alpine | gzip > dkap_r1_images.tar.gz`, then on the server run `docker load < dkap_r1_images.tar.gz`.
+`docker save dkap-portal:r1 dkap-db:16-pgaudit | gzip > dkap_r1_images.tar.gz`, then on the server run `docker load < dkap_r1_images.tar.gz`.
 
 ## 7. Security settings in this release (TSD s.4, D36)
 - Password: at least 12 characters, three character kinds, not the user ID, not one of the last 5; changed every 90 days.
 - Login code: 6 digits, e-mailed, valid 10 minutes, 5 tries.
 - Lock for 15 minutes after 5 wrong passwords; sign-out after 30 minutes idle; accounts not used for 90 days are disabled (checked every hour).
 - Approvals: role grants need a second Admin; every master or setting change needs a second AP Finance user (D36, 19-Nov). Admin cannot also hold AP Finance, Approver or Master Data; in UAT only, `ADMIN_WITH_FINANCE=true` allows Admin + AP Finance (19-Nov). The setting is ignored when `APP_ENV=prod`. Users, roles and the audit trail are visible to Admin only.
-- Every sign-in, change and approval is written to the audit trail with before and after values.
+- Every sign-in, change and approval is written to the audit trail with before and after values. From v45 every field change on bills, suppliers, masters and settings is also recorded by the database itself (old → new, who, from which address).
+- From v45 the audit trail cannot be changed or deleted, and each row is sealed into a SHA-256 chain within about 20 seconds; Admin can verify the chain on the Audit page. Bills, suppliers, masters and settings are never deleted, only cancelled, ended or made inactive.
+- Every record carries one reference: two letters + 8 digits (IN bills and notes, SP supplier registrations, BC bank changes, DC documents, …). Older numbers stay searchable as the former reference and are what Oracle already holds.
 - The values are settings in the portal (Masters › Settings), changed with second-user approval.
 - Login codes and links are never stored in the mail log when real e-mail is on (`MAIL_LOG_ONLY=false`).
 

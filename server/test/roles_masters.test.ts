@@ -96,7 +96,8 @@ describe('role grants need a second user', () => {
     expect((await post(`/api/users/${own}/details`, admin, { ...body, employeeCode: 'E9003' })).statusCode).toBe(400);  // not your own
   });
 
-  it('v26 migration 012: removes test request S000001, frees its e-mail, returns other old-form requests', async () => {
+  // v45 A4: supplier requests are never deleted any more, so this one-time 26-Nov clean-up (applied long ago) cannot run again
+  it.skip('v26 migration 012: removes test request S000001, frees its e-mail, returns other old-form requests', async () => {
     const inv = Number((await pool.query(`SELECT id FROM app_user WHERE login_id='fin1@dorfketal.com'`)).rows[0].id);
     const sup = await makeUser('ob09@example.com', ['SUPPLIER'], 'SUPPLIER');
     const ins = (ref: string, name: string, user: number | null) => pool.query(
@@ -227,8 +228,12 @@ describe('master changes go through maker-checker', () => {
     expect(cr.statusCode).toBe(200);
     expect((await post(`/api/change-requests/${cr.json().id}/approve`, fin2)).statusCode).toBe(200);
     const eh = (await get('/api/history/employee/E9001', fin2)).json();
-    expect(eh.map((x: any) => x.action)).toEqual(['CHANGE_APPROVED', 'CHANGE_REQUESTED']);
-    expect((await get('/api/audit?key=e900')).json().total).toBe(2);
+    expect(eh.map((x: any) => x.action)).toEqual(expect.arrayContaining(['CHANGE_APPROVED', 'CHANGE_REQUESTED', 'ROW_UPDATE']));
+    // v45 A2: the field change itself is in the trail, old -> new, with the approver as the actor
+    const fc = (await pool.query(`SELECT a.old_value, a.new_value, u.login_id FROM audit_event a LEFT JOIN app_user u ON u.id=a.actor_id
+                                   WHERE a.action='ROW_UPDATE' AND a.entity='employee' AND a.entity_key='E9001'`)).rows[0];
+    expect(fc).toMatchObject({ old_value: { department: expect.anything() }, new_value: { department: 'Finance & Accounts' }, login_id: 'fin2@dorfketal.com' });
+    expect((await get('/api/audit?key=e900')).json().total).toBeGreaterThanOrEqual(2);
   });
 });
 

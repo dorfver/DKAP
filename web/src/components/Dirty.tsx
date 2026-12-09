@@ -6,7 +6,9 @@ export const isDirty = () => dirty;
 export const setDirty = (v: boolean) => { dirty = v; };
 const counts = (t: EventTarget | null) => {
   const el = t as HTMLElement | null;
-  return !!el?.closest && !!el.closest('#main') && !el.closest('.filters, [data-nodirty], .head, .crumb');
+  // v47h (3.75 point 4): search panels, table tool bars (date range, advanced filter, saved views, columns), column filters,
+  // pager and tabs never count - only data entry does
+  return !!el?.closest && !!el.closest('#main') && !el.closest('.filters, [data-nodirty], .head, .crumb, .searchpanel, .dt-bar, .dt-panel, .dt-f, .dt-pager, .toolbar, .fbar, [role=tablist]');
 };
 let installed = false;
 export function installDirtyTracking() {

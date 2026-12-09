@@ -3,7 +3,7 @@
 // AI service status and the call log (AI3) are for AP Finance and Admin.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { pool } from '../db.js';
+import { pool, settingNum } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { hasRole, requireUser } from '../lib/auth.js';
 import { readFile } from './invoices.js';
@@ -11,11 +11,11 @@ import { aiSettings, monthSpend } from '../lib/reader/reader.js';
 import { XLSX_MIME } from '../lib/reader/sheet.js';
 import { createHash } from 'node:crypto';
 
-async function readXlsx(file: any) {
+async function readXlsx(file: any, max: number) {
   const name = String(file?.fileName ?? '').trim().slice(0, 200);
   const buf = Buffer.from(String(file?.base64 ?? ''), 'base64');
   if (!name || buf.length < 100) throw Object.assign(new Error('Attach the file'), { statusCode: 400 });
-  if (buf.length > 20 * 1024 * 1024) throw Object.assign(new Error('The file is larger than 20 MB'), { statusCode: 400 });
+  if (buf.length > max * 1024 * 1024) throw Object.assign(new Error(`The file is larger than ${max} MB – split it or save it as a smaller file`), { statusCode: 400 });
   if (buf.subarray(0, 4).toString('hex') !== '504b0304') throw Object.assign(new Error('The file content is not a real .xlsx'), { statusCode: 400 });
   return { fileName: name, mime: XLSX_MIME, buf, sha: createHash('sha256').update(buf).digest('hex') };
 }
@@ -44,13 +44,16 @@ export function readingView(r: any) {
 }
 
 export default async function readingRoutes(app: FastifyInstance) {
-  app.post('/api/reading', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE'), bodyLimit: 20 * 1024 * 1024 }, async (req, reply) => {
+  app.post('/api/reading', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE'), bodyLimit: 45 * 1024 * 1024 }, async (req, reply) => {
     const p = body.safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: 'Attach a PDF, JPG or PNG file (agreements: also .xlsx)' });
     if (p.data.purpose === 'AGREEMENT' && !hasRole(req.user, 'AP_FINANCE')) return reply.code(403).send({ error: 'Your role does not allow this' });
     // agreements may also be a spreadsheet rate contract (Rego, Wowtruck)
     const isX = p.data.purpose === 'AGREEMENT' && p.data.file?.mime === XLSX_MIME;
-    const f = isX ? await readXlsx(p.data.file) : await readFile(p.data.file);
+    // v46g point 3: agreement files up to agreement_doc_max_mb (30); a 30 MB file is about 40 MB as base64, hence the 45 MB body limit.
+    // Invoices keep supplier_doc_max_mb, checked in readFile.
+    const isA = p.data.purpose === 'AGREEMENT';
+    const f = isX ? await readXlsx(p.data.file, await settingNum(pool, 'agreement_doc_max_mb')) : await readFile(p.data.file, isA ? 'agreement_doc_max_mb' : 'supplier_doc_max_mb');
     const caseId = (await pool.query('SELECT id FROM supplier_case WHERE app_user_id=$1', [me(req)])).rows[0]?.id ?? null;
     const id = Number((await pool.query(`INSERT INTO doc_reading(purpose, owner_id, case_id, file_name, mime, size_bytes, sha256, content)
                                           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,

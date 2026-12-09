@@ -1,5 +1,6 @@
 // Release 2 part 1: what the portal reads from Oracle and keeps as copies (TSD s.7).
 // All Oracle access is SELECT on the XXDK_AP_PORTAL_* views (Queries\DK_AP_Portal_Oracle_Views_v1.24.sql).
+import { ouName, ouNames } from '../lib/ou.js';
 import { pool, settingNum, tx } from '../db.js';
 import { audit } from './audit.js';
 import { oracle, type Row } from './oracle.js';
@@ -149,10 +150,21 @@ export async function refreshLov(): Promise<JobResult> {
         WHERE (inactive_date IS NULL OR inactive_date > SYSDATE) AND org_id IN (722, 102, 1193, 1499, 1801)`);
     for (const r of sup) {
       add('oracle_supplier', String(r.supplier_number), String(r.vendor_name), { vendorId: Number(r.vendor_id) });
-      add('oracle_site', String(r.vendor_site_id), `${r.vendor_site_code} · OU ${r.org_id}`,
+      add('oracle_site', String(r.vendor_site_id), `${r.vendor_site_code} · ${ouName(r.org_id)}`,
         { orgId: Number(r.org_id), siteCode: r.vendor_site_code, tds: r.tds_section ?? null, supplierNumber: String(r.supplier_number) }, String(r.supplier_number));
     }
   } catch (e) { detail.suppliers = `not read: ${(e as Error).message.slice(0, 120)}`; }
+  // v46i (3.41 pt 5, 3.42 pt 4): PIN code and town of each Dorf Ketal location (V49, views v1.34) - the reader matches the bill-to address
+  try {
+    const locIds = (await pool.query(`SELECT DISTINCT location_id FROM ou_location WHERE location_id IS NOT NULL`)).rows.map(x => Number(x.location_id));
+    if (locIds.length) {
+      const addr = await ora.select(`SELECT location_id, address_line_1, address_line_2, town_or_city, postal_code FROM apps.xxdk_ap_portal_location_v
+                                      WHERE location_id IN (${locIds.map((_, i) => `:l${i}`).join(',')})`, Object.fromEntries(locIds.map((v, i) => [`l${i}`, v])));
+      for (const a of addr) await pool.query(`UPDATE ou_location SET postal_code=$2, town=$3, address=$4 WHERE location_id=$1`,
+        [Number(a.location_id), a.postal_code ? String(a.postal_code).replace(/\s/g, '') : null, a.town_or_city ?? null, [a.address_line_1, a.address_line_2].filter(Boolean).join(', ') || null]);
+      detail.location_addresses = addr.length;
+    }
+  } catch (e) { detail.location_addresses = `not read: ${(e as Error).message.slice(0, 120)}`; }
   const kept: string[] = [];
   for (const [set, rows] of sets) {
     const unique = [...new Map(rows.map(r => [r.code, r])).values()];
@@ -277,10 +289,58 @@ export async function syncStatus(): Promise<JobResult> {
     })));
   await setWatermark('payment', [], 'x', started);
 
+  // v47 (views v1.37): payment schedules (GST hold A1), prepayment applications and open prepayments (advances).
+  // Until v1.37 is run in Oracle these reads are skipped and the job carries on.
+  const v47 = await syncV47(ora).catch(e => ({ rows: 0, detail: { v47: `not read: ${String((e as Error).message).slice(0, 160)}` } as Record<string, unknown> }));
+
   return {
-    rowsRead: inv.length + holds.length + pays.length,
-    detail: { invoices: inv.length, holds: holds.length, payments: pays.length },
+    rowsRead: inv.length + holds.length + pays.length + v47.rows,
+    detail: { invoices: inv.length, holds: holds.length, payments: pays.length, ...v47.detail },
   };
+}
+
+/** v47: V54 payment schedules, V55 prepayment applications (changed since the last read), V56 open prepayments (all, small). */
+export async function syncV47(ora: Awaited<ReturnType<typeof oracle>>): Promise<{ rows: number; detail: Record<string, unknown> }> {
+  const detail: Record<string, unknown> = {}; let rows = 0;
+  try {
+    const s = await since('pay_sched');
+    const ps = await ora.select(`SELECT invoice_id, payment_num, org_id, gross_amount, amount_remaining, hold_flag, due_date, payment_status_flag, last_update_date
+                                   FROM apps.xxdk_ap_portal_pay_sched_v WHERE last_update_date >= :since`, { since: s });
+    await upsert('ora_pay_sched', 'invoice_id, payment_num', ['invoice_id', 'payment_num', 'org_id', 'gross_amount', 'amount_remaining', 'hold_flag', 'due_date', 'payment_status_flag', 'ora_updated'],
+      ps.map(r => ({ invoice_id: r.invoice_id, payment_num: r.payment_num, org_id: r.org_id, gross_amount: r.gross_amount, amount_remaining: r.amount_remaining,
+        hold_flag: r.hold_flag, due_date: day(r.due_date), payment_status_flag: r.payment_status_flag, ora_updated: ts(r.last_update_date) })));
+    await setWatermark('pay_sched', ps, 'last_update_date');
+    detail.pay_schedules = ps.length; rows += ps.length;
+  } catch (e) { detail.pay_schedules = `not read (views v1.37): ${String((e as Error).message).slice(0, 120)}`; }
+  try {
+    const s = await since('prepay_appl');
+    const pa = await ora.select(`SELECT invoice_id, line_number, org_id, prepay_invoice_id, amount, cancelled_flag, creation_date, last_update_date
+                                   FROM apps.xxdk_ap_portal_prepay_appl_v WHERE last_update_date >= :since`, { since: s });
+    await upsert('ora_prepay_appl', 'invoice_id, line_number', ['invoice_id', 'line_number', 'org_id', 'prepay_invoice_id', 'amount', 'cancelled_flag', 'ora_created'],
+      pa.map(r => ({ invoice_id: r.invoice_id, line_number: r.line_number, org_id: r.org_id, prepay_invoice_id: r.prepay_invoice_id, amount: r.amount,
+        cancelled_flag: r.cancelled_flag, ora_created: ts(r.creation_date) })));
+    await setWatermark('prepay_appl', pa, 'last_update_date');
+    detail.prepay_applications = pa.length; rows += pa.length;
+  } catch (e) { detail.prepay_applications = `not read (views v1.37): ${String((e as Error).message).slice(0, 120)}`; }
+  // v47b (Decision Log 3.64): V56 is read in full (1 min 25 s on EBS_TEST), so at most every oracle_open_prepay_minutes (default 60)
+  const opEvery = await settingNum(pool, 'oracle_open_prepay_minutes').catch(() => 60) || 60;
+  const opLast = (await pool.query(`SELECT updated_at FROM ora_sync_state WHERE key='open_prepay'`)).rows[0]?.updated_at as Date | undefined;
+  if (opLast && Date.now() - new Date(opLast).getTime() < opEvery * 60_000 - 60_000) detail.open_prepayments = `not due (every ${opEvery} minutes)`;
+  else try {
+    const op = await ora.select(`SELECT invoice_id, org_id, invoice_num, vendor_id, vendor_site_id, invoice_amount, amount_paid, gl_date, amount_left_to_apply, source
+                                   FROM apps.xxdk_ap_portal_open_prepay_v WHERE org_id IN (722, 102, 1193, 1499, 1801)`);
+    await tx(async c => {
+      await c.query(`DELETE FROM ora_open_prepay`);
+      if (op.length) await c.query(`INSERT INTO ora_open_prepay(invoice_id, org_id, invoice_num, vendor_id, vendor_site_id, invoice_amount, amount_paid, gl_date, left_to_apply, source)
+        SELECT x.invoice_id, x.org_id, x.invoice_num, x.vendor_id, x.vendor_site_id, x.invoice_amount, x.amount_paid, x.gl_date, x.left_to_apply, x.source
+          FROM jsonb_populate_recordset(NULL::ora_open_prepay, $1::jsonb) x`,
+        [JSON.stringify(op.map(r => ({ invoice_id: r.invoice_id, org_id: r.org_id, invoice_num: String(r.invoice_num), vendor_id: r.vendor_id, vendor_site_id: r.vendor_site_id,
+          invoice_amount: r.invoice_amount, amount_paid: r.amount_paid, gl_date: day(r.gl_date), left_to_apply: r.amount_left_to_apply, source: r.source })))]);
+    });
+    detail.open_prepayments = op.length; rows += op.length;
+    await pool.query(`INSERT INTO ora_sync_state(key, watermark) VALUES ('open_prepay', now()) ON CONFLICT (key) DO UPDATE SET watermark = now(), updated_at = now()`);
+  } catch (e) { detail.open_prepayments = `not read (views v1.37): ${String((e as Error).message).slice(0, 120)}`; }
+  return { rows, detail };
 }
 
 /** V04 UTR, once a day: bank statements are loaded and reconciled in Oracle every morning
@@ -314,7 +374,7 @@ export type TdsCheck = {
   status: 'OK' | 'MISMATCH' | 'NO_TDS_SECTION' | 'NO_VENDOR_TYPE' | 'NO_SETUP_FOR_VENDOR_TYPE' | 'NO_RATE_IN_FORCE' | 'AMBIGUOUS';
   canLoad: boolean;
   message: string;
-  expected?: { section: string; rate: number; vendorType: string; setup: string; lowerDeduction: boolean; certificate: string | null };
+  expected?: { section: string; rate: number; vendorType: string; setup: string; lowerDeduction: boolean; certificate: string | null; certificateFrom?: string | null; certificateTo?: string | null };
 };
 
 const normSection = (s: unknown) => String(s ?? '').toUpperCase().replace(/[\s.]/g, '');
@@ -339,6 +399,7 @@ export function evaluateTds(rows: Row[], inv: { section?: string | null; rate?: 
   const expected = {
     section: String(c.section_code), rate: rates[0], vendorType: String(c.tds_vendor_type), setup: String(c.threshold_setup_name),
     lowerDeduction: c.lower_deduction_flag === 'Y', certificate: c.certificate_number ?? null,
+    certificateFrom: day(c.certificate_from) ?? null, certificateTo: day(c.certificate_to) ?? null,   // v47i (3.79 point 9)
   };
   if (rates.length > 1) return { status: 'AMBIGUOUS', canLoad: false, expected, message: `Oracle has more than one TDS rate in force for this site (${rates.join('%, ')}%). AP must check the setup before loading.` };
   if (inv.section == null && inv.rate == null) return { status: 'OK', canLoad: true, expected, message: `Oracle will apply ${expected.section} at ${expected.rate}%.` };

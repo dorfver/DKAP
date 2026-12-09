@@ -12,6 +12,8 @@ export interface OracleSource {
   select(sql: string, binds?: Record<string, unknown>): Promise<Row[]>;
   /** Runs one XXDK_AP_PORTAL_PKG call. outs: names of OUT binds (strings, CLOB read as text). */
   call?(plsql: string, binds: Record<string, unknown>, outs: string[]): Promise<Record<string, any>>;
+  /** v46g: column names and types of a query (for the portal copy's tables). */
+  columns?(sql: string): Promise<{ name: string; type: 'number' | 'date' | 'text' | 'blob' }[]>;
 }
 
 export const oracleSettings = () => ({
@@ -26,6 +28,8 @@ let pool: oracledb.Pool | null = null;
 /** Thick mode (Oracle Instant Client) when the image has it: needed because the XXDK_PORTAL
  *  password on EBS uses the 10G verifier, which Thin mode rejects (NJS-116). */
 export function initClient() {
+  // v46a: PO attachment files (FND_LOBS through view V42) come back as Buffers
+  oracledb.fetchAsBuffer = [oracledb.BLOB];
   const libDir = process.env.ORACLE_CLIENT_LIB_DIR;
   if (!libDir || process.env.ORACLE_THICK === 'false' || !oracledb.thin) return;
   // Linux: the libraries are found through ldconfig / LD_LIBRARY_PATH (set in the image), not libDir
@@ -39,7 +43,16 @@ export function oracleConfigured(): boolean {
   return !!override || !!oracleSettings().password;
 }
 
+/** v46g point 7: what the screens use. Reads of the XXDK_AP_PORTAL_* views the portal keeps a copy of come from that copy
+ *  (lib/mirror.ts) once it is loaded and current; everything else - and package calls - go to Oracle. */
 export async function oracle(): Promise<OracleSource> {
+  if (override) return override;
+  const { mirrored } = await import('./mirror.js');
+  return mirrored(await oracleLive());
+}
+
+/** Oracle itself: the copy job, the live duplicate re-check before supplier creation, package calls. */
+export async function oracleLive(): Promise<OracleSource> {
   if (override) return override;
   const s = oracleSettings();
   if (!s.password) throw new Error('Oracle is not configured on this server (ORACLE_PASSWORD not set)');
@@ -52,6 +65,18 @@ export async function oracle(): Promise<OracleSource> {
         const r = await c.execute(sql, binds as oracledb.BindParameters,
           { outFormat: oracledb.OUT_FORMAT_OBJECT, fetchArraySize: 1000, maxRows: 0 });
         return (r.rows as Row[] ?? []).map(lowerKeys);
+      } finally {
+        await c.close();
+      }
+    },
+    async columns(sql) {
+      const c = await pool!.getConnection();
+      try {
+        const r = await c.execute(`SELECT * FROM (${sql}) WHERE 1 = 0`, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT, maxRows: 1 });
+        return (r.metaData ?? []).map(m => ({ name: m.name.toLowerCase(),
+          type: m.dbType === oracledb.DB_TYPE_NUMBER || m.dbType === oracledb.DB_TYPE_BINARY_DOUBLE || m.dbType === oracledb.DB_TYPE_BINARY_FLOAT ? 'number' as const
+            : m.dbType === oracledb.DB_TYPE_DATE || m.dbType === oracledb.DB_TYPE_TIMESTAMP || m.dbType === oracledb.DB_TYPE_TIMESTAMP_TZ || m.dbType === oracledb.DB_TYPE_TIMESTAMP_LTZ ? 'date' as const
+            : m.dbType === oracledb.DB_TYPE_BLOB || m.dbType === oracledb.DB_TYPE_CLOB || m.dbType === oracledb.DB_TYPE_NCLOB || m.dbType === oracledb.DB_TYPE_RAW || m.dbType === oracledb.DB_TYPE_LONG_RAW ? 'blob' as const : 'text' as const }));
       } finally {
         await c.close();
       }

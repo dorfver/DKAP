@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { pool, settingNum, type Q } from '../db.js';
+import { actorStore, pool, settingNum, type Q } from '../db.js';
 
 export const SESSION_COOKIE = 'dkap_sid';
 
@@ -33,8 +33,14 @@ export async function passwordProblems(db: Q, userId: number, loginId: string, p
 
 export type SessionUser = {
   id: number; loginId: string; fullName: string; userType: 'STAFF' | 'SUPPLIER';
-  roles: { role: string; orgId: number | null }[]; mustChangePassword: boolean; sessionId: string;
+  roles: { role: string; orgId: number | null }[]; mustChangePassword: boolean; sessionId: string; theme: 'GREEN' | 'BLUE';
+  /** v47 (ITGC A8, 3.48): an Auditor sees every Dorf Ketal page and changes nothing */
+  readOnly?: boolean; grantedRoles?: { role: string; orgId: number | null }[];
 };
+/** v47: the staff roles an Auditor may look through (read-only); never the supplier's own pages. */
+export const AUDITOR_VIEW_ROLES = ['REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'ADMIN', 'INDEXER', 'DIRECT_TAX', 'CFO', 'AP_MANAGER', 'AVP_FINANCE', 'GST_TAX'];
+/** Requests an Auditor may still send that change nothing of the business data. */
+export const auditorMayPost = (url: string) => /^\/api\/(auth\/|about\/seen)/.test(url) || /\/preview$/.test(url.split('?')[0]);
 
 declare module 'fastify' {
   interface FastifyRequest { user?: SessionUser }
@@ -47,7 +53,7 @@ export async function loadSession(req: FastifyRequest): Promise<SessionUser | un
   const idle = await settingNum(pool, 'idle_minutes');
   const maxAge = await settingNum(pool, 'password_max_age_days');
   const r = await pool.query(
-    `SELECT s.id sid, s.last_seen_at, u.id, u.login_id, u.full_name, u.user_type, u.status, u.password_set_at
+    `SELECT s.id sid, s.last_seen_at, u.id, u.login_id, u.full_name, u.user_type, u.status, u.password_set_at, u.theme
        FROM user_session s JOIN app_user u ON u.id = s.app_user_id
       WHERE s.token_hash = $1 AND s.ended_at IS NULL`, [sha256(raw)]);
   if (!r.rowCount) return undefined;
@@ -59,9 +65,14 @@ export async function loadSession(req: FastifyRequest): Promise<SessionUser | un
   await pool.query('UPDATE user_session SET last_seen_at = now() WHERE id = $1', [s.sid]);
   const g = await pool.query(
     `SELECT role_code, org_id FROM role_grant WHERE app_user_id = $1 AND status = 'ACTIVE'`, [s.id]);
+  const a = actorStore.getStore(); if (a) a.userId = Number(s.id);
+  const granted = g.rows.map(x => ({ role: x.role_code as string, orgId: x.org_id as number | null }));
+  const readOnly = granted.some(x => x.role === 'AUDITOR');
   return {
-    id: Number(s.id), loginId: s.login_id, fullName: s.full_name, userType: s.user_type, sessionId: s.sid,
-    roles: g.rows.map(x => ({ role: x.role_code, orgId: x.org_id })),
+    id: Number(s.id), loginId: s.login_id, fullName: s.full_name, userType: s.user_type, sessionId: s.sid, theme: s.theme ?? 'GREEN',
+    // v47: an Auditor looks through every staff role, all units; requireUser refuses anything but reading
+    roles: readOnly ? [...granted, ...AUDITOR_VIEW_ROLES.map(role => ({ role, orgId: null }))] : granted,
+    readOnly, grantedRoles: granted,
     mustChangePassword: !s.password_set_at || Date.now() - new Date(s.password_set_at).getTime() > maxAge * 86_400_000,
   };
 }
@@ -75,6 +86,8 @@ export function requireUser(...roles: string[]) {
     req.user = await loadSession(req);
     if (!req.user) return reply.code(401).send({ error: 'Please sign in' });
     if (req.user.mustChangePassword) return reply.code(403).send({ error: 'Please change your password first', code: 'PASSWORD_CHANGE' });
+    if (req.user.readOnly && !['GET', 'HEAD'].includes(req.method) && !auditorMayPost(req.url))
+      return reply.code(403).send({ error: 'Auditor access is view only: nothing can be changed with it', code: 'READ_ONLY' });
     if (roles.length && !hasRole(req.user, ...roles)) return reply.code(403).send({ error: 'Your role does not allow this' });
   };
 }

@@ -116,7 +116,35 @@ export default async function authRoutes(app: FastifyInstance) {
     return pub;
   });
 
-  const setBody = z.object({ token: z.string().min(20).max(100), password: z.string().min(1).max(200) });
+  // v44a: the user's colours (green / blue), kept with the user so they follow to any device
+  app.put('/api/auth/me/theme', async (req, reply) => {
+    const u = await loadSession(req);
+    if (!u) return reply.code(401).send({ error: 'Please sign in' });
+    const t = String((req.body as any)?.theme ?? '').toUpperCase();
+    if (!['GREEN', 'BLUE'].includes(t)) return reply.code(400).send({ error: 'Theme is GREEN or BLUE' });
+    await pool.query('UPDATE app_user SET theme=$2 WHERE id=$1', [u.id, t]);
+    return { theme: t };
+  });
+
+  // v44 (item 1, Mitesh 26-Nov): an invited SUPPLIER proves the mailbox with an e-mail code before the registration opens
+  const isSupplierInvite = async (userId: number) => (await pool.query(
+    `SELECT 1 FROM app_user u WHERE u.id=$1 AND u.status='INVITED' AND EXISTS (SELECT 1 FROM supplier_case c WHERE c.app_user_id=u.id)`, [userId])).rowCount! > 0;
+  app.post('/api/auth/invite-code', { config: { rateLimit: { max: config.authRateMax, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const token = String((req.body as any)?.token ?? '');
+    const t = (await pool.query(`SELECT t.*, u.login_id, u.status FROM auth_token t JOIN app_user u ON u.id=t.app_user_id WHERE t.secret_hash=$1 AND t.purpose='SETPW'`, [sha256(token)])).rows[0];
+    if (!t || t.consumed_at || new Date(t.expires_at) < new Date()) return reply.code(400).send({ error: 'This link has expired or was already used. Ask for a new one.' });
+    if (!(await isSupplierInvite(Number(t.app_user_id)))) return { needed: false };
+    const code = newOtp(); const mins = await settingNum(pool, 'otp_valid_minutes');
+    await tx(async c => {
+      await c.query(`UPDATE auth_token SET consumed_at = now() WHERE app_user_id=$1 AND purpose='INVITE_OTP' AND consumed_at IS NULL`, [t.app_user_id]);
+      await c.query(`INSERT INTO auth_token(app_user_id, purpose, secret_hash, expires_at) VALUES ($1,'INVITE_OTP',$2, now() + make_interval(mins => $3))`, [t.app_user_id, sha256(code), mins]);
+      await sendMail(c, t.login_id, 'Your Dorf Ketal supplier portal code', `Your code to open the supplier registration is ${code}. It is valid for ${mins} minutes. Never share it with anyone.`, true);
+      await audit(c, { actorId: Number(t.app_user_id), action: 'INVITE_CODE_SENT', entity: 'app_user', entityKey: t.login_id, ip: req.ip });
+    });
+    return { needed: true, sentTo: maskEmail(t.login_id) };
+  });
+
+  const setBody = z.object({ token: z.string().min(20).max(100), password: z.string().min(1).max(200), code: z.string().regex(/^\d{6}$/).optional() });
   app.post('/api/auth/set-password', { config: { rateLimit: { max: config.authRateMax, timeWindow: '1 minute' } } }, async (req, reply) => {
     const p = setBody.safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: 'Invalid request' });
@@ -125,6 +153,14 @@ export default async function authRoutes(app: FastifyInstance) {
         WHERE t.secret_hash=$1 AND t.purpose='SETPW'`, [sha256(p.data.token)])).rows[0];
     if (!t || t.consumed_at || new Date(t.expires_at) < new Date() || ['DISABLED', 'ENDED'].includes(t.status))
       return reply.code(400).send({ error: 'This link has expired or was already used. Ask for a new one.' });
+    if (await isSupplierInvite(Number(t.app_user_id))) {
+      const o = (await pool.query(`SELECT * FROM auth_token WHERE app_user_id=$1 AND purpose='INVITE_OTP' AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1`, [t.app_user_id])).rows[0];
+      const maxTries = await settingNum(pool, 'otp_max_attempts');
+      if (!p.data.code) return reply.code(400).send({ error: 'Enter the 6-digit code sent to your e-mail' });
+      if (!o || new Date(o.expires_at) < new Date() || o.attempts >= maxTries) return reply.code(400).send({ error: 'The code has expired. Send a new code.' });
+      if (!sameHash(sha256(p.data.code), o.secret_hash)) { await pool.query('UPDATE auth_token SET attempts = attempts + 1 WHERE id=$1', [o.id]); return reply.code(400).send({ error: 'Wrong code' }); }
+      await pool.query('UPDATE auth_token SET consumed_at = now() WHERE id=$1', [o.id]);
+    }
     const problems = await passwordProblems(pool, Number(t.app_user_id), t.login_id, p.data.password);
     if (problems.length) return reply.code(400).send({ error: 'Password needs: ' + problems.join('; ') });
     const h = await hashPassword(p.data.password);

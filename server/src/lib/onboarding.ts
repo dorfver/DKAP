@@ -3,11 +3,12 @@
 // Vendor Master Creation Template + Onboarding fields settings), the documents each step needs, and the checks
 // grouped by Area as the prototype shows them. Statutory points are FOR TAX REVIEW, not final treatment.
 import type { Q } from '../db.js';
-import { oracle, oracleConfigured, type OracleSource } from './oracle.js';
+import { oracle, oracleConfigured, oracleLive, type OracleSource } from './oracle.js';
 import {
   type Check, CONSTITUTIONS, PIN_RE, STATES, bankChecks, companyChecks, gstSiteChecks, maskAcct, maskGstin, maskPan,
   msmeChecks, nameSim, normName, panChecks,
 } from './kyc.js';
+import { foreignAddressErrors } from './foreignAddress.js';
 
 export const OUS: Record<number, string> = { 722: 'Taloja', 102: 'Dadra', 1193: 'Dahej', 1499: 'Lote', 1801: 'Mundra' };
 export const OPEN = ['PENDING_INVITE', 'INVITED', 'DRAFT', 'SUBMITTED', 'RETURNED', 'APPROVED', 'CREATING', 'ORACLE_ERROR', 'ACTIVE'];
@@ -27,7 +28,7 @@ export type Mode = 'H' | 'O' | 'R';
 export type Fields = Record<string, Mode>;
 export type Reg = Record<string, any>;     // the supplier's form (prototype field names)
 export type GstRow = { id?: number; regType: string; gstin?: string | null; addressLine1?: string | null; addressLine2?: string | null;
-  addressLine3?: string | null; addressLine4?: string | null; city?: string | null; stateCode?: string | null; pin?: string | null; oracleKnown?: boolean;
+  addressLine3?: string | null; addressLine4?: string | null; city?: string | null; stateCode?: string | null; province?: string | null; pin?: string | null; oracleKnown?: boolean;
   /** "Different bank account for a site" (prototype step 5): the site's own account, else the main one */
   bank?: { id: number; ifsc: string | null; holder: string; acctType: string | null; masked: string; hash?: string } | null };
 export type Doc = { kind: string; ref_id: number | null };
@@ -56,11 +57,11 @@ export function stepErrors(step: number, d: Reg, gst: GstRow[], F: Fields, docs:
     if (d.constitution && !CONSTITUTIONS[d.constitution]) e.constitution = 'Pick a constitution from the list';
     if (d.tan && !/^[A-Z]{4}[0-9]{5}[A-Z]$/.test(String(d.tan).toUpperCase())) e.tan = 'TAN must be 4 letters, 5 digits, 1 letter';
     if (d.iecCode && !/^[A-Z0-9]{10}$/.test(String(d.iecCode).toUpperCase())) e.iecCode = 'IEC code is 10 characters';
-    if (req(F, 'incorporation') && ['Company', 'LLP', 'Firm'].includes(d.constitution) && !doc('INCORPORATION')) e.incorporationDoc = 'Upload the incorporation certificate / partnership deed';
+    if (!imp(d) && req(F, 'incorporation') && ['Company', 'LLP', 'Firm'].includes(d.constitution) && !doc('INCORPORATION')) e.incorporationDoc = 'Upload the incorporation certificate / partnership deed';
     if (req(F, 'quality') && !doc('QUALITY')) e.qualityDoc = 'Upload the quality certificate';
   }
   if (step === 1) {
-    need('pan', imp(d) ? 'Tax ID' : 'PAN');
+    if (!imp(d)) need('pan', 'PAN');            // v44 item 3: a foreign supplier gives its tax ID only if it has one
     if (!imp(d)) need('s194q', '194Q applicable', req(F, 's194q'));
     if (!imp(d) && d.pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(String(d.pan))) e.pan = 'PAN must be 5 letters, 4 digits, 1 letter (e.g. AAAAA9999A)';
     if (!imp(d) && !doc('PAN')) e.panDoc = 'Upload the PAN copy';
@@ -79,6 +80,8 @@ export function stepErrors(step: number, d: Reg, gst: GstRow[], F: Fields, docs:
       if (g.stateCode && !STATES[g.stateCode]) e[p + 'stateCode'] = 'Pick a state from the list';
       if (req(F, 'pin') && !g.pin) e[p + 'pin'] = 'PIN code is mandatory';
       if (g.pin && !imp(d) && !PIN_RE.test(g.pin)) e[p + 'pin'] = 'PIN code is 6 digits';
+      // v46g point 6: suppliers outside India - state / province, postal code per country, address line 1 not the country
+      if (imp(d)) for (const [k, m] of Object.entries(foreignAddressErrors(d.country, g))) e[p + k] = m;
       if (g.id && !g.oracleKnown) {
         if (['Registered', 'Composite', 'SEZ'].includes(g.regType) && !doc('GST', g.id)) e[p + 'doc'] = 'Upload the GST registration certificate';
         if (g.regType === 'Unregistered' && !doc('GST_DECL', g.id)) e[p + 'doc'] = 'Upload the GST non-registration declaration';
@@ -87,7 +90,7 @@ export function stepErrors(step: number, d: Reg, gst: GstRow[], F: Fields, docs:
     const gs = gst.filter(g => g.gstin).map(g => String(g.gstin).toUpperCase());
     if (new Set(gs).size !== gs.length) e.gst = 'The same GSTIN is entered twice';
   }
-  if (step === 3) {
+  if (step === 3 && !imp(d)) {   // MSME (MSMED Act) applies to Indian enterprises only (item 3)
     need('msme', 'Registered under MSMED Act');
     if (d.msme === 'Yes') {
       need('udyam', 'Udyam number'); need('enterprise', 'Type of enterprise');
@@ -134,7 +137,7 @@ export function formChecks(d: Reg, gst: GstRow[], F: Fields, docs: Doc[], bank: 
   if (!imp(d) && d.pan !== undefined) c.push(...panChecks(pan, d.constitution ?? '', d.legalName ?? ''));
   gst.forEach((g, i) => c.push(...gstSiteChecks(g, pan, i + 1)));
   if (gst.some(g => g.regType === 'Unregistered') && gst.length === 1 && d.domestic !== 'Import') { /* URD only: Tax note already on the site */ }
-  c.push(...msmeChecks(d, docs.some(x => x.kind === 'MSME_DECL')));
+  if (!imp(d)) c.push(...msmeChecks(d, docs.some(x => x.kind === 'MSME_DECL')));
   if (bank || account?.acct) c.push(...bankChecks({ domestic: !imp(d), ifsc: d.ifsc, swift: d.swift, account: account?.acct, account2: account?.acct2,
     holderName: d.bankName, hasCheque: docs.some(x => x.kind === 'CHEQUE' && x.ref_id == null) }, d.legalName ?? '', branchKnown));
   gst.forEach((g, n) => { if (g.bank) c.push(...bankChecks({ domestic: !imp(d), ifsc: g.bank.ifsc, holderName: g.bank.holder,
@@ -149,7 +152,7 @@ export async function loadForm(db: Q, id: number) {
   if (!k) return null;
   const gst: GstRow[] = (await db.query('SELECT * FROM supplier_site WHERE case_id=$1 ORDER BY id', [id])).rows.map(s => ({
     id: Number(s.id), regType: s.reg_type, gstin: s.gstin, addressLine1: s.address_line1, addressLine2: s.address_line2, addressLine3: s.address_line3,
-    addressLine4: s.address_line4, city: s.city, stateCode: s.state_code, pin: s.pin, oracleKnown: s.oracle_known, bankId: s.bank_id == null ? null : Number(s.bank_id) }));
+    addressLine4: s.address_line4, city: s.city, stateCode: s.state_code, province: s.province ?? null, pin: s.pin, oracleKnown: s.oracle_known, bankId: s.bank_id == null ? null : Number(s.bank_id) }));
   const banks = (await db.query('SELECT * FROM supplier_bank WHERE case_id=$1 ORDER BY id', [id])).rows;
   for (const g of gst as (GstRow & { bankId?: number | null })[]) {
     const b = banks.find(x => Number(x.id) === g.bankId);
@@ -217,7 +220,7 @@ export async function runChecks(db: Q, id: number): Promise<Check[]> {
 }
 
 /** READ-ONLY duplicate search in Oracle (V11 PAN / GSTIN / name, V12 bank). An EXISTING case's own supplier is not a duplicate. */
-export async function oracleDuplicates(k: any, pan: string, gstins: string[], acctHashes: string[], name: string) {
+export async function oracleDuplicates(k: any, pan: string, gstins: string[], acctHashes: string[], name: string, live = false) {
   const checks: Check[] = [];
   const rows: { rule: string; result: 'FAIL' | 'WARN'; vendorId: number; supplierNumber: string; vendorName: string; action: string }[] = [];
   if (!oracleConfigured()) {
@@ -225,7 +228,8 @@ export async function oracleDuplicates(k: any, pan: string, gstins: string[], ac
     return { checks, rows, ran: false };
   }
   let ora: OracleSource;
-  try { ora = await oracle(); } catch (e) {
+  // v46g point 7: the portal copy of Oracle, except the live re-check just before creation in Oracle (live = true)
+  try { ora = live ? await oracleLive() : await oracle(); } catch (e) {
     checks.push({ area: 'Duplicates', check: 'Duplicate in Oracle', result: 'WARN', message: `Oracle not reachable: ${(e as Error).message.slice(0, 200)}`, owner: 'Master Data' });
     return { checks, rows, ran: false };
   }

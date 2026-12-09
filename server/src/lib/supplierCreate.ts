@@ -9,6 +9,7 @@
 //                 Party Classification)
 //   VERIFY        V11 shows the supplier with PAN, GSTIN per OU and TDS section → ACTIVE
 // A failure stops the case at that step (ORACLE_ERROR) with Oracle's message; Retry runs the step again.
+import { ouName, ouNames } from '../lib/ou.js';
 import { pool, type Q } from '../db.js';
 import { audit } from './audit.js';
 import { sendMail } from './mail.js';
@@ -31,9 +32,11 @@ async function setting<T>(db: Q, key: string): Promise<T> {
  *  goes in: MUMBAI-27, MUMBAI-27-194C; a number only if that is taken too. */
 export function siteCode(city: string, section: string | null, taken: string[], gstState?: string | null, otherRegs: string[] = taken): string {
   const sec = (section ?? '').toUpperCase().replace(/^SEC\.?\s*/, '').replace(/[^0-9A-Z]/g, '');
-  const base = city.toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim().replace(/\s+/g, ' ');
+  // "Mumbai City" / "Pune District" → MUMBAI / PUNE (Mitesh 25-Nov: sites came out as MUMBAI CIT-194C)
+  const base = city.toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim().replace(/\s+/g, ' ').replace(/ (CITY|DISTRICT|DIST|URBAN|SUBURBAN)$/, '').trim();
   const used = new Set(taken.map(t => t.toUpperCase()));
-  const cityUsed = otherRegs.some(t => t.toUpperCase().startsWith(base));   // codes of the supplier's OTHER GST registrations in the OU
+  const first = base.split(' ')[0];
+  const cityUsed = otherRegs.some(t => t.toUpperCase().startsWith(base) || t.toUpperCase().split(/[ -]/)[0] === first);   // codes of the supplier's OTHER GST registrations in the OU
   const make = (suffix: string) => (base.slice(0, 15 - suffix.length) + suffix).trim();
   const st = gstState && /^\d{2}$/.test(gstState) ? `-${gstState}` : '';
   let code = make(`${cityUsed ? st : ''}${sec ? `-${sec}` : ''}`);
@@ -77,7 +80,7 @@ async function finished(ora: OracleSource, req: number): Promise<boolean> {
 /** Builds the load_supplier payload from the Oracle site plan (GST site x OU x TDS section). Site codes are fixed
  *  here and kept on the plan rows. DK-only fields set by Finance win over the OU defaults (S4). */
 async function payload(db: Q, ora: OracleSource, k: any) {
-  const sites = (await db.query(`SELECT o.*, s.reg_type, s.gstin, s.state_code, s.address_line1, s.address_line2, s.address_line3, s.address_line4, s.city, s.pin, s.country
+  const sites = (await db.query(`SELECT o.*, s.reg_type, s.gstin, s.state_code, s.address_line1, s.address_line2, s.address_line3, s.address_line4, s.city, s.pin, s.country, s.province
                                    FROM supplier_oracle_site o JOIN supplier_site s ON s.id = o.gst_site_id
                                   WHERE o.case_id=$1 AND o.vendor_site_id IS NULL ORDER BY o.org_id, o.id`, [k.id])).rows;
   const defaults = await setting<Record<string, any>>(db, 'supplier_site_defaults');
@@ -103,7 +106,7 @@ async function payload(db: Q, ora: OracleSource, k: any) {
     if (smallMsme && !(termDays(terms) !== null && termDays(terms)! <= 45)) throw fail(`MSME ${d.enterprise}: payment terms "${terms}" are over 45 days`);
     const row = { payGroup: dk.payGroup ?? def.payGroup, paymentMethod: dk.method ?? def.paymentMethod, liabCcid: def.liabCcid, prepayCcid: def.prepayCcid, terms };
     const missing = Object.entries(row).filter(([, v]) => !v).map(([x]) => x);
-    if (missing.length) throw fail(`Site values for OU ${s.org_id} are missing ${missing.join(', ')} (DK-only fields, or Masters › Settings › supplier_site_defaults)`);
+    if (missing.length) throw fail(`Site values for ${ouName(s.org_id)} are missing ${missing.join(', ')} (DK-only fields, or Masters › Settings › supplier_site_defaults)`);
     let code = s.site_code;
     if (!code) {
       const mine = taken.filter(t => t.startsWith(`${s.org_id}|`)).map(t => t.slice(String(s.org_id).length + 1));
@@ -117,7 +120,8 @@ async function payload(db: Q, ora: OracleSource, k: any) {
     await db.query('UPDATE supplier_oracle_site SET primary_flag=$2 WHERE id=$1', [s.id, primary]);
     out.push({ key: String(s.id), gstSiteId: Number(s.gst_site_id), orgId: s.org_id, siteCode: code, primary: primary ? 'Y' : 'N',
       address1: s.address_line1, address2: s.address_line2, address3: s.address_line3, address4: s.address_line4, city: s.city,
-      state: s.state_code ? STATES[s.state_code] ?? null : null, zip: s.pin, country: s.country ?? 'IN',
+      // v46g point 6: a site outside India sends its state / province (US / Canada: the 2-letter code)
+      state: s.country && s.country !== 'IN' ? s.province ?? null : s.state_code ? STATES[s.state_code] ?? null : null, zip: s.pin, country: s.country ?? 'IN',
       email: d.cemail ?? k.contact_email, remitEmail: d.email2 ?? null, currency: d.currency ?? 'INR',
       payGroup: row.payGroup, terms, paymentMethod: row.paymentMethod, liabCcid: row.liabCcid, prepayCcid: row.prepayCcid,
       payOn: 'RECEIPT',                                  // auto-invoicing (ERS) always Yes for DK (Mitesh 06-Nov)
@@ -142,6 +146,36 @@ async function payload(db: Q, ora: OracleSource, k: any) {
 }
 const fy = (d = new Date()) => { const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; return `${y}-${String(y + 1).slice(2)}`; };
 
+/** v47d (3.66): contact person through package v3.8 create_contact (AP_VENDOR_PUB_PKG.CREATE_VENDOR_CONTACT), one per address,
+ *  on the first created site of that address. Logged as step CONTACT_API: OK, or WARN with Oracle's message (never blocks). */
+async function contactByApi(ora: OracleSource, k: any, ref: string, caseId: number, res: Awaited<ReturnType<typeof loadResult>>) {
+  try {
+    const d = k.data ?? {};
+    if (!d.cemail) { await log(pool, caseId, 'CONTACT_API', 'WARN', 'No contact person on the request; add it in Oracle by hand if needed'); return; }
+    // one contact per GST address (Oracle keeps it on the address), on a site of that address Oracle has created
+    const created = new Map(res.sites.filter(x => x.vendorSiteId).map(x => [`${x.orgId}|${x.siteCode}`, Number(x.vendorSiteId)]));
+    const rows = (await pool.query(`SELECT gst_site_id, org_id, site_code, vendor_site_id FROM supplier_oracle_site WHERE case_id=$1 ORDER BY org_id, id`, [caseId])).rows;
+    const byAddress = new Map<number, number>();
+    for (const r of rows) {
+      const vs = Number(r.vendor_site_id ?? 0) || created.get(`${r.org_id}|${r.site_code}`);
+      if (vs && !byAddress.has(Number(r.gst_site_id))) byAddress.set(Number(r.gst_site_id), vs);
+    }
+    if (!byAddress.size) { await log(pool, caseId, 'CONTACT_API', 'WARN', 'Contact not created: no Oracle site yet; add it in Oracle by hand'); return; }
+    const person = { firstName: d.first ?? '', middleName: d.middle ?? null, lastName: d.last ?? d.first ?? '', title: d.title ?? null, department: d.dept ?? null,
+      phone: [d.phone, d.ext ? `x${d.ext}` : ''].filter(Boolean).join(' ') || null, fax: d.fax ?? null, email: d.cemail };
+    for (const vs of byAddress.values()) {
+      try {
+        const r = await call(ora, 'create_contact', { portal_ref: ref, vendor_site_id: vs, payload: JSON.stringify(person) }, ['vendor_contact_id', 'status', 'message']);
+        await log(pool, caseId, 'CONTACT_API', 'OK', r.message);
+      } catch (e) {
+        await log(pool, caseId, 'CONTACT_API', 'WARN', `${String((e as Error).message).slice(0, 400)}; add the contact in Oracle by hand`);
+      }
+    }
+  } catch (e) {
+    await log(pool, caseId, 'CONTACT_API', 'WARN', `${String((e as Error).message).slice(0, 400)}; add the contact in Oracle by hand`);
+  }
+}
+
 /** Advances one case by one step. Returns the new status. */
 export async function advance(caseId: number): Promise<string> {
   const k = (await pool.query('SELECT * FROM supplier_case WHERE id=$1', [caseId])).rows[0];
@@ -149,7 +183,8 @@ export async function advance(caseId: number): Promise<string> {
   const ora = await oracle();
   // a second load of the same request (new site / OU later) gets its own interface group: DKAP-S000012-2
   const loadNo = Number(k.oracle_load ?? 0) + (k.oracle_step === 'LOAD' || !k.oracle_step ? 1 : 0);
-  const ref = loadNo > 1 ? `${k.portal_ref}-${loadNo}` : k.portal_ref as string;
+  const base = String(k.former_ref || k.portal_ref);   // v45: a case already in Oracle keeps its old key there
+  const ref = loadNo > 1 ? `${base}-${loadNo}` : base;
   const step = (k.oracle_step ?? 'LOAD') as string;
   const go = (next: string, req: number | null = null) => pool.query('UPDATE supplier_case SET oracle_step=$2, oracle_req=$3, updated_at=now() WHERE id=$1', [caseId, next, req]);
   try {
@@ -170,7 +205,21 @@ export async function advance(caseId: number): Promise<string> {
       }
       if (step !== 'WAIT_CONTACTS') {
         const rej = res.sites.filter(s => s.status === 'REJECTED');
-        if (rej.length) throw fail(`Site import rejected: ${rej.map(s => `${s.siteCode}/${s.orgId} ${s.reject}`).join('; ')}`);
+        if (rej.length && k.site_reload) {
+          // v46i (3.42 pt 7): Retry after Master Data corrected the address - the corrected sites go in again as new interface rows
+          // v47c (3.65): also the sites still waiting (NEW) with the old values - package v3.7 corrects those rows in place and
+          // reuses the address (party site / location) the supplier already has in another OU (AP_DUP_PARTY_SITE_NAME, 33807)
+          const p = await payload(pool, ora, k);
+          const redo = res.sites.filter(s => s.status === 'REJECTED' || s.status === 'NEW');
+          const sites = redo.map(r => { const x = (p.sites as any[]).find(y => Number(y.orgId) === Number(r.orgId)); return x ? { ...x, siteCode: r.siteCode } : null; }).filter(Boolean);
+          await pool.query('UPDATE supplier_case SET site_reload=false WHERE id=$1', [caseId]);
+          if (!sites.length) throw fail(`Site import rejected: ${rej.map(s => `${s.siteCode} (${ouName(s.orgId)}) ${s.reject ?? 'no reason given by Oracle'}`).join('; ')}`);
+          const r = await call(ora, 'reload_sites', { portal_ref: ref, payload: JSON.stringify({ vendorId: res.vendorId ?? k.vendor_id, sites }) }, ['request_id', 'status', 'message']);
+          await log(pool, caseId, step, 'OK', r.message, Number(r.request_id));
+          await go('WAIT_SITES', Number(r.request_id));
+          return 'CREATING';
+        }
+        if (rej.length) throw fail(`Site import rejected: ${rej.map(s => `${s.siteCode} (${ouName(s.orgId)}) ${s.reject ?? 'no reason given by Oracle'}`).join('; ')}`);
         const waiting = res.sites.find(s => s.status === 'NEW');
         if (waiting) {                                      // Sites import runs per OU
           const r = await call(ora, 'submit_import', { portal_ref: ref, what: 'SITES', org_id: waiting.orgId }, ['request_id', 'status', 'message']);
@@ -181,7 +230,7 @@ export async function advance(caseId: number): Promise<string> {
         for (const s of res.sites)
           await pool.query(`UPDATE supplier_oracle_site SET vendor_site_id=$3, oracle_status='SITE' WHERE case_id=$1 AND site_code=$2 AND org_id=$4 AND vendor_site_id IS NULL`, [caseId, s.siteCode, s.vendorSiteId, s.orgId]);
         await pool.query('UPDATE supplier_case SET vendor_id=COALESCE(vendor_id,$2), supplier_number=COALESCE(supplier_number,$3) WHERE id=$1', [caseId, res.vendorId, res.supplierNumber]);
-        await log(pool, caseId, step, 'OK', `Sites created: ${res.sites.map(s => `${s.siteCode} (${s.orgId}) id ${s.vendorSiteId}`).join(', ')}`);
+        await log(pool, caseId, step, 'OK', `Sites created: ${res.sites.map(s => `${s.siteCode} (${ouName(s.orgId)})`).join(', ')}`);
         const contactOrg = res.contacts.find(c => c.status === 'NEW') ? res.sites.find(s => res.contacts.some(c => c.status === 'NEW' && c.siteCode === s.siteCode))?.orgId : undefined;
         if (contactOrg) {
           const r = await call(ora, 'submit_import', { portal_ref: ref, what: 'CONTACTS', org_id: contactOrg }, ['request_id', 'status', 'message']);
@@ -198,12 +247,20 @@ export async function advance(caseId: number): Promise<string> {
         const rej = res.contacts.filter(c => c.status === 'REJECTED');
         const done = res.contacts.filter(c => c.status === 'PROCESSED');
         // the supplier has one contact person: once Oracle has it, a rejected copy is the same person (duplicate name)
-        await log(pool, caseId, step, rej.length && !done.length ? 'WARN' : 'OK',
-          rej.length && !done.length ? `Contact not created${rej.some(c => c.reject) ? ` (${rej.map(c => c.reject).filter(Boolean).join(', ')})` : ''}; add it in Oracle by hand`
-          : rej.length ? `Contact created on ${done.map(c => c.siteCode).join(', ')}; ${rej.length} copy(ies) at the same address skipped by Oracle (duplicate name)` : 'Contacts created');
+        if (rej.length && !done.length) {
+          // v47d (3.66): the import can reject a contact without any reason (33807, request 184960301) - create it through
+          // Oracle's contact API instead (package v3.8 create_contact); a refusal is a warning, the supplier goes on
+          await log(pool, caseId, step, 'WARN', `Contact not created by the import${rej.some(c => c.reject) ? ` (${rej.map(c => c.reject).filter(Boolean).join(', ')})` : ' (no reason given by Oracle)'}; creating it through Oracle's contact API`);
+          await contactByApi(ora, k, ref, caseId, res);
+        } else
+          await log(pool, caseId, step, 'OK', rej.length ? `Contact created on ${done.map(c => c.siteCode).join(', ')}; ${rej.length} copy(ies) at the same address skipped by Oracle (duplicate name)` : 'Contacts created');
         await go('BANKS');
       }
     } else if (step === 'BANKS') {
+      // v47d (3.66): a case whose contact the import rejected before v47d (33807) gets it through the contact API once, on Retry
+      const lg = (k.oracle_log ?? []) as { step: string; status: string; message: string }[];
+      if (lg.some(e => e.step === 'WAIT_CONTACTS' && e.status === 'WARN' && /^Contact not created/.test(e.message)) && !lg.some(e => e.step === 'CONTACT_API'))
+        await contactByApi(ora, k, ref, caseId, await loadResult(ora, ref));
       const banks = (await pool.query('SELECT * FROM supplier_bank WHERE case_id=$1 ORDER BY id', [caseId])).rows;
       const sites = (await pool.query(`SELECT o.*, g.bank_id FROM supplier_oracle_site o JOIN supplier_site g ON g.id=o.gst_site_id
                                         WHERE o.case_id=$1 AND o.oracle_status='SITE' ORDER BY o.id`, [caseId])).rows;
@@ -216,13 +273,13 @@ export async function advance(caseId: number): Promise<string> {
         if (!bank) throw fail('No verified bank account on the request');
         const r = await call(ora, 'set_bank', { portal_ref: ref, vendor_site_id: Number(s.vendor_site_id), ifsc: bank.ifsc, account_num: decrypt(bank.account_enc),
           holder_name: bank.holder_name, swift: bank.swift, iban: bank.iban, currency: bank.currency ?? 'INR' }, ['ext_bank_account_id', 'status', 'message']);
-        await log(pool, caseId, step, 'OK', `${s.site_code} (${s.org_id}): ${r.message}`);
+        await log(pool, caseId, step, 'OK', `${s.site_code} (${ouName(s.org_id)}): ${r.message}`);
         // default payment method on the site payee: the Sites import does not set it from the interface
         // (SUP_PAYMETHOD.xlsx PM1/R2, EBS_TEST 21-Nov); package v2.5 set_site_pay_method (Decision Log 2.90/2.91)
         const method = k.dk?.method ?? defaults?.[String(s.org_id)]?.paymentMethod;
         if (method) {
           const m = await call(ora, 'set_site_pay_method', { portal_ref: ref, vendor_site_id: Number(s.vendor_site_id), method }, ['status', 'message']);
-          await log(pool, caseId, step, 'OK', `${s.site_code} (${s.org_id}): ${m.message}`);
+          await log(pool, caseId, step, 'OK', `${s.site_code} (${ouName(s.org_id)}): ${m.message}`);
         }
         await pool.query(`UPDATE supplier_oracle_site SET ext_bank_account_id=$2, oracle_status='BANK' WHERE id=$1`, [s.id, Number(r.ext_bank_account_id)]);
       }
@@ -237,7 +294,7 @@ export async function advance(caseId: number): Promise<string> {
           gstin: gstNumber(s), tds_section: pan ? s.tds_section : null, vendor_type: pan ? vendorType(pan, map) : null,
           party_class: partyClass(s.reg_type, s.state_code, s.org_id) }, ['status', 'message']);
         await pool.query(`UPDATE supplier_oracle_site SET oracle_status='REGISTRATIONS' WHERE id=$1`, [s.id]);
-        await log(pool, caseId, step, 'OK', `${s.site_code} (${s.org_id}): ${r.message}`);
+        await log(pool, caseId, step, 'OK', `${s.site_code} (${ouName(s.org_id)}): ${r.message}`);
       }
       await go('VERIFY');
     } else if (step === 'VERIFY') {

@@ -24,9 +24,19 @@ const DYNAMIC: Record<string, (db: Q, parent?: string) => Promise<LovItem[]>> = 
   // approvers by portal login (matrix levels 1-5; Mitesh 23-Nov: approvers are portal users, never typed)
   user_approver_email: async db => (await db.query(
     `SELECT DISTINCT u.login_id AS code, u.full_name || ' (' || u.employee_code || ')' AS meaning, NULL AS parent,
-            jsonb_build_object('name', u.full_name, 'employeeCode', u.employee_code, 'ouAccess', u.ou_access) AS attrs
+            jsonb_build_object('name', u.full_name, 'employeeCode', u.employee_code, 'ouAccess', u.ou_access, 'costCentre', e.seg_cost_centre) AS attrs
        FROM app_user u JOIN role_grant g ON g.app_user_id = u.id AND g.status = 'ACTIVE' AND g.role_code = 'APPROVER'
+       LEFT JOIN employee e ON e.code = u.employee_code   -- v46d point A: the approver's cost centre pre-fills the matrix row
       WHERE u.status IN ('ACTIVE','INVITED') AND u.employee_code IS NOT NULL ORDER BY 2`)).rows,
+  // v44: staff portal users by login (work owners, Department HOD); never typed
+  staff_user: async db => (await db.query(
+    `SELECT u.login_id AS code, u.full_name || COALESCE(' (' || u.employee_code || ')', '') AS meaning, NULL AS parent,
+            jsonb_build_object('name', u.full_name) AS attrs
+       FROM app_user u WHERE u.status IN ('ACTIVE','INVITED') AND u.user_type <> 'SUPPLIER' ORDER BY u.full_name`)).rows,
+  employee_code: async db => (await db.query(
+    `SELECT code, name || ' (' || code || ')' AS meaning, NULL AS parent, '{}'::jsonb AS attrs FROM employee WHERE status = 'ACTIVE' ORDER BY name`)).rows,
+  work_location: async db => (await db.query(
+    `SELECT DISTINCT dashboard_location AS code, dashboard_location AS meaning, NULL AS parent, '{}'::jsonb AS attrs FROM ou_location WHERE dashboard_location IS NOT NULL ORDER BY 1`)).rows,
   // Oracle suppliers (nightly V11 list) plus suppliers linked on the portal (so a supplier just linked is there at once)
   supplier: async db => (await db.query(
     `SELECT code, max(meaning) AS meaning, NULL AS parent, '{}'::jsonb AS attrs FROM (

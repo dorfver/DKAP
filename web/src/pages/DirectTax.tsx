@@ -1,3 +1,4 @@
+import { DataTable } from '../components/DataTable';
 // Direct Tax review of foreign-supplier invoices (coverage C5, decision 10o – for Direct Tax team review, not final).
 import { Fragment, useEffect, useState } from 'react';
 import { api, has, type Me } from '../api';
@@ -17,20 +18,22 @@ export function DirectTax({ me, open }: { me: Me; open: (id: number) => void }) 
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     <div className="toolbar">{(['PENDING', 'FORM15', 'ALL'] as const).map(t => <button key={t} className={`btn sm ${tab === t ? '' : 'ghost'}`} onClick={() => setTab(t)}>
       {t === 'PENDING' ? 'To review' : t === 'FORM15' ? '15CA / 15CB to record' : 'All'}</button>)}</div>
-    <div className="wrap"><table className="tbl"><thead><tr><th>Bill</th><th>Supplier</th><th>Invoice</th><th className="num">Amount</th><th>Site TDS</th><th>Direct Tax</th><th>15CA / 15CB</th><th /></tr></thead>
-      <tbody>{rows?.map(r => <Fragment key={r.id}>
-        <tr key={r.id}><td className="mono"><a href="#" onClick={e => { e.preventDefault(); open(r.id); }}>{r.portal_ref}</a></td>
-          <td>{r.legal_name}<div className="small">{r.supplier_number}{r.country ? ` · ${r.country}` : ''}</div></td>
-          <td>{r.invoice_num}<div className="small">{fmtD(r.invoice_date)}</div></td><td className="num">{amt(r.total, r.currency)}</td>
-          <td className="small">{r.site_tds ?? 'none on the site'}</td>
-          <td><Pill k={r.dt_status === 'CONFIRMED' ? 'ok' : r.dt_status === 'QUERY' ? 'bad' : 'warn'}>{r.dt_status === 'CONFIRMED' ? 'Confirmed' : r.dt_status === 'QUERY' ? 'Query' : 'To review'}</Pill>
-            {r.dt_review?.section && <div className="small">{r.dt_review.section} · {r.dt_review.rate}%{r.dt_review.treaty === 'YES' ? ' · treaty' : ''}</div>}</td>
-          <td className="small">{r.form15 ? (r.form15.kind === 'NOT_NEEDED' ? 'Not needed' : `${r.form15.kind.replace('_', ' + ')} ${r.form15.ackNo}`) : r.dt_status === 'CONFIRMED' ? <Pill k="warn">before payment</Pill> : '—'}</td>
-          <td>{dt && <button className="btn sm ghost" onClick={() => setSel(sel === r.id ? null : r.id)}>{sel === r.id ? 'Close' : r.dt_status === 'CONFIRMED' ? '15CA / 15CB' : 'Review'}</button>}</td></tr>
-        {sel === r.id && <tr key={`f${r.id}`}><td colSpan={8} style={{ background: 'var(--soft)' }}>
-          {r.dt_status !== 'CONFIRMED' ? <ReviewForm r={r} done={s => { setMsg({ t: 'ok', s }); setSel(null); load(); }} fail={s => setMsg({ t: 'err', s })} />
-            : <Form15 r={r} done={s => { setMsg({ t: 'ok', s }); setSel(null); load(); }} fail={s => setMsg({ t: 'err', s })} />}</td></tr>}</Fragment>)}
-        {rows && !rows.length && <tr><td colSpan={8} className="small">Nothing here.</td></tr>}</tbody></table></div>
+    {sel && rows?.find(r => r.id === sel) && (() => { const r = rows.find(x => x.id === sel)!; return <div className="card" style={{ background: 'var(--soft)', marginBottom: 10 }}>
+      <div className="sec-title"><h3>{r.portal_ref} · {r.legal_name} · {r.invoice_num}</h3><button className="btn sm ghost" onClick={() => setSel(null)}>Close</button></div>
+      {r.dt_status !== 'CONFIRMED' ? <ReviewForm r={r} done={s => { setMsg({ t: 'ok', s }); setSel(null); load(); }} fail={s => setMsg({ t: 'err', s })} />
+        : <Form15 r={r} done={s => { setMsg({ t: 'ok', s }); setSel(null); load(); }} fail={s => setMsg({ t: 'err', s })} />}</div>; })()}
+    {rows && <DataTable id={`dtax.${tab}`} title="Direct Tax review" rows={rows} sticky={2} empty="Nothing here." cols={[
+      { key: 'dt_status', label: 'Direct Tax', value: r => r.dt_status === 'CONFIRMED' ? 'Confirmed' : r.dt_status === 'QUERY' ? 'Query' : 'To review',
+        render: r => <><Pill k={r.dt_status === 'CONFIRMED' ? 'ok' : r.dt_status === 'QUERY' ? 'bad' : 'warn'}>{r.dt_status === 'CONFIRMED' ? 'Confirmed' : r.dt_status === 'QUERY' ? 'Query' : 'To review'}</Pill>
+          {r.dt_review?.section && <div className="small">{r.dt_review.section} · {r.dt_review.rate}%{r.dt_review.treaty === 'YES' ? ' · treaty' : ''}</div>}</> },
+      { key: 'portal_ref', label: 'Bill', render: r => <a className="mono" href="#" onClick={e => { e.preventDefault(); open(r.id); }}>{r.portal_ref}</a> },
+      { key: 'legal_name', label: 'Supplier', value: r => `${r.legal_name} ${r.supplier_number ?? ''} ${r.country ?? ''}`, render: r => <>{r.legal_name}<div className="small">{r.supplier_number}{r.country ? ` · ${r.country}` : ''}</div></> },
+      { key: 'invoice_num', label: 'Invoice' }, { key: 'invoice_date', label: 'Invoice date', date: true },
+      { key: 'total', label: 'Amount', num: true, render: r => amt(r.total, r.currency) }, { key: 'currency', label: 'Currency', hidden: true },
+      { key: 'site_tds', label: 'Site TDS', value: r => r.site_tds ?? 'none on the site' },
+      { key: 'form15', label: '15CA / 15CB', value: r => r.form15 ? (r.form15.kind === 'NOT_NEEDED' ? 'Not needed' : `${r.form15.kind.replace('_', ' + ')} ${r.form15.ackNo}`) : r.dt_status === 'CONFIRMED' ? 'before payment' : '',
+        render: r => <span className="small">{r.form15 ? (r.form15.kind === 'NOT_NEEDED' ? 'Not needed' : `${r.form15.kind.replace('_', ' + ')} ${r.form15.ackNo}`) : r.dt_status === 'CONFIRMED' ? <Pill k="warn">before payment</Pill> : '—'}</span> },
+      { key: 'act', label: '', noFilter: true, value: () => '', render: r => dt ? <button className="btn sm ghost" onClick={() => setSel(sel === r.id ? null : r.id)}>{sel === r.id ? 'Close' : r.dt_status === 'CONFIRMED' ? '15CA / 15CB' : 'Review'}</button> : null }]} />}
     {!dt && <p className="small">View only: the Direct Tax role reviews these (Admin grants it in Users).</p>}
   </>;
 }

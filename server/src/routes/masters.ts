@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { ouName, ouNames } from '../lib/ou.js';
 import { z, type ZodTypeAny } from 'zod';
 import type pg from 'pg';
 import { pool, tx } from '../db.js';
@@ -38,18 +39,106 @@ export const MASTERS: Record<string, Master> = {
       business_line: opt(z.string().max(80)), seg_company: opt(seg(2)), seg_product: opt(seg(4)), seg_client: opt(seg(4)),
       seg_cost_centre: opt(seg(3)), seg_location: opt(seg(3)), seg_intercompany: opt(seg(2)), seg_future1: opt(seg(4)),
       seg_future2: opt(seg(3)), reporting_manager: opt(z.string().max(120)),
+      reporting_manager_code: opt(z.string().trim().max(20)), email: opt(z.string().trim().email().max(120)),
     }),
     lov: { unit: 'unit', location: 'emp_location', department: 'department', business_line: 'emp_business_line',
            seg_company: 'gl_company', seg_product: 'gl_product', seg_client: 'gl_client', seg_cost_centre: 'gl_cost_centre',
            seg_location: 'gl_location', seg_intercompany: 'gl_intercompany', seg_future1: 'gl_future1', seg_future2: 'gl_future2',
-           reporting_manager: 'employee_name' },
+           reporting_manager: 'employee_name', reporting_manager_code: 'employee_code' },
     validate: async (_c, v) => {
+      if (v.reporting_manager_code && v.reporting_manager_code === v.code) return 'An employee cannot be their own reporting manager';
       const want = UNIT_COMPANY[String(v.unit ?? '')];
       if (want && v.seg_company && v.seg_company !== want) return `Company ${v.seg_company} does not match unit ${v.unit} (expected ${want})`;
       if (v.reporting_manager && v.reporting_manager === v.name) return 'An employee cannot be their own reporting manager';
       return zeroSegmentFields(v, { seg_product: 'Product', seg_client: 'Client', seg_cost_centre: 'Cost centre', seg_location: 'Location' });
     },
     end: async (c, k) => { await c.query(`UPDATE employee SET status='ENDED', end_date=CURRENT_DATE, updated_at=now() WHERE code=$1`, [k]); },
+  },
+  // v44 (Mitesh 26-Nov): who owns which work, by location and bill kind; 1st owner, then 2nd owner when the 1st is away
+  work_owner: {
+    table: 'work_owner', key: 'id', keyIsNumber: true, label: 'Work owners (My work)', editRoles: ['AP_FINANCE', 'AP_MANAGER'], order: 'work_type, location, bill_kind',
+    search: ['work_type', 'location', 'owner1_name', 'owner2_name', 'owner1_login', 'owner2_login', 'note'],
+    schema: z.object({
+      work_type: z.enum(['AP_REVIEW', 'INDEXING', 'DIRECT_TAX', 'MSME_UPDATE', 'BANK_CHANGE']), location: opt(z.string().max(60)),
+      bill_kind: z.enum(['ALL', 'PO', 'NONPO']).default('ALL'),
+      owner1_login: opt(z.string().trim().max(120)), owner2_login: opt(z.string().trim().max(120)), note: opt(z.string().max(200)),
+    }),
+    lov: { location: 'work_location', owner1_login: 'staff_user', owner2_login: 'staff_user' },
+    fill: async (c, v) => {
+      const nm = async (l: unknown) => l ? (await c.query('SELECT full_name FROM app_user WHERE lower(login_id)=lower($1)', [l])).rows[0]?.full_name ?? null : null;
+      // seeded rows carry names until the person is a portal user (Mitesh's table); a picked login replaces the name
+      return { owner1_name: v.owner1_login ? await nm(v.owner1_login) : v.owner1_name ?? null, owner2_name: v.owner2_login ? await nm(v.owner2_login) : v.owner2_name ?? null };
+    },
+    // v46j (3.44 point 1): one row per work type, location and bill kind, and no "All" row next to a PO / NONPO row for the same
+    // work and location - checked when the change is requested, in plain words (02-Dec: approval failed on a duplicate key)
+    validate: async (c, v) => {
+      if (v.owner1_login && v.owner1_login === v.owner2_login) return 'The 2nd owner must be a different person';
+      const WT: Record<string, string> = { AP_REVIEW: 'AP review', INDEXING: 'Indexing', DIRECT_TAX: 'Direct Tax', MSME_UPDATE: 'MSME update', BANK_CHANGE: 'Bank change' };
+      const BK: Record<string, string> = { ALL: 'All', PO: 'PO', NONPO: 'NONPO' };
+      const kind = String(v.bill_kind ?? 'ALL');
+      const clash = (await c.query(
+        `SELECT bill_kind, COALESCE(owner1_name, owner1_login, '-') AS o1, COALESCE(owner2_name, owner2_login, '-') AS o2 FROM work_owner
+          WHERE status='ACTIVE' AND work_type=$1 AND location IS NOT DISTINCT FROM $2 AND ($3::int IS NULL OR id<>$3)
+            AND (bill_kind=$4 OR $4='ALL' OR bill_kind='ALL') ORDER BY bill_kind`,
+        [v.work_type, v.location ?? null, v.id == null ? null : Number(v.id), kind])).rows;
+      if (!clash.length) return null;
+      const where = `${WT[String(v.work_type)] ?? v.work_type} · ${v.location ?? 'any location'}`;
+      const x = clash[0];
+      return x.bill_kind === kind
+        ? `${where} · ${BK[kind]} already exists (owners ${x.o1} / ${x.o2}). Change that row instead, or end it first.`
+        : `${where} already has a ${BK[x.bill_kind]} row (owners ${x.o1} / ${x.o2}). A location has either one "All" row or separate PO and NONPO rows - change or end the ${BK[x.bill_kind]} row first.`;
+    },
+    end: async (c, k) => { await c.query(`UPDATE work_owner SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  // v47 (3.49 / 3.50): who in Stores fixes GRNs, per OU and location - 1st owner, 2nd when the 1st is away (portal logins)
+  stores_contact: {
+    table: 'stores_contact', key: 'id', keyIsNumber: true, label: 'Stores contacts (GRN fixes)', editRoles: ['AP_FINANCE', 'AP_MANAGER'], order: 'org_id, location',
+    search: ['location', 'owner1_name', 'owner2_name', 'owner1_login', 'owner2_login', 'note'],
+    schema: z.object({ org_id: z.coerce.number().int(), location: z.string().trim().min(2).max(60),
+      owner1_login: z.string().trim().min(3).max(120), owner2_login: opt(z.string().trim().max(120)), note: opt(z.string().max(200)) }),
+    lov: { org_id: 'ou', location: 'work_location', owner1_login: 'staff_user', owner2_login: 'staff_user' },
+    fill: async (c, v) => {
+      const nm = async (l: unknown) => l ? (await c.query('SELECT full_name FROM app_user WHERE lower(login_id)=lower($1)', [l])).rows[0]?.full_name ?? null : null;
+      return { owner1_name: await nm(v.owner1_login), owner2_name: await nm(v.owner2_login) };
+    },
+    validate: async (c, v) => {
+      if (v.owner2_login && v.owner1_login === v.owner2_login) return 'The 2nd owner must be a different person';
+      return (await c.query(`SELECT 1 FROM stores_contact WHERE status='ACTIVE' AND org_id=$1 AND lower(location)=lower($2) AND ($3::int IS NULL OR id<>$3)`,
+        [v.org_id, v.location, v.id != null ? Number(v.id) : null])).rowCount ? 'This unit and location already have Stores contacts: change that row instead' : null;
+    },
+    end: async (c, k) => { await c.query(`UPDATE stores_contact SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  department_hod: {
+    table: 'department_hod', key: 'department', label: 'Department HOD (escalations)', editRoles: ['AP_FINANCE', 'AP_MANAGER'], order: 'department',
+    search: ['department', 'hod_login', 'hod_name', 'note'],
+    schema: z.object({ department: z.string().trim().min(2).max(80), hod_login: z.string().trim().max(120), note: opt(z.string().max(200)) }),
+    lov: { department: 'department', hod_login: 'staff_user' },
+    fill: async (c, v) => ({ hod_name: (await c.query('SELECT full_name FROM app_user WHERE lower(login_id)=lower($1)', [v.hod_login])).rows[0]?.full_name ?? null }),
+    end: async (c, k) => { await c.query(`UPDATE department_hod SET status='ENDED', updated_at=now() WHERE department=$1`, [k]); },   // v45: never deleted
+  },
+  // v46d (Mitesh 30-Nov point 5): HOD per OU + cost centre; empty OU = all OUs
+  cost_centre_hod: {
+    table: 'cost_centre_hod', key: 'id', keyIsNumber: true, label: 'Department HOD (OU + cost centre)', editRoles: ['AP_FINANCE', 'AP_MANAGER'], order: 'cost_centre, org_id NULLS FIRST',
+    search: ['cost_centre', 'hod_login', 'hod_name', 'note'],
+    schema: z.object({ org_id: z.coerce.number().int().nullable().optional(), cost_centre: z.string().trim().min(2).max(10), hod_login: z.string().trim().max(120), note: opt(z.string().max(200)) }),
+    lov: { org_id: 'ou', cost_centre: 'gl_cost_centre', hod_login: 'staff_user' },
+    fill: async (c, v) => ({ org_id: v.org_id || null, hod_name: (await c.query('SELECT full_name FROM app_user WHERE lower(login_id)=lower($1)', [v.hod_login])).rows[0]?.full_name ?? null }),
+    // one active row per OU (or all OUs) + cost centre (also the unique index cost_centre_hod_uk); on a change the row itself (merged id) is left out
+    validate: async (c, v) => (await c.query(`SELECT 1 FROM cost_centre_hod WHERE status='ACTIVE' AND COALESCE(org_id,0)=COALESCE($1::int,0) AND cost_centre=$2 AND ($3::int IS NULL OR id<>$3)`,
+      [v.org_id || null, v.cost_centre, v.id != null ? Number(v.id) : null])).rowCount ? 'This OU and cost centre already have an HOD: change that row instead' : null,
+    end: async (c, k) => { await c.query(`UPDATE cost_centre_hod SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  // v46e (Mitesh 30-Nov point 4.3): MSME suppliers whose bills may still be returned for a wrong requester
+  supplier_return_flag: {
+    table: 'supplier_return_flag', key: 'id', keyIsNumber: true, label: 'MSME suppliers returned like non-MSME', editRoles: ['AP_FINANCE', 'AP_MANAGER'], order: 'supplier_name',
+    search: ['supplier_number', 'supplier_name', 'note'],
+    schema: z.object({ supplier_number: z.string().trim().min(1).max(30), note: z.string().trim().min(3).max(300) }),
+    lov: { supplier_number: 'supplier' },
+    fill: async (c, v) => ({ supplier_name: (await c.query(`SELECT legal_name FROM supplier_case WHERE supplier_number=$1 ORDER BY id DESC LIMIT 1`, [v.supplier_number])).rows[0]?.legal_name
+      ?? (await c.query(`SELECT meaning FROM lov_value WHERE set_code='oracle_supplier' AND code=$1 LIMIT 1`, [v.supplier_number])).rows[0]?.meaning ?? null }),
+    validate: async (c, v) => (await c.query(`SELECT 1 FROM supplier_return_flag WHERE status='ACTIVE' AND supplier_number=$1 AND ($2::int IS NULL OR id<>$2)`,
+      [v.supplier_number, v.id != null ? Number(v.id) : null])).rowCount ? 'This supplier is already flagged' : null,
+    end: async (c, k) => { await c.query(`UPDATE supplier_return_flag SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   business_line_map: {
     table: 'business_line_map', key: 'business_line', label: 'Business line map', editRoles: ['AP_FINANCE'], order: 'business_line',
@@ -86,7 +175,7 @@ export const MASTERS: Record<string, Master> = {
     },
     validate: async (c, v) => {
       const ou = (await c.query(`SELECT attrs->>'company' AS company FROM lov_value WHERE set_code='ou' AND code=$1`, [String(v.org_id)])).rows[0];
-      if (ou && v.company_segment !== ou.company) return `Company segment for ORG_ID ${v.org_id} is ${ou.company}`;
+      if (ou && v.company_segment !== ou.company) return `Company segment for ${ouName(v.org_id)} is ${ou.company}`;
       if (typeof v.dk_gstin === 'string' && v.state_code !== v.dk_gstin.slice(0, 2)) return 'State code must be the first two digits of the GSTIN';
       return null;
     },
@@ -106,7 +195,7 @@ export const MASTERS: Record<string, Master> = {
     validate: async (c, v) => {
       if (v.employee_code === v.approver_code) return 'A requester cannot be their own approver';
       const u = (await c.query(`SELECT ou_access FROM app_user WHERE employee_code=$1 AND status='ACTIVE'`, [v.employee_code])).rows[0];
-      if (u && u.ou_access.length && !u.ou_access.includes(Number(v.org_id))) return `The requester has no access to ORG_ID ${v.org_id} (see Users)`;
+      if (u && u.ou_access.length && !u.ou_access.includes(Number(v.org_id))) return `The requester has no access to ${ouName(v.org_id)} (see Users)`;
       if (v.valid_to && String(v.valid_to) < String(v.valid_from)) return 'Valid to is before valid from';
       return null;
     },
@@ -139,7 +228,7 @@ export const MASTERS: Record<string, Master> = {
       for (let k = 2; k <= 5; k++) if (v[`approver${k}_email`] && !v[`approver${k - 1}_email`]) return `Fill approver ${k - 1} before approver ${k}`;
       for (const e of em) {
         const u = (await c.query(`SELECT ou_access FROM app_user WHERE lower(login_id)=$1`, [e])).rows[0];
-        if (u && u.ou_access?.length && !u.ou_access.includes(Number(v.org_id))) return `Approver ${e} has no access to ORG_ID ${v.org_id} (see Users)`;
+        if (u && u.ou_access?.length && !u.ou_access.includes(Number(v.org_id))) return `Approver ${e} has no access to ${ouName(v.org_id)} (see Users)`;
       }
       return null;
     },
@@ -335,6 +424,10 @@ export default async function masterRoutes(app: FastifyInstance) {
       const v = shape.safeParse(b.data.values);
       if (!v.success) return reply.code(400).send({ error: v.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') });
       values = v.data;
+      // v46j (3.44 point 1, root cause): a change keeps only the fields it really sends - a schema default (work_owner bill_kind
+      // 'ALL') must not overwrite the row's value when the field was not in the request (02-Dec: adding owner logins turned
+      // Mundra NONPO into All)
+      if (action === 'UPDATE') { const sent = (b.data.values ?? {}) as Record<string, unknown>; values = Object.fromEntries(Object.entries(values).filter(([k]) => k in sent)); }
       if (action === 'CREATE' && !m.keyIsNumber) key = String(values[m.key]);
       if (action === 'CREATE' && m.keyIsNumber) key = 'new';
     }
@@ -397,7 +490,18 @@ export default async function masterRoutes(app: FastifyInstance) {
         if (Number(cr.requested_by) === req.user!.id) return reply.code(403).send({ error: 'A second user must approve your own request' });
         const m = Object.values(MASTERS).find(x => x.table === cr.entity)!;
         if (verdict === 'approve') {
-          await apply(c, m, cr, req.user!.id);
+          // v46j (3.44 point 1): the master's own check again at approval (the data may have changed since the request);
+          // a database refusal is shown in plain words instead of "Something went wrong"
+          if (m.validate && cr.action !== 'END') {
+            const err = await m.validate(c, { ...(cr.before_value ?? {}), ...cr.payload, ...(m.keyIsNumber && cr.action !== 'CREATE' ? { [m.key]: cr.entity_key } : {}) });
+            if (err) return reply.code(400).send({ error: `${err} Reject this request and raise a new one.` });
+          }
+          try { await c.query('SAVEPOINT apply_change'); await apply(c, m, cr, req.user!.id); await c.query('RELEASE SAVEPOINT apply_change'); }
+          catch (e: any) {
+            if (e?.code !== '23505' && e?.code !== '23514') throw e;
+            await c.query('ROLLBACK TO SAVEPOINT apply_change');
+            return reply.code(400).send({ error: `This change cannot be applied: ${e.code === '23505' ? 'the same entry already exists' : 'a value is not allowed'}${e.detail ? ` (${String(e.detail).replace(/^Key /, '')})` : ''}. Reject this request and raise a new one.` });
+          }
           const after = cr.action === 'CREATE' && m.keyIsNumber ? cr.payload : await currentRow(c, m, cr.entity_key);
           await audit(c, { actorId: req.user!.id, action: 'CHANGE_APPROVED', entity: cr.entity, entityKey: cr.entity_key,
                            oldValue: cr.before_value ?? undefined, newValue: after, ip: req.ip });
@@ -422,6 +526,17 @@ export default async function masterRoutes(app: FastifyInstance) {
 
   // Audit trail (Admin): newest first, 20 a page; every filter matches part of the text, any case;
   // date from / to (Mitesh 20-Nov)
+  // v45 ITGC A1: seal what is waiting, then walk the whole hash chain; the result itself goes into the trail
+  app.post('/api/audit/verify', { preHandler: requireUser('ADMIN', 'CFO') }, async (req) => {
+    await pool.query('SELECT seal_audit(1000000)');
+    const breaks = (await pool.query('SELECT * FROM verify_audit() ORDER BY seal_no LIMIT 50')).rows;
+    const s = (await pool.query(`SELECT count(*)::int AS sealed, max(seal_no) AS last, (SELECT count(*)::int FROM audit_event WHERE seal_no IS NULL) AS waiting,
+                                        (SELECT min(at) FROM audit_event WHERE action='AUDIT_CHAIN_START') AS chain_start FROM audit_event WHERE seal_no IS NOT NULL`)).rows[0];
+    const out = { ok: breaks.length === 0, sealed: s.sealed, lastSeal: Number(s.last ?? 0), waiting: s.waiting, chainStart: s.chain_start,
+                  breaks: breaks.map(b => ({ sealNo: Number(b.seal_no), auditId: Number(b.audit_id), problem: b.problem })) };
+    await audit(pool, { actorId: req.user!.id, action: 'AUDIT_CHAIN_VERIFIED', entity: 'audit_event', newValue: { ok: out.ok, sealed: out.sealed, breaks: out.breaks.length }, ip: req.ip });
+    return out;
+  });
   app.get('/api/audit', { preHandler: requireUser('ADMIN') }, async (req) => {
     const { q = '', entity = '', key = '', action = '', who = '', from = '', to = '', limit = '20', offset = '0' } = req.query as Record<string, string>;
     const where = `WHERE ($1 = '' OR a.action ILIKE '%'||$1||'%' OR a.entity ILIKE '%'||$1||'%' OR a.entity_key ILIKE '%'||$1||'%'

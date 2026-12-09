@@ -3,8 +3,10 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { pool } from '../db.js';
 import { requireUser } from '../lib/auth.js';
+import { audit } from '../lib/audit.js';
 import { oracle, oracleConfigured, oracleSettings } from '../lib/oracle.js';
 import { checkTds, runJob, type JobName } from '../lib/oracleSync.js';
+import { oracleVersions } from '../lib/oracleVersion.js';
 
 export default async function oracleRoutes(app: FastifyInstance) {
   // Connection and job status (Admin and AP Finance can see it; only Admin can start a job)
@@ -33,7 +35,36 @@ export default async function oracleRoutes(app: FastifyInstance) {
          FROM lov_value WHERE source LIKE 'Oracle EBS%' GROUP BY set_code ORDER BY set_code`)).rows;
     const settings = (await pool.query(
       `SELECT key, value FROM setting WHERE key LIKE 'oracle\\_%' ORDER BY key`)).rows;
-    return { configured: oracleConfigured(), connect: s.connectString, user: s.user, runs, runsTotal, latest, copies, lists, settings };
+    // v46e: package / views version in Oracle against what this portal needs (Mitesh 30-Nov)
+    let versions: any = null;
+    try { versions = await oracleVersions((req.query as any).recheck === '1'); } catch (e) { versions = { error: (e as Error).message }; }
+    // v46g point 7: the portal's copy of Oracle data (state per part and OU, last runs with their time)
+    const { copyStatus } = await import('../lib/mirror.js');
+    const copy = await copyStatus(pool).catch(() => null);
+    return { configured: oracleConfigured(), connect: s.connectString, user: s.user, runs, runsTotal, latest, copies, lists, settings, versions, copy };
+  });
+
+  // v46i (3.41): invoice mailbox read through Microsoft Graph - status for Admin / AP Finance, "Read now" for Admin
+  app.get('/api/mail-intake/status', { preHandler: requireUser('ADMIN', 'AP_FINANCE') }, async () => {
+    const { intakeStatus } = await import('../lib/mailIntake.js');
+    return intakeStatus(pool);
+  });
+  app.post('/api/mail-intake/run', { preHandler: requireUser('ADMIN') }, async (req, reply) => {
+    const { intakeRun, graphConfigured } = await import('../lib/mailIntake.js');
+    if (!graphConfigured()) return reply.code(409).send({ error: 'The invoice mailbox is not set up on this server (GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_SECRET, INTAKE_MAILBOX)' });
+    try {
+      const r = await intakeRun(pool);
+      await audit(pool, { actorId: req.user!.id, action: 'MAIL_INTAKE_RUN', entity: 'mail_intake', entityKey: 'run', newValue: r, ip: req.ip });
+      return r;
+    } catch (e: any) { return reply.code(502).send({ error: e.message }); }
+  });
+
+  app.post('/api/oracle/copy/full', { preHandler: requireUser('ADMIN') }, async (req, reply) => {
+    if (!oracleConfigured()) return reply.code(409).send({ error: 'Oracle is not configured on this server' });
+    const { requestFullLoad } = await import('../lib/mirror.js');
+    requestFullLoad();
+    await audit(pool, { actorId: req.user!.id, action: 'ORACLE_COPY_FULL_REQUESTED', entity: 'oracle_copy', entityKey: 'full', ip: req.ip });
+    return { ok: true, note: 'The full load starts within a minute, one OU at a time; the screens read Oracle itself until it has finished.' };
   });
 
   app.post('/api/oracle/run/:job', { preHandler: requireUser('ADMIN') }, async (req, reply) => {

@@ -11,6 +11,7 @@ const DEF = ['', '', '9951', '1201', '000', '', '00', '0000', '000'];
 /** value = 'cc.aaaaaa.pppp.cccc.ccc.lll.ii.ffff.fff'; onChange gets the full account once all 9 are picked, else ''. */
 export function AcctPick({ value, onChange, disabled, company }: { value: string; onChange: (v: string) => void; disabled?: boolean; company?: string | null }) {
   const parts = value && value.split('.').length === 9 ? value.split('.') : DEF.map((d, i) => i === 0 && company ? company : d);
+  if (company) parts[0] = company;   // the company always comes from the GSTIN / location picked and cannot be changed (Mitesh 25-Nov)
   const set = (i: number, code: string | null) => {
     const p = [...parts]; p[i] = code ?? '';
     onChange(p.every(Boolean) ? p.join('.') : p.join('.'));

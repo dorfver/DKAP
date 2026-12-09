@@ -1,23 +1,44 @@
 # UAT / PROD on the Linux server. Put the values in deploy/.env (copy .env.example). Never commit .env.
 services:
   db:
-    image: postgres:16-alpine
+    # v45 B1: PostgreSQL 16 + pgaudit (deploy/db/Dockerfile). Database log kept on the server, outside the container.
+    image: dkap-db:16-pgaudit
+    build: { context: ./db }
     restart: unless-stopped
+    command: [ "postgres", "-c", "shared_preload_libraries=pgaudit", "-c", "pgaudit.log=ddl,role,write", "-c", "pgaudit.log_parameter=off",
+               "-c", "logging_collector=on", "-c", "log_directory=/var/log/postgresql", "-c", "log_filename=dkap-%Y-%m-%d.log",
+               "-c", "log_rotation_age=1d", "-c", "log_line_prefix=%m [%p] %u@%d %h " ]
     environment:
       POSTGRES_DB: dkap
       POSTGRES_USER: dkap
       POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
-    volumes: [ "dkap_pg:/var/lib/postgresql/data" ]
+    # Database log: a Docker volume until go-live (Mitesh 30-Nov); at go-live set PG_LOG_DIR to the server folder (Cutover checklist).
+    volumes: [ "dkap_pg:/var/lib/postgresql/data", "${PG_LOG_DIR:-dkap_pglog}:/var/log/postgresql" ]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U dkap -d dkap"], interval: 10s, retries: 10 }
+  # Migrations run once per start as the database owner.
+  # UNTIL GO-LIVE (Mitesh 30-Nov): the portal also runs as the owner (DB_PASSWORD) - no separate dkap_app login to set up.
+  # At go-live (Cutover checklist, ITGC B1) the app runs as dkap_app (APP_DB_PASSWORD), which cannot change the table design,
+  # change or delete audit rows, or truncate tables: put APP_DB_PASSWORD in .env and change the app's DATABASE_URL below.
+  migrate:
+    image: dkap-portal:${RELEASE:-r1}
+    build: { context: .., dockerfile: Dockerfile }
+    restart: "no"
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://dkap:${DB_PASSWORD}@db:5432/dkap
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-}
+      READONLY_DB_PASSWORD: ${READONLY_DB_PASSWORD:-}
+    command: [ "node", "dist/src/migrate.js" ]
   app:
     image: dkap-portal:${RELEASE:-r1}
     build: { context: .., dockerfile: Dockerfile }
     restart: unless-stopped
-    depends_on: { db: { condition: service_healthy } }
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    command: [ "node", "dist/src/index.js" ]
     environment:
       APP_ENV: ${APP_ENV:-uat}
       BASE_URL: ${BASE_URL:?set BASE_URL in .env}
-      DATABASE_URL: postgres://dkap:${DB_PASSWORD}@db:5432/dkap
+      DATABASE_URL: postgres://dkap:${DB_PASSWORD}@db:5432/dkap          # go-live: postgres://dkap_app:${APP_DB_PASSWORD}@db:5432/dkap
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       MAIL_LOG_ONLY: ${MAIL_LOG_ONLY:-false}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -25,15 +46,22 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-ap.portal@dorfketal.com}
+      SMTP_TLS: ${SMTP_TLS:-try}
       AUTH_RATE_MAX: ${AUTH_RATE_MAX:-10}
       ADMIN_WITH_FINANCE: ${ADMIN_WITH_FINANCE:-false}
       # Oracle read-back (Release 2): read-only user XXDK_PORTAL. Empty password = Oracle features off.
       ORACLE_CONNECT: ${ORACLE_CONNECT:-172.25.25.112:1531/EBS_TEST}
       ORACLE_USER: ${ORACLE_USER:-XXDK_PORTAL}
       ORACLE_PASSWORD: ${ORACLE_PASSWORD:-}
+      ORACLE_WEB_URL: ${ORACLE_WEB_URL:-}
       DATA_KEY: ${DATA_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+      GRAPH_TENANT_ID: ${GRAPH_TENANT_ID:-}
+      GRAPH_CLIENT_ID: ${GRAPH_CLIENT_ID:-}
+      GRAPH_CLIENT_SECRET: ${GRAPH_CLIENT_SECRET:-}
+      INTAKE_MAILBOX: ${INTAKE_MAILBOX:-}
     ports: [ "127.0.0.1:8080:8080" ]   # reached only through the HTTPS reverse proxy on the same server
 volumes:
   dkap_pg:
+  dkap_pglog:

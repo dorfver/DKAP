@@ -23,6 +23,9 @@ Parties:
 - Import invoices from foreign suppliers usually have no GSTIN for either party. Then set is_import = true, fill
   supplier_country and buyer_name, and leave the GSTINs null unless printed.
 - unregistered_supplier = true when an Indian supplier states it is not registered under GST or prints no GSTIN.
+- seller_address = the supplier's own address as printed (one line, commas between parts); seller_state = its state name;
+  seller_pin = its PIN code; seller_email = the supplier's e-mail if printed; seller_udyam = the supplier's Udyam / MSME
+  registration number if printed (e.g. "UDYAM-MH-26-0012345"); else null.
 
 Numbers and references:
 - invoice_number = the supplier's own invoice / document number printed in the document header.
@@ -43,12 +46,23 @@ Numbers and references:
 - lines = goods or service lines only (no tax, subtotal or total rows). Freight, packing and other charges printed as their
   own lines ARE lines. line amount = value of that line before GST. reimbursement = true for a pass-through line.
 - For each line also read, when printed on or next to that line (else null):
-  sales_doc_no: Dorf Ketal's sales / AR / GST / custom / commercial invoice number or delivery number the freight is for;
-  import_ref and import_ref_type: bill of lading (BL), air waybill (AWB), bill of entry (BOE), import consignment (CONSIGNMENT),
-  job number (JOB) or container number (CONTAINER);
+  sales_doc_no: Dorf Ketal's sales / AR / GST / custom / commercial invoice number or delivery number the freight is for
+  (e.g. "INV NO DPRE/26-27/0148", "Voucher Ref: MPRE/26-27/1789", "Dorf Reference No DOM/26121365" or EXP/26130057 – a DK GST
+  invoice, not the supplier's job number – or an OSP challan TCHN/26111132); several numbers comma-separated;
+  import_ref and import_ref_type: the shipment document – bill of lading (BL), air waybill (AWB), bill of entry for imports
+  (BOE, "BE NO"), shipping bill for exports (SB, "S/B NO"), or Dorf Ketal's import shipment number (SHIPMENT, e.g. "M/26-27/0098";
+  printed with the consignment number in front, "REF NO 504346/M/26-27/0098" = consignment 504346 + shipment M/26-27/0098);
+  container_no: container numbers (4 letters + 7 digits, e.g. EOLU8601474), never in import_ref;
+  The transporter's / forwarder's own job, booking and voucher numbers ("Other Reference: EXP/MUM/601/2026-2027",
+  "JOB NO IMP/...", "Voucher No: EXEM/M/0160/2627") are NOT Dorf Ketal references: leave them out;
   lr_no (lorry receipt / consignment note), vehicle_no, eway_bill;
   employee_code and traveller_name: the Dorf Ketal employee / passenger / guest the travel or hotel line is for;
   period: the month the line is for, as YYYY-MM (rent, storage, monthly services).
+- Transport / freight lines (road, sea, air; v46i lane rates): also read, from the line, the narration, the LR or the annexure:
+  lane_from and lane_to (places as printed, e.g. "Taloja", "Mundra", "Nhava Sheva", "Melbourne"), vehicle_type (e.g. "16 MT",
+  "Tempo", "40 ft trailer", "ODC", "20'", "40'"), carrier (the truck / shipping company that ran the trip, when it is not the
+  invoicing supplier, e.g. "Gajanan Good"), hazardous (true for HAZ / DG cargo, false for NON HAZ, else null) and trips
+  (number of trips / containers billed on the line). Else null.
 - document_type: one of ${DOC_TYPES.join(', ')}. Use "not a supplier document" when the file holds no supplier invoice
   or note addressed to DK: e.g. only a DK cover / approval sheet, a delivery order, or a debit note issued BY Dorf Ketal to the
   supplier (DK's letterhead or stamp as issuer). Then fill only notes.
@@ -64,19 +78,30 @@ export const INVOICE_TOOL = {
     properties: {
       document_type: { type: ['string', 'null'], description: 'one of: ' + DOC_TYPES.join(', ') },
       is_import: BOOL, unregistered_supplier: BOOL, seller_name: STR, supplier_country: STR, seller_gstin: STR, buyer_name: STR, buyer_gstin: STR,
+      seller_address: STR, seller_state: STR, seller_pin: STR, seller_email: STR, seller_udyam: STR,
       invoice_number: STR, invoice_date: STR, dk_internal_ref: STR, po_number: STR, grn_ref: STR, currency: STR, place_of_supply: STR, reverse_charge: BOOL,
       irn: STR, ack_no: STR, ack_date: STR, eway_bill: STR,
       taxable_amount: NUM, cgst: NUM, sgst: NUM, igst: NUM, cess: NUM, round_off: NUM, reimbursement_amount: NUM, total_amount: NUM,
       invoice_page: { type: ['integer', 'null'] },
       lines: { type: 'array', items: { type: 'object', properties: {
         description: STR, hsn_sac: STR, quantity: NUM, uom: STR, rate: NUM, amount: NUM, gst_rate_percent: NUM, reimbursement: BOOL,
-        sales_doc_no: STR, import_ref: STR, import_ref_type: STR, lr_no: STR, vehicle_no: STR, eway_bill: STR,
-        employee_code: STR, traveller_name: STR, period: STR } } },
+        sales_doc_no: STR, import_ref: STR, import_ref_type: STR, container_no: STR, lr_no: STR, vehicle_no: STR, eway_bill: STR,
+        employee_code: STR, traveller_name: STR, period: STR,
+        lane_from: STR, lane_to: STR, vehicle_type: STR, carrier: STR, hazardous: BOOL, trips: NUM } } },
       notes: { type: ['string', 'null'], description: 'anything unclear or unusual, short' },
     },
     required: ['document_type', 'seller_name', 'invoice_number', 'invoice_date', 'total_amount', 'lines'],
   },
 };
+
+/** v46i (3.42 pt 4): a network failure or an overloaded / unavailable service is tried again later, not read as "nothing found". */
+export function isTransient(e: any): boolean {
+  const st = Number(e?.status ?? 0);
+  if ([408, 429, 500, 502, 503, 504, 529].includes(st)) return true;
+  if (st) return false;
+  const m = String(e?.message ?? e ?? '').toLowerCase();
+  return /fetch failed|network|econnreset|econnrefused|etimedout|enotfound|eai_again|socket|timeout|timed out|aborted|terminated/.test(m);
+}
 
 export type Content = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } };
 export type CallResult = { data: any | null; inputTokens: number; outputTokens: number; costUsd: number; seconds: number };

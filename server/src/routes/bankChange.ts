@@ -3,6 +3,7 @@
 // DK's bank → callback to a known contact (not the one in the request) → approval by a different Finance user
 // (checker) → Oracle: new account at priority 1, old site assignment end-dated, payment hold on every site
 // (XXDK_AP_PORTAL_PKG.change_site_bank / hold_site) → the first payment run is held until Finance releases it.
+import { ouName, ouNames } from '../lib/ou.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -33,13 +34,13 @@ async function oracleChange(db: Q, b: any): Promise<{ ok: boolean; message: stri
   for (const s of sites) {
     const r = await ora.call(`BEGIN apps.xxdk_ap_portal_pkg.change_site_bank(p_portal_ref => :portal_ref, p_vendor_site_id => :vendor_site_id, p_ifsc => :ifsc,
         p_account_num => :account_num, p_holder_name => :holder_name, p_ext_bank_account_id => :ext_bank_account_id, p_status => :status, p_message => :message); END;`,
-      { portal_ref: b.ref, vendor_site_id: Number(s.vendor_site_id), ifsc: b.ifsc, account_num: decrypt(b.account_enc), holder_name: b.holder_name }, ['ext_bank_account_id', 'status', 'message']);
-    if (r.status !== 'S') return { ok: false, message: `${s.site_code} (${s.org_id}): ${r.message}${msgs.length ? ` – done before: ${msgs.join('; ')}` : ''}` };
+      { portal_ref: b.former_ref || b.ref, vendor_site_id: Number(s.vendor_site_id), ifsc: b.ifsc, account_num: decrypt(b.account_enc), holder_name: b.holder_name }, ['ext_bank_account_id', 'status', 'message']);
+    if (r.status !== 'S') return { ok: false, message: `${s.site_code} (${ouName(s.org_id)}): ${r.message}${msgs.length ? ` – done before: ${msgs.join('; ')}` : ''}` };
     await db.query('UPDATE supplier_oracle_site SET ext_bank_account_id=$2 WHERE vendor_site_id=$1', [s.vendor_site_id, Number(r.ext_bank_account_id)]);
     const h = await ora.call(`BEGIN apps.xxdk_ap_portal_pkg.hold_site(p_portal_ref => :portal_ref, p_vendor_site_id => :vendor_site_id, p_reason => :reason, p_status => :status, p_message => :message); END;`,
-      { portal_ref: b.ref, vendor_site_id: Number(s.vendor_site_id), reason: `Bank change ${b.ref}: first payment run held for Finance release` }, ['status', 'message']);
+      { portal_ref: b.former_ref || b.ref, vendor_site_id: Number(s.vendor_site_id), reason: `Bank change ${b.ref}: first payment run held for Finance release` }, ['status', 'message']);
     if (h.status !== 'S') return { ok: false, message: `${s.site_code}: bank changed, hold failed: ${h.message}` };
-    msgs.push(`${s.site_code} (${s.org_id}) ${r.message}; hold set`);
+    msgs.push(`${s.site_code} (${ouName(s.org_id)}) ${r.message}; hold set`);
   }
   return { ok: true, message: msgs.join('; ') };
 }
@@ -77,7 +78,7 @@ export default async function bankChangeRoutes(app: FastifyInstance) {
     let oraDup: string | null = null;
     if (oracleConfigured()) try {
       const r = await (await oracle()).select(`SELECT vendor_id FROM apps.xxdk_ap_portal_sup_bank_v WHERE account_hash = :h AND vendor_id <> :v AND ROWNUM = 1`, { h: hash, v: Number(k.vendor_id ?? -1) });
-      if (r.length) oraDup = `Oracle supplier id ${r[0].vendor_id}`;
+      if (r.length) oraDup = 'another Oracle supplier';
     } catch (e) { checks.push({ area: 'Bank change', check: 'Duplicate account', result: 'WARN', message: `Oracle check could not run: ${(e as Error).message.slice(0, 150)}`, owner: 'Finance' }); }
     if (portal || oraDup) checks.push({ area: 'Bank change', check: 'Duplicate account', result: 'FAIL', message: `Account already on ${portal ? `portal request ${portal.portal_ref}` : oraDup}: possible fraud, Finance to investigate.`, owner: 'Finance' });
     else checks.push({ area: 'Bank change', check: 'Duplicate account', result: 'PASS', message: 'Account + IFSC not on another supplier.', owner: 'Finance' });
@@ -90,7 +91,7 @@ export default async function bankChangeRoutes(app: FastifyInstance) {
         [k.id, me(req), d.reason, d.ifsc, br.bank ?? null, br.branch ?? null, d.holderName, d.acctType, d.acct.slice(-4), hash, encrypt(d.acct),
          old ? maskAcct(old.account_last4) : null, doc.rows[0].id, JSON.stringify(checks)]);
       const bid = Number(r.rows[0].id);
-      await c.query(`UPDATE bank_change SET ref = 'BC' || lpad(id::text, 5, '0') WHERE id=$1`, [bid]);
+      await c.query(`UPDATE bank_change SET ref = next_ref('BC') WHERE id=$1 AND ref IS NULL`, [bid]);
       await audit(c, { actorId: me(req), action: 'BANK_CHANGE_REQUESTED', entity: 'supplier_case', entityKey: String(k.id),
                        newValue: { request: bid, account: maskAcct(d.acct.slice(-4)), ifsc: d.ifsc, reason: d.reason }, ip: req.ip });
       for (const to of await supplierEmails(c, Number(k.id)))
@@ -175,7 +176,7 @@ export default async function bankChangeRoutes(app: FastifyInstance) {
     const sites = (await c.query(`SELECT vendor_site_id, site_code FROM supplier_oracle_site WHERE case_id=$1 AND vendor_site_id IS NOT NULL`, [b.case_id])).rows;
     for (const s of sites) {
       const r = await ora.call!(`BEGIN apps.xxdk_ap_portal_pkg.release_site(p_portal_ref => :portal_ref, p_vendor_site_id => :vendor_site_id, p_status => :status, p_message => :message); END;`,
-        { portal_ref: b.ref, vendor_site_id: Number(s.vendor_site_id) }, ['status', 'message']);
+        { portal_ref: b.former_ref || b.ref, vendor_site_id: Number(s.vendor_site_id) }, ['status', 'message']);
       if (r.status !== 'S') throw err(502, `${s.site_code}: ${r.message}`);
     }
     await c.query(`UPDATE bank_change SET hold_status='RELEASED', released_by=$2, released_at=now(), status='DONE' WHERE id=$1`, [b.id, me(req)]);

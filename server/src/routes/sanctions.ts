@@ -46,14 +46,23 @@ export default async function sanctionRoutes(app: FastifyInstance) {
     const lists = (await pool.query(`SELECT code, name, source, manual, entries, last_ok_at, last_try_at, status, error FROM sanction_list ORDER BY sort`)).rows;
     const run = (await pool.query(`SELECT * FROM sanction_run WHERE kind='WEEKLY' ORDER BY id DESC LIMIT 1`)).rows[0] ?? null;
     const hits = (await pool.query(
-      `SELECT h.*, du.full_name AS decided_by_name, cu.full_name AS cfo_name, c.portal_ref, c.invited_by, c.approved_by
+      `SELECT h.*, h.ref AS hit_ref, du.full_name AS decided_by_name, cu.full_name AS cfo_name, c.portal_ref, c.invited_by, c.approved_by
          FROM sanction_hit h LEFT JOIN app_user du ON du.id=h.decided_by LEFT JOIN app_user cu ON cu.id=h.cfo_by
          LEFT JOIN supplier_case c ON h.subject = 'CASE:' || c.id
         WHERE ($1 = 'ALL' OR ($1 = 'OPEN' AND h.status IN ('POSSIBLE','AWAITING_CFO','TRUE_MATCH')) OR h.status = $1)
         ORDER BY h.status = 'POSSIBLE' DESC, h.created_at DESC LIMIT 300`, [status])).rows;
     const mha = (await pool.query(`SELECT e.id, e.name, e.kind, e.program, e.added_at, u.full_name AS added_by FROM sanction_entry e LEFT JOIN app_user u ON u.id=e.added_by
                                     WHERE e.list_code='MHA' ORDER BY e.name`)).rows;
-    return { lists, run, hits: hits.map(h => ({ ...h, id: Number(h.id), ref: h.portal_ref ?? h.subject.replace('VENDOR:', 'Oracle supplier id '),
+    // v47h (3.75 point 5): the screening runs (weekly re-screens and daily downloads) and when the next re-screen is due
+    const runs = (await pool.query(`SELECT id, kind, started_at, finished_at, screened, hits, detail FROM sanction_run WHERE kind IN ('WEEKLY','DOWNLOAD') ORDER BY id DESC LIMIT 60`)).rows
+      .map(r => ({ ...r, id: Number(r.id) }));
+    const cfg = Object.fromEntries((await pool.query(`SELECT key, value FROM setting WHERE key IN ('sanction_rescreen_day','sanction_download_hour')`)).rows.map(r => [r.key, Number(r.value)]));
+    const day = Number.isFinite(cfg.sanction_rescreen_day) ? cfg.sanction_rescreen_day : 1, hour = Number.isFinite(cfg.sanction_download_hour) ? cfg.sanction_download_hour : 3;
+    const ist = new Date(Date.now() + 330 * 60000);            // IST wall clock (the server works in IST, INSTALL.md)
+    let add = (day - ist.getUTCDay() + 7) % 7; if (add === 0 && (ist.getUTCHours() >= hour || (run && Date.now() - new Date(run.started_at).getTime() < 20 * 3600e3))) add = 7;
+    const nd = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + add));
+    const nextRescreen = `${nd.toISOString().slice(0, 10)} after the ${String(hour).padStart(2, '0')}:00 download`;
+    return { lists, run, runs, nextRescreen, rescreenDay: day, hits: hits.map(h => ({ ...h, id: Number(h.id), ref: h.portal_ref ?? h.subject.replace('VENDOR:', 'Oracle supplier id '),
       mine: [h.invited_by, h.approved_by].map(Number).includes(me(req)) })), mha, stale: await listsStale() };
   });
 
@@ -192,9 +201,12 @@ export default async function sanctionRoutes(app: FastifyInstance) {
     await audit(pool, { actorId: me(req), action: 'SANCTION_DOWNLOAD', entity: 'sanction_list', entityKey: code ?? 'ALL', newValue: res, ip: req.ip });
     return res;
   });
+  // v46d (Mitesh 30-Nov point 9): the re-screen runs on the server in the background; the page shows "running since" and the result
   app.post('/api/sanctions/rescreen', { preHandler: requireUser('AP_FINANCE', 'ADMIN') }, async (req) => {
-    const r = await weeklyRescreen();
-    await audit(pool, { actorId: me(req), action: 'SANCTION_RESCREEN', entity: 'sanction_run', entityKey: 'WEEKLY', newValue: r, ip: req.ip });
-    return r;
+    const busy = (await pool.query(`SELECT started_at FROM sanction_run WHERE kind='WEEKLY' AND finished_at IS NULL AND started_at > now() - interval '3 hours' ORDER BY id DESC LIMIT 1`)).rows[0];
+    if (busy) return { running: true, startedAt: busy.started_at };
+    await audit(pool, { actorId: me(req), action: 'SANCTION_RESCREEN', entity: 'sanction_run', entityKey: 'WEEKLY', newValue: { started: true }, ip: req.ip });
+    void weeklyRescreen().catch(e => req.log.error(e, 'sanction re-screen failed'));
+    return { started: true };
   });
 }

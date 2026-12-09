@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api, fmt, has, type Me } from '../api';
-import { Select } from '../components/Ui';
+import { RefreshButton, Select } from '../components/Ui';
 
 type Run = { id: number; job: string; started_at: string; finished_at: string | null; status: string; rows_read: number; detail: Record<string, unknown>; error: string | null; started_by: string | null };
 type Status = { configured: boolean; connect: string; user: string; runs: Run[]; runsTotal: number; latest: { job: string; started_at: string; status: string; rows_read: number }[];
   copies: { invoices: number; holds: number; payments: number; payments_with_utr: number };
-  lists: { set_code: string; values: number; source: string; loaded_at: string }[] };
+  lists: { set_code: string; values: number; source: string; loaded_at: string }[]; versions?: any; copy?: any };
 type Tds = { status: string; canLoad: boolean; message: string; expected?: { section: string; rate: number; vendorType: string; setup: string; lowerDeduction: boolean; certificate: string | null } };
 
 const JOBS: Record<string, string> = { STATUS: 'Invoice, hold and payment status (every 30 min)', UTR: 'UTR for payments (daily, after bank reconciliation)', LOV: 'Lists of values (nightly)' };
@@ -39,6 +39,18 @@ export function OracleSync({ me }: { me: Me }) {
     <p className="sub">The portal reads Oracle EBS through the read-only XXDK_AP_PORTAL views ({s.user} @ {s.connect}). Status is read every 30 minutes, the UTR once a day after the morning bank reconciliation, and the lists of values every night; the times are settings in Masters › Settings.</p>
     {!s.configured && <div className="msg warn">Oracle is not configured on this server (no ORACLE_PASSWORD in the server settings). IT sets it; the portal works without it, using the lists loaded at install.</div>}
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
+    {/* v46e (Mitesh 30-Nov): the package and views version Oracle has, against what this portal needs */}
+    {s.versions?.configured && <div className={`card${s.versions.pkgOld || s.versions.viewsOld ? ' warnbox' : ''}`} style={{ marginBottom: 12 }}>
+      <div className="sec-title"><h3>Oracle objects for the portal</h3><button className="btn sm ghost" onClick={() => api<Status>('/api/oracle/status?recheck=1').then(setS)}>Check again</button></div>
+      <table className="tbl"><thead><tr><th>Object</th><th>In Oracle</th><th>This portal needs</th><th></th></tr></thead><tbody>
+        <tr><td>Package XXDK_AP_PORTAL_PKG</td><td className="mono">{s.versions.pkg ?? s.versions.pkgNote ?? '—'}</td><td className="mono">{s.versions.needs.pkg} or later</td>
+          <td>{s.versions.pkgOld ? <span className="pill bad">Older – ask the Oracle team to create package v{s.versions.needs.pkg}</span> : <span className="pill ok">OK</span>}</td></tr>
+        <tr><td>Views XXDK_AP_PORTAL_*_V ({s.versions.viewCount} views, {s.versions.withComment} with a version comment)</td><td className="mono">{s.versions.views ? `v${s.versions.views}` : 'no version comment yet'}</td><td className="mono">v{s.versions.needs.views} or later</td>
+          <td>{s.versions.viewsOld ? <span className="pill bad">{s.versions.views ? `Older – run views v${s.versions.needs.views}` : 'Run DK_AP_Portal_View_Comments_v1.0.sql'}</span> : <span className="pill ok">OK</span>}</td></tr>
+      </tbody></table>
+      <p className="hint small">Read from Oracle {s.versions.at ? new Date(s.versions.at).toLocaleString('en-IN') : ''} (kept 10 minutes).</p></div>}
+    {s.copy && <CopyCard c={s.copy} admin={has(me, 'ADMIN')} reload={() => api<Status>('/api/oracle/status').then(setS)} />}
+    <MailIntakeCard admin={admin} />
 
     {/* equal cards, same rows: job name / status / last run / Run now at the bottom (Mitesh 21-Nov) */}
     <div className="tiles jobs">{Object.keys(JOBS).map(job => { const r = last(job); return <div className="tile job" key={job}>
@@ -116,4 +128,55 @@ function TdsCheck() {
     {r && <div className={`msg ${r.canLoad ? 'ok' : 'err'}`}><b>{r.canLoad ? 'Can be loaded' : 'Stopped'}</b> — {r.message}
       {r.expected && <div className="small">Oracle: {r.expected.section} at {r.expected.rate}% · {r.expected.setup} · vendor type {r.expected.vendorType}{r.expected.lowerDeduction ? ` · lower-deduction certificate ${r.expected.certificate ?? ''}` : ''}</div>}</div>}
   </>;
+}
+
+/** v46g point 7: the portal's copy of Oracle data - which parts the screens read from it, per OU, and each run's time. */
+const OUN: Record<number, string> = { 0: 'Suppliers / lists', 722: 'Taloja', 102: 'Dadra', 1193: 'Dahej', 1499: 'Lote', 1801: 'Mundra' };
+const PART: Record<string, string> = { PO: 'POs, GRNs, ERS', SUP: 'Suppliers, banks', DOC: 'DK documents', REF: 'Locations, people, bank branches' };
+function CopyCard({ c, admin, reload }: { c: any; admin: boolean; reload: () => void }) {
+  const [msg, setMsg] = useState('');
+  const t = (x: string | null) => x ? new Date(x).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+  const slow = c.runs.filter((r: any) => r.slow).length;
+  return <div className={`card${slow ? ' warnbox' : ''}`} style={{ marginBottom: 12 }}>
+    <div className="sec-title"><h3>Portal copy of Oracle data</h3>
+      {admin && <button className="btn sm ghost" onClick={async () => { if (!confirm('Load the whole copy again now (one OU at a time)? Use outside working hours on Production.')) return;
+        try { setMsg((await api<any>('/api/oracle/copy/full', {})).note); } catch (e) { setMsg((e as Error).message); } }}>Full load now</button>}</div>
+    {msg && <div className="msg info">{msg}</div>}
+    <p className="hint small">Changes every {c.cfg.minutes} minutes; first full load and the {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][c.cfg.weeklyDay]} re-check at {c.cfg.nightHour}:00 IST.
+      {c.running ? ' A run is going now.' : ''} Screens read the copy for: <b>{c.served.length ? c.served.map((g: string) => PART[g]).join(', ') : 'nothing yet (they read Oracle itself)'}</b>.</p>
+    <div className="wrap"><table className="tbl compact"><thead><tr><th>Part</th><th>OU</th><th>Full load</th><th>Last run done</th></tr></thead>
+      <tbody>{c.states.map((x: any) => <tr key={x.part + x.orgId}><td>{PART[x.part]}</td><td>{OUN[x.orgId] ?? x.orgId}</td><td>{t(x.fullAt)}</td><td>{t(x.okAt)}</td></tr>)}
+        {!c.states.length && <tr><td colSpan={4} className="hint">Not loaded yet: the first full load runs at night (or Full load now).</td></tr>}</tbody></table></div>
+    <h3 style={{ marginTop: 12 }}>Last runs</h3>
+    <div className="wrap"><table className="tbl compact"><thead><tr><th>Started</th><th>Run</th><th>OU</th><th className="num">Time</th><th className="num">Rows</th><th>Result</th></tr></thead>
+      <tbody>{c.runs.slice(0, 30).map((r: any, i: number) => <tr key={i} style={r.slow ? { color: 'var(--fail)', fontWeight: 600 } : undefined}>
+        <td>{t(r.at)}</td><td>{r.kind === 'FULL' ? 'Full load' : r.kind === 'CHANGES' ? 'Changes' : 'Skipped'}</td><td>{OUN[r.orgId] ?? r.orgId}</td>
+        <td className="num">{r.seconds >= 60 ? `${Math.floor(r.seconds / 60)} min ${Math.round(r.seconds % 60)} s` : `${r.seconds} s`}</td><td className="num">{r.rows}</td>
+        <td className="small">{r.error ?? (r.slow ? `Over ${c.cfg.warnMinutes} minutes (Admin e-mailed)` : 'OK')}</td></tr>)}</tbody></table></div>
+    <div className="prow" style={{ marginTop: 6 }}><RefreshButton onRefresh={reload} label="Refresh this panel" className="btn sm ghost" /></div></div>;
+}
+
+/** v46i (3.41): the invoice mailbox read through Microsoft Graph - every few minutes, mails moved to Processed / Not an invoice. */
+function MailIntakeCard({ admin }: { admin: boolean }) {
+  const [m, setM] = useState<any>(null); const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false);
+  const load = () => api<any>('/api/mail-intake/status').then(setM).catch(e => setMsg((e as Error).message));
+  useEffect(() => { load(); }, []);
+  if (!m) return msg ? <div className="msg err">{msg}</div> : null;
+  const t = (x: string | null) => x ? new Date(x).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+  const ST: Record<string, string> = { DONE: 'To the Indexer queue', NOT_INVOICE: 'No invoice attached', FAILED: 'Could not be read' };
+  return <div className={`card${m.secretWarning ? ' warnbox' : ''}`} style={{ marginBottom: 12 }}>
+    <div className="sec-title"><h3>Invoice mailbox</h3>
+      {admin && m.configured && <button className="btn sm ghost" disabled={busy} onClick={async () => { setBusy(true); setMsg('');
+        try { const r = await api<any>('/api/mail-intake/run', {}); setMsg(`${r.mails} mail(s) read, ${r.items} invoice file(s) added to the Indexer queue.`); load(); }
+        catch (e) { setMsg((e as Error).message); } finally { setBusy(false); } }}>{busy ? 'Reading…' : 'Read now'}</button>}</div>
+    {msg && <div className="msg info">{msg}</div>}
+    {!m.configured ? <p className="hint small">Not set up on this server: IT puts GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_SECRET and INTAKE_MAILBOX in the settings file.</p>
+      : <p className="hint small"><b>{m.mailbox}</b> · {m.enabled ? `read every ${m.everyMinutes} minutes` : 'switched off (Masters › Settings › mail_intake, enabled)'}.
+        Each PDF / image attachment goes to the Indexer queue; the mail is moved to "Processed" or "Not an invoice".</p>}
+    {m.secretWarning && <div className="msg warn">The mailbox access key (client secret) expires on {m.secretExpires} ({m.secretDaysLeft} days). Ask IT for a new one and put it in the settings file.</div>}
+    {m.mails.length > 0 && <div className="wrap"><table className="tbl compact"><thead><tr><th>Received</th><th>From</th><th>Subject</th><th className="num">Files</th><th>Result</th></tr></thead>
+      <tbody>{m.mails.slice(0, 20).map((x: any) => <tr key={x.id}><td>{t(x.received_at)}</td><td className="small">{x.mail_from ?? '—'}</td><td className="small">{x.subject}</td>
+        <td className="num">{x.items}</td><td className="small">{x.error ?? ST[x.status] ?? x.status}</td></tr>)}</tbody></table></div>}
+    {m.runs[0]?.status === 'FAILED' && <div className="msg err small">Last run {t(m.runs[0].started_at)}: {m.runs[0].error}</div>}
+  </div>;
 }

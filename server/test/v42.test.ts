@@ -111,7 +111,7 @@ describe('v42 – reading, line references, product sold', () => {
     await pool.query(`UPDATE setting SET value='true' WHERE key='provision_requires_final_accounting'`);
     expect((await app.inject({ method: 'GET', url: `/api/provisions/${pr.id}`, headers: { cookie: fin } })).json().exceptions).toBe(3);
     await pool.query(`UPDATE setting SET value='false' WHERE key='provision_requires_final_accounting'`);
-    await pool.query('DELETE FROM provision_run WHERE id=$1', [pr.id]);
+    await pool.query(`UPDATE provision_run SET cut_off='2000-01-31' WHERE id=$1`, [pr.id]);   // v45: runs are never deleted; moved out of the way
     // AP can finalise while the bill is still with the approver
     const c = await post(fin, `/api/invoices/${id}/coding`, { vendorSiteId: 5809400, lines: [{ lineNo: 2, glAccount: v.lines[1].glAccount }] }, 'PUT');
     expect(c.statusCode).toBe(200);

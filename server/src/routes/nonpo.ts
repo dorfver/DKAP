@@ -1,6 +1,8 @@
 // Rest of the non-PO scope (Mitesh 22-Nov), on top of routes/invoices.ts:
 //   LD debit memos (point 9) · advances (D32: request, approval, AP, ledger, supplier view) · recurring bills (point 15, schedules
 //   in Masters) · month-end provision (I26) · supplier Payments & status (V7/V10) and Company documents (V8/V9).
+import { overdueAdvances, roleApprover, todayIst } from '../lib/advances.js';
+import { ouName, ouNames } from '../lib/ou.js';
 import { prefillFromOracle } from './suppliers.js';
 import { defaultExpenseAccount, zeroSegmentErrors } from '../lib/gl.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -18,7 +20,7 @@ const inr = (n: number) => '₹' + Number(n ?? 0).toLocaleString('en-IN', { mini
 const err = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const me = (req: FastifyRequest) => req.user!.id;
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const nextRef = async (db: { query: typeof pool.query }) => `B${String(Number((await db.query(`SELECT nextval('invoice_ref_seq') AS n`)).rows[0].n)).padStart(7, '0')}`;
+const nextRef = async (db: { query: typeof pool.query }) => String((await db.query(`SELECT next_ref('IN') AS r`)).rows[0].r);   // v45: IN + 8 digits
 /** Dorf Ketal location of an Oracle invoice from its GST lines (view V26), mapped to the OU / location master by
  *  org + inventory org + location (the GSTIN alone is shared, e.g. Taloja Plant, Malad HO and Lote). */
 async function oracleGstLocation(invoiceId: number): Promise<{ ouLocationId: number; dkGstin: string | null } | null> {
@@ -43,7 +45,7 @@ export const ldAccount = (pattern: string, l: { company_segment: string; locatio
 /** A supplier that is in Oracle but not on the portal: a reference record (no portal user) with its GST and Oracle sites read from
  *  Oracle (V11), so an advance or a debit note can be raised and sent to its Oracle site. Inviting the supplier later reuses it. */
 export async function oracleRefCase(db: Q, supplierNumber: string, actor: number): Promise<number> {
-  const have = (await db.query(`SELECT id FROM supplier_case WHERE supplier_number=$1 AND (status='ACTIVE' OR oracle_only) ORDER BY oracle_only, id DESC LIMIT 1`, [supplierNumber])).rows[0];
+  const have = (await db.query(`SELECT id FROM supplier_case WHERE supplier_number=$1 AND (status='ACTIVE' OR oracle_only OR change_kind IS NOT NULL) ORDER BY oracle_only, id DESC LIMIT 1`, [supplierNumber])).rows[0];
   if (have) return Number(have.id);
   let rows: Record<string, any>[] = [];
   if (oracleConfigured()) rows = await (await oracle()).select(
@@ -56,14 +58,24 @@ export async function oracleRefCase(db: Q, supplierNumber: string, actor: number
       vendor_site_code: x.attrs.siteCode, org_id: x.attrs.orgId, tds_section: x.attrs.tds ?? null, gstin: null }));
   }
   if (!rows.length) throw Object.assign(new Error(`Supplier ${supplierNumber} has no active site in Oracle`), { statusCode: 400 });
+  return refCaseFromRows(db, rows, actor, 'ADVANCE');
+}
+
+/** v47g (3.70 - 3.72): the reference record from Oracle site rows (live view, nightly copy mx.sup_v or the site list); actor null = made
+ *  by the portal itself (e-mail intake). source: why it was made - ADVANCE / INTAKE / PRELOAD. */
+export async function refCaseFromRows(db: Q, rows: Record<string, any>[], actor: number | null, source: 'ADVANCE' | 'INTAKE' | 'PRELOAD'): Promise<number> {
+  const supplierNumber = String(rows[0].supplier_number);
+  const have = (await db.query(`SELECT id FROM supplier_case WHERE supplier_number=$1 AND (status='ACTIVE' OR oracle_only OR change_kind IS NOT NULL) ORDER BY oracle_only, id DESC LIMIT 1`, [supplierNumber])).rows[0];
+  if (have) return Number(have.id);
   const ous = [...new Set(rows.map(r => Number(r.org_id)))];
-  const id = Number((await db.query(`INSERT INTO supplier_case(kind, status, oracle_only, legal_name, contact_email, ou_ids, purpose, sponsor, justification, vendor_id, supplier_number, pan, invited_by, data)
-      VALUES ('EXISTING','ACTIVE',true,$1,'',$2,'ONLY PAYMENT','Oracle reference','Oracle supplier not on the portal (advance / debit note)',$3,$4,$5,$6,$7) RETURNING id`,
+  const why = source === 'ADVANCE' ? 'Oracle supplier not on the portal (advance / debit note)' : source === 'INTAKE' ? 'Oracle supplier not on the portal (bill by e-mail)' : 'Oracle supplier of the last 12 months (pre-load)';
+  const id = Number((await db.query(`INSERT INTO supplier_case(kind, status, oracle_only, legal_name, contact_email, ou_ids, purpose, sponsor, justification, vendor_id, supplier_number, pan, invited_by, data, ref_source)
+      VALUES ('EXISTING','ACTIVE',true,$1,'',$2,'ONLY PAYMENT','Oracle reference',$8,$3,$4,$5,$6,$7,$9) RETURNING id`,
     [rows[0].vendor_name, ous, rows[0].vendor_id, supplierNumber, rows.find(r => r.pan)?.pan ?? null, actor,
-     JSON.stringify({ legalName: rows[0].vendor_name, domestic: 'Domestic', currency: 'INR' })])).rows[0].id);
-  await db.query(`UPDATE supplier_case SET portal_ref = 'S' || lpad(id::text, 6, '0') WHERE id=$1`, [id]);
+     JSON.stringify({ legalName: rows[0].vendor_name, domestic: 'Domestic', currency: 'INR' }), why, source])).rows[0].id);
+  await db.query(`UPDATE supplier_case SET portal_ref = next_ref('SP') WHERE id=$1 AND portal_ref IS NULL`, [id]);
   await prefillFromOracle(db, id, rows);
-  await audit(db, { actorId: actor, action: 'ORACLE_SUPPLIER_REFERENCED', entity: 'supplier_case', entityKey: String(id), newValue: { supplierNumber, sites: rows.length } });
+  await audit(db, { actorId: actor, action: 'ORACLE_SUPPLIER_REFERENCED', entity: 'supplier_case', entityKey: String(id), newValue: { supplierNumber, sites: rows.length, source } });
   return id;
 }
 
@@ -361,7 +373,7 @@ export default async function nonpoRoutes(app: FastifyInstance) {
                                                   WHERE s.set_code='oracle_site' AND s.enabled AND (s.attrs->>'orgId')::int = ANY($1)`, [orgs])).rows : [];
     const onPortal = new Set(sups.map(s => `${s.supplier_number}|${s.org_id}`));
     const ous = (await pool.query(`SELECT code, meaning FROM lov_value WHERE set_code='ou'`)).rows;
-    return { me: me1, rights: rights.map(r => ({ orgId: r.org_id, ouName: ous.find(o => o.code === String(r.org_id))?.meaning ?? `OU ${r.org_id}`,
+    return { me: me1, rights: rights.map(r => ({ orgId: r.org_id, ouName: ous.find(o => o.code === String(r.org_id))?.meaning ?? ouName(r.org_id),
         limit: r.value_limit_inr ? Number(r.value_limit_inr) : null, approver: r.approver_name ?? r.approver_code })),
       suppliers: [...sups.map(s => ({ key: `C${s.id}`, caseId: Number(s.id), name: s.legal_name, number: s.supplier_number, orgId: s.org_id, portal: true })),
         ...ora.filter(o => !onPortal.has(`${o.number}|${o.org_id}`)).map(o => ({ key: `O${o.number}`, caseId: null, name: o.name, number: o.number, orgId: o.org_id, portal: false }))]
@@ -393,7 +405,8 @@ export default async function nonpoRoutes(app: FastifyInstance) {
     against: z.enum(['PO', 'AGREEMENT', 'NONPO']),
     poNumber: z.string().trim().max(30).optional().nullable(), agreementId: z.coerce.number().int().optional().nullable(),
     amount: z.coerce.number().positive().max(1e10), neededBy: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable().or(z.literal('')),
-    description: z.string().trim().max(300), abgRef: z.string().trim().max(60).optional().nullable(), hasProforma: z.boolean().optional() });
+    description: z.string().trim().max(300), abgRef: z.string().trim().max(60).optional().nullable(), hasProforma: z.boolean().optional(),
+    expectedInvoiceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable().or(z.literal('')) });   // v47 (3.50): mandatory, checked below
   type AdvIn = z.infer<typeof advBody>;
   /** Checks before you submit (prototype rqnew). FAIL blocks submit. */
   const advanceChecks = async (req: FastifyRequest, d: AdvIn) => {
@@ -408,14 +421,14 @@ export default async function nonpoRoutes(app: FastifyInstance) {
     if (!d.caseId) {
       if (!d.supplierNumber) add('Supplier', 'FAIL', 'Pick the supplier');
       else add('Supplier in Oracle', oraSites.length ? 'PASS' : 'FAIL', oraSites.length ? `Not on the portal: paid on its Oracle site (${oraSites.map(x => x.attrs.siteCode).join(', ')}); no sanction screening on the portal yet`
-        : `Supplier ${d.supplierNumber} has no active Oracle site in OU ${d.orgId}`);
+        : `Supplier ${d.supplierNumber} has no active Oracle site in ${ouName(d.orgId)}`);
     } else if (!k || k.status !== 'ACTIVE') add('Supplier status & sanction screening', 'FAIL', 'Supplier not active on the portal');
     else {
       const hit = (await pool.query(`SELECT status FROM sanction_hit WHERE subject=$1 AND status IN ('POSSIBLE','AWAITING_CFO','TRUE_MATCH') ORDER BY id DESC LIMIT 1`, [`CASE:${k.id}`])).rows[0];
       add('Supplier status & sanction screening', hit?.status === 'TRUE_MATCH' ? 'FAIL' : hit ? 'WARN' : 'PASS', hit ? `Open screening result: ${hit.status.replace(/_/g, ' ').toLowerCase()}` : 'Active; no open screening hit');
     }
     const prepay = ((await pool.query(`SELECT value FROM setting WHERE key='advance_prepay_account'`)).rows[0]?.value ?? {})[String(d.orgId)];
-    add('Prepayment account', prepay ? 'PASS' : 'FAIL', prepay ? `${prepay} (setting advance_prepay_account)` : `No prepayment account for OU ${d.orgId}`);
+    add('Prepayment account', prepay ? 'PASS' : 'FAIL', prepay ? `${prepay} (setting advance_prepay_account)` : `No prepayment account for ${ouName(d.orgId)}`);
     const others = async (where: string, args: unknown[]) => Number((await pool.query(`SELECT COALESCE(sum(invoice_total),0) AS t FROM invoice WHERE kind='ADVANCE' AND status NOT IN ('REJECTED','CANCELLED') AND ${where}`, args)).rows[0].t);
     if (d.against === 'PO') {
       if (!d.poNumber) add('PO open and approved', 'FAIL', 'Pick the PO');
@@ -424,7 +437,7 @@ export default async function nonpoRoutes(app: FastifyInstance) {
         try { pos = await supplierPos(d.caseId ?? null, d.orgId, d.supplierNumber); } catch { pos = null; }
         const po = pos?.find(p => p.poNumber === d.poNumber);
         if (pos === null) add('PO open and approved', 'WARN', `PO ${d.poNumber}: Oracle not reachable, AP checks it`);
-        else if (!po) add('PO open and approved', 'FAIL', `PO ${d.poNumber} is not an open PO of this supplier in OU ${d.orgId}`);
+        else if (!po) add('PO open and approved', 'FAIL', `PO ${d.poNumber} is not an open PO of this supplier in ${ouName(d.orgId)}`);
         else {
           add('PO open and approved', po.approved ? 'PASS' : 'FAIL', `PO ${po.poNumber} ${po.approved ? 'approved' : 'not approved'} · received ${inr(po.received)} of ${inr(po.value)}`);
           const prev = await others(`po_number=$1 AND case_id IN (SELECT id FROM supplier_case WHERE supplier_number=$2)`, [d.poNumber, k?.supplier_number ?? d.supplierNumber]);
@@ -460,13 +473,34 @@ export default async function nonpoRoutes(app: FastifyInstance) {
     const hint = Object.entries(kw as Record<string, string[]>).filter(([, w]) => w.some(x => d.description.toLowerCase().includes(x.toLowerCase()))).map(([sec]) => sec);
     add('TDS suggested from the description', hint.length ? 'INFO' : 'WARN', hint.length ? `Keywords point to ${hint.join(', ')}; AP Finance decides` : 'No keyword found in the description; AP Finance picks the section');
     if (d.description.trim().length < 5) add('Reason / purpose', 'FAIL', 'Say why the advance is needed');
-    return { checks: out, right, k, prepay };
+    // v47 (3.50 / 3.51 / 3.53): expected invoice date on every request; another advance of the supplier past its date needs the
+    // AP Manager and then the AVP / VP Finance after the requester's approver
+    const today = todayIst();
+    if (!d.expectedInvoiceDate) add('Expected invoice date', 'FAIL', 'Give the date by which the supplier\'s invoice is expected');
+    else add('Expected invoice date', d.expectedInvoiceDate >= today ? 'PASS' : 'FAIL', d.expectedInvoiceDate >= today ? `Invoice expected by ${d.expectedInvoiceDate}; reminders 7 days before, on the date and weekly after it` : 'The expected invoice date cannot be in the past');
+    const vendorId = await vendorOf(d.caseId ?? null, d.supplierNumber);
+    let overdue: Awaited<ReturnType<typeof overdueAdvances>> = [];
+    let extra: { level: number; name: string; userId: number; status: 'PENDING'; role: string }[] = [];
+    if (vendorId) {
+      overdue = await overdueAdvances(pool, Number(vendorId), today);
+      if (!overdue.length) add('Earlier advances of the supplier', 'PASS', 'None past its expected invoice date');
+      else {
+        const list = overdue.map(o => `${o.portalRef ?? o.prepayNum} (${ouName(o.orgId)}) ${inr(o.left)} expected ${o.expectedDate}${o.expectedFrom === 'OLD_ADVANCE' ? ' (paid before the portal: prepayment date + days)' : ''}, ${o.daysOverdue} days overdue`).join('; ');
+        const apm = await roleApprover(pool, 'AP_MANAGER', d.orgId); const avp = await roleApprover(pool, 'AVP_FINANCE', d.orgId);
+        if (!apm || !avp) add('Earlier advance overdue', 'FAIL', `${list}. A new advance then needs the AP Manager and the AVP / VP Finance, but the portal has no ${!apm ? 'AP Manager' : 'AVP / VP Finance'} user for ${ouName(d.orgId)} yet`);
+        else {
+          add('Earlier advance overdue', 'WARN', `${list}. This request goes to the AP Manager (${apm.full_name}) and then the AVP / VP Finance (${avp.full_name}) after your approver`);
+          extra = [{ level: 2, name: `${apm.full_name} (AP Manager)`, userId: apm.id, status: 'PENDING', role: 'AP_MANAGER' }, { level: 3, name: `${avp.full_name} (AVP / VP Finance)`, userId: avp.id, status: 'PENDING', role: 'AVP_FINANCE' }];
+        }
+      }
+    } else add('Earlier advances of the supplier', 'INFO', 'Checked once the supplier is in Oracle');
+    return { checks: out, right, k, prepay, overdue, extra };
   };
   app.post('/api/advances/preview', { preHandler: requireUser('REQUESTER') }, async (req, reply) => {
     const b = advBody.safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'Supplier, OU and amount are needed for the checks' });
     const r = await advanceChecks(req, b.data);
-    return { checks: r.checks, route: r.right ? `L1 ${r.right.approver_name ?? r.right.approver_code} → AP check → Oracle` : null };
+    return { checks: r.checks, route: r.right ? `L1 ${r.right.approver_name ?? r.right.approver_code}${r.extra.map(x => ` → ${x.name}`).join('')} → AP check → Oracle` : null };
   });
   app.post('/api/advances', { preHandler: requireUser('REQUESTER') }, async (req, reply) => {
     const raw = req.body as any;
@@ -475,7 +509,7 @@ export default async function nonpoRoutes(app: FastifyInstance) {
     const d = b.data;
     let file: Awaited<ReturnType<typeof readFile>> | null = null;
     try { file = raw?.proforma ? await readFile(raw.proforma) : null; } catch (e: any) { return reply.code(400).send({ error: `Proforma / quotation: ${e.message}` }); }
-    const { checks, right, k, prepay } = await advanceChecks(req, d);
+    const { checks, right, k, prepay, overdue, extra } = await advanceChecks(req, d);
     const fails = checks.filter(c => c.result === 'FAIL');
     if (fails.length) return reply.code(400).send({ error: `Fix first: ${fails.map(c => `${c.check} (${c.message})`).join('; ')}`, checks });
     const id = await tx(async db => {
@@ -490,7 +524,9 @@ export default async function nonpoRoutes(app: FastifyInstance) {
           VALUES ($1,$2,'ADVANCE','Advance',$3,CURRENT_DATE,$4,$5,$5,$6,$7,$8,$9,$10,$11,0,$11,'PENDING_APPROVAL',$12,$12,$13,$14,$15) RETURNING id`,
         [ref, d.caseId, num, d.orgId, d.against === 'NONPO' && d.poNumber ? `${d.description} (PI ${d.poNumber})`.slice(0, 300) : d.description, d.against === 'PO' ? d.poNumber : null, d.against === 'AGREEMENT' ? d.agreementId : null,
          d.against, d.neededBy || null, d.abgRef || null, d.amount, right.approver_user_id, me(req),
-         JSON.stringify([{ level: 1, name: right.approver_name, userId: Number(right.approver_user_id), status: 'PENDING' }]), JSON.stringify(checks)])).rows[0].id);
+         JSON.stringify([{ level: 1, name: right.approver_name, userId: Number(right.approver_user_id), status: 'PENDING' }, ...extra]), JSON.stringify(checks)])).rows[0].id);
+      await db.query(`UPDATE invoice SET expected_invoice_date=$2, adv_overdue_ok=$3 WHERE id=$1`, [nid, d.expectedInvoiceDate,
+        overdue.length ? JSON.stringify(overdue.map(o => ({ prepayment: o.prepayNum, ref: o.portalRef, orgId: o.orgId, left: o.left, expected: o.expectedDate, daysOverdue: o.daysOverdue }))) : null]);
       await db.query(`INSERT INTO invoice_line(invoice_id, line_no, description, qty, rate, taxable, gst_type, gst_rate, gst_amount, gl_account)
                       VALUES ($1,1,$2,1,$3,$3,'NONE',0,0,$4)`, [nid, `Advance: ${d.description}`.slice(0, 240), d.amount, prepay]);
       if (file) await db.query(`INSERT INTO invoice_doc(invoice_id, kind, doc_name, file_name, mime, size_bytes, sha256, content, uploaded_by) VALUES ($1,'SUPPORTING','Proforma / quotation',$2,$3,$4,$5,$6,$7)`,
@@ -506,7 +542,8 @@ export default async function nonpoRoutes(app: FastifyInstance) {
   // advance ledger (AP) and the requester's / supplier's lists: Oracle payment from the read-back; application of the prepayment
   // is not in the read-back yet (shown as "from Oracle in a later release")
   const advanceRows = async (where: string, args: unknown[]) => (await pool.query(`SELECT i.id, i.portal_ref, i.invoice_num, i.invoice_date, i.invoice_total, i.status, i.purpose, i.po_number, i.org_id,
-        i.against_kind, i.needed_by, (SELECT agreement_no FROM agreement g WHERE g.id=i.agreement_id) AS agreement_no,
+        i.against_kind, i.needed_by, i.expected_invoice_date, (SELECT agreement_no FROM agreement g WHERE g.id=i.agreement_id) AS agreement_no,
+        (SELECT o.left_to_apply FROM ora_open_prepay o WHERE o.invoice_id=i.oracle_invoice_id) AS left_to_apply,
         c.legal_name AS supplier, c.supplier_number, rq.full_name AS requester, i.oracle_invoice_id,
         oi.amount_paid, oi.amount_remaining, (SELECT max(p.check_date) FROM ora_payment p WHERE p.invoice_id=i.oracle_invoice_id AND p.void_date IS NULL) AS paid_on,
         (SELECT string_agg(p.utr, ', ') FROM ora_payment p WHERE p.invoice_id=i.oracle_invoice_id AND p.void_date IS NULL) AS utr
@@ -544,20 +581,83 @@ export default async function nonpoRoutes(app: FastifyInstance) {
     const ids = inv.map(r => r.invoice_id);
     const pays = ids.length ? (await pool.query(`SELECT invoice_id, payment_voucher, check_number, check_date, amount_paid, payment_method, utr, bank_value_date
                                                     FROM ora_payment WHERE invoice_id = ANY($1) AND void_date IS NULL ORDER BY check_date`, [ids])).rows : [];
+    // v47 (D19): GST held / released, in plain words
+    const { supplierGstText } = await import('../lib/gstr2b.js');
+    const gstOf = new Map((await pool.query(`SELECT i.portal_ref, m.status, m.hold_state FROM gst_match m JOIN invoice i ON i.id=m.invoice_id WHERE i.case_id=$1`, [c.id])).rows
+      .map(r => [r.portal_ref, supplierGstText(r)]));
     return { invoices: inv.map(r => {
       const p = pays.filter(x => String(x.invoice_id) === String(r.invoice_id));
       // plain status for the supplier (prototype vpay): hold reasons in words, UTR only once reconciled (point 21)
       const status = r.cancelled_date ? 'Cancelled' : r.payment_status_flag === 'Y' ? 'Paid' : r.payment_status_flag === 'P' ? 'Part paid'
         : r.schedule_hold_flag === 'Y' ? 'On hold for payment' : r.validation_status === 'APPROVED' || r.validation_status === 'AVAILABLE' || (r.invoice_type === 'PREPAYMENT' && r.validation_status === 'UNPAID') ? 'Approved, awaiting payment' : 'Being checked by Dorf Ketal';
       return { invoiceNum: r.invoice_num, invoiceDate: r.invoice_date, type: r.invoice_type, amount: Number(r.invoice_amount ?? 0), paid: Number(r.amount_paid ?? 0),
-        remaining: Number(r.amount_remaining ?? 0), dueDate: r.first_due_date, status, portalRef: r.portal_ref,
+        remaining: Number(r.amount_remaining ?? 0), dueDate: r.first_due_date, status, portalRef: r.portal_ref, gst: r.portal_ref ? gstOf.get(r.portal_ref) ?? null : null,
         payments: p.map(x => ({ voucher: x.payment_voucher ?? x.check_number, date: x.check_date, amount: Number(x.amount_paid), method: x.payment_method, utr: x.utr, valueDate: x.bank_value_date })) };
     }) };
+  });
+  // v44 item 15: every payment (one Oracle payment = one check) with the invoices and credits it settled, and a payment advice
+  const paymentChecks = async (vendorId: number, checkId?: number) => {
+    const rows = (await pool.query(`SELECT p.check_id, p.check_number, p.payment_voucher, p.check_date, p.payment_method, p.utr, p.bank_value_date, p.org_id, p.amount_paid,
+                                           oi.invoice_id, oi.invoice_num, oi.invoice_date, oi.invoice_type, oi.invoice_amount, oi.currency, oi.source, pi.portal_ref
+                                      FROM ora_payment p JOIN ora_invoice oi ON oi.invoice_id=p.invoice_id LEFT JOIN invoice pi ON pi.oracle_invoice_id=oi.invoice_id
+                                     WHERE oi.vendor_id=$1 AND p.void_date IS NULL AND ($2::bigint IS NULL OR p.check_id=$2)
+                                     ORDER BY p.check_date DESC, p.check_id, oi.invoice_date, oi.invoice_num`, [vendorId, checkId ?? null])).rows;
+    const by = new Map<string, any>();
+    for (const r of rows) {
+      const k = String(r.check_id);
+      if (!by.has(k)) by.set(k, { checkId: Number(r.check_id), voucher: r.payment_voucher ?? r.check_number, checkNumber: r.check_number, date: r.check_date, method: r.payment_method,
+        utr: r.utr, valueDate: r.bank_value_date, orgId: r.org_id, currency: r.currency ?? 'INR', total: 0, invoices: [] as any[] });
+      const c = by.get(k); const amt = Number(r.amount_paid ?? 0); c.total += amt;
+      const credit = amt < 0 || ['CREDIT', 'DEBIT'].includes(String(r.invoice_type));
+      c.invoices.push({ invoiceNum: r.invoice_num, invoiceDate: r.invoice_date, type: r.invoice_type, portalRef: r.portal_ref, invoiceAmount: Number(r.invoice_amount ?? 0),
+        paid: amt, kind: !credit ? 'Invoice' : /TDS/i.test(`${r.source ?? ''} ${r.invoice_num}`) ? 'TDS deducted' : r.invoice_type === 'DEBIT' ? 'Debit note' : 'Credit / deduction' });
+    }
+    return [...by.values()].map(c => ({ ...c, total: Math.round(c.total * 100) / 100,
+      invoicesPaid: c.invoices.filter((x: any) => x.kind === 'Invoice').reduce((a: number, x: any) => a + x.paid, 0),
+      deducted: -c.invoices.filter((x: any) => x.kind !== 'Invoice').reduce((a: number, x: any) => a + x.paid, 0) }));
+  };
+  app.get('/api/supplier/payment-list', { preHandler: requireUser('SUPPLIER') }, async (req) => {
+    const c = (await pool.query('SELECT vendor_id FROM supplier_case WHERE app_user_id=$1', [me(req)])).rows[0];
+    return c?.vendor_id ? paymentChecks(Number(c.vendor_id)) : [];
+  });
+  /** Payment advice (printable; "Save as PDF" from the browser). The supplier sees its own; AP Finance any supplier's (?vendor=). */
+  app.get('/api/payments/:checkId/advice', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE', 'AP_MANAGER', 'CFO') }, async (req, reply) => {
+    const checkId = Number((req.params as any).checkId);
+    const sup = hasRole(req.user, 'SUPPLIER');
+    const c = sup ? (await pool.query('SELECT vendor_id, legal_name, supplier_number FROM supplier_case WHERE app_user_id=$1', [me(req)])).rows[0]
+      : (await pool.query(`SELECT c.vendor_id, c.legal_name, c.supplier_number FROM ora_payment p JOIN ora_invoice oi ON oi.invoice_id=p.invoice_id
+                            LEFT JOIN supplier_case c ON c.vendor_id=oi.vendor_id WHERE p.check_id=$1 LIMIT 1`, [checkId])).rows[0];
+    if (!c?.vendor_id) return reply.code(404).send({ error: 'Payment not found' });
+    const [p] = await paymentChecks(Number(c.vendor_id), checkId);
+    if (!p) return reply.code(404).send({ error: 'Payment not found' });
+    const ou = (await pool.query('SELECT ou_name, dk_gstin FROM ou_location WHERE org_id=$1 ORDER BY id LIMIT 1', [p.orgId])).rows[0];
+    const e = (x: unknown) => String(x ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]!));
+    const d = (x: any) => x ? new Date(x).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
+    const n = (x: number) => x.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    await audit(pool, { actorId: me(req), action: 'PAYMENT_ADVICE_VIEWED', entity: 'ora_payment', entityKey: String(checkId), ip: req.ip });
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Payment advice ${e(p.voucher)}</title><style>
+      body{font:13px/1.45 Arial,sans-serif;color:#0f1f38;margin:28px}h1{font-size:18px;margin:0;color:#1565c0}table{border-collapse:collapse;width:100%;margin-top:14px}
+      th,td{border:1px solid #d5e1f2;padding:6px 8px;text-align:left}th{background:#e3edfb}td.n,th.n{text-align:right}.kv td{border:0;padding:2px 12px 2px 0}.muted{color:#52627a}
+      tfoot td{font-weight:700;background:#f1f6fd}@media print{.noprint{display:none}body{margin:12mm}}</style></head><body>
+      <div class="noprint" style="text-align:right"><button onclick="print()">Print / Save as PDF</button></div>
+      <h1>Payment advice</h1><div class="muted">${e(ou?.ou_name ?? 'Dorf Ketal')}${ou?.dk_gstin ? ` · GSTIN ${e(ou.dk_gstin)}` : ''}</div>
+      <table class="kv"><tr><td class="muted">Paid to</td><td><b>${e(c.legal_name)}</b>${c.supplier_number ? ` (supplier ${e(c.supplier_number)})` : ''}</td></tr>
+      <tr><td class="muted">Payment</td><td>${e(p.voucher)}${p.checkNumber && p.checkNumber !== p.voucher ? ` · document ${e(p.checkNumber)}` : ''}</td></tr>
+      <tr><td class="muted">Date</td><td>${d(p.date)}</td></tr><tr><td class="muted">Method</td><td>${e(p.method ?? '—')}</td></tr>
+      <tr><td class="muted">Bank UTR</td><td>${e(p.utr ?? 'after bank reconciliation')}${p.valueDate ? ` · value date ${d(p.valueDate)}` : ''}</td></tr></table>
+      <table><thead><tr><th>Document</th><th>Date</th><th>Kind</th><th class="n">Document amount</th><th class="n">Settled in this payment</th></tr></thead><tbody>
+      ${p.invoices.map((x: any) => `<tr><td>${e(x.invoiceNum)}${x.portalRef ? ` <span class="muted">(${e(x.portalRef)})</span>` : ''}</td><td>${d(x.invoiceDate)}</td><td>${e(x.kind)}</td><td class="n">${n(x.invoiceAmount)}</td><td class="n">${n(x.paid)}</td></tr>`).join('')}
+      </tbody><tfoot><tr><td colspan="4">Invoices settled</td><td class="n">${n(p.invoicesPaid)}</td></tr>
+      ${p.deducted ? `<tr><td colspan="4">Less TDS, debit notes and other credits</td><td class="n">${n(-p.deducted)}</td></tr>` : ''}
+      <tr><td colspan="4">Net paid (${e(p.currency)})</td><td class="n">${n(p.total)}</td></tr></tfoot></table>
+      <p class="muted">From Dorf Ketal's Oracle books as read by the AP portal on ${d(new Date())}. TDS certificates (Form 16A) are issued separately. This advice is system-generated and needs no signature.</p>
+      </body></html>`;
+    return reply.header('Content-Type', 'text/html; charset=utf-8').header('Cache-Control', 'no-store').send(html);
   });
   app.get('/api/supplier/documents', { preHandler: requireUser('SUPPLIER') }, async (req) => {
     const c = (await pool.query('SELECT id FROM supplier_case WHERE app_user_id=$1', [me(req)])).rows[0];
     if (!c) return [];
-    return (await pool.query(`SELECT d.id, d.kind, d.file_name, d.mime, d.size_bytes, d.uploaded_at FROM supplier_doc d WHERE d.case_id=$1 ORDER BY d.kind, d.uploaded_at DESC`, [c.id])).rows
+    return (await pool.query(`SELECT d.id, d.ref, d.kind, d.file_name, d.mime, d.size_bytes, d.uploaded_at FROM supplier_doc d WHERE d.case_id=$1 ORDER BY d.kind, d.uploaded_at DESC`, [c.id])).rows
       .map(r => ({ ...r, id: Number(r.id), pending: String(r.kind).startsWith('UPDATE:') }));
   });
   app.get('/api/supplier/documents/:id', { preHandler: requireUser('SUPPLIER') }, async (req, reply) => {
@@ -596,7 +696,7 @@ export default async function nonpoRoutes(app: FastifyInstance) {
       exceptions, strict, proposed: live.filter(l => l.acct_status === 'PROPOSED').length };
   };
   app.get('/api/provisions', { preHandler: requireUser('AP_FINANCE', 'CFO') }, async () =>
-    (await pool.query('SELECT id, cut_off, step, gl_groups FROM provision_run ORDER BY cut_off DESC LIMIT 24')).rows);
+    (await pool.query('SELECT id, ref, cut_off, step, gl_groups FROM provision_run ORDER BY cut_off DESC LIMIT 24')).rows);
   app.get('/api/provisions/:id', { preHandler: requireUser('AP_FINANCE', 'CFO') }, async (req, reply) => {
     const v = await provView(Number((req.params as any).id));
     return v ?? reply.code(404).send({ error: 'Not found' });

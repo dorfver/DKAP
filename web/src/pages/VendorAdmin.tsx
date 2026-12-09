@@ -93,6 +93,8 @@ export function Sanctions({ me }: { me: Me }) {
     setBusy(true); setMsg(null);
     try { await fn(); setMsg({ t: 'ok', s: ok }); await load(); } catch (e) { setMsg({ t: 'err', s: (e as Error).message }); } finally { setBusy(false); }
   };
+  const rescreening = !!v?.run && !v.run.finished_at && Date.now() - new Date(v.run.started_at).getTime() < 3 * 3600_000;
+  useEffect(() => { if (!rescreening) return; const t = setInterval(load, 10_000); return () => clearInterval(t); }, [rescreening, load]);   // until it ends
   if (!v) return msg ? <div className="msg err">{msg.s}</div> : null;
   const fin = has(me, 'AP_FINANCE'), cfo = has(me, 'CFO');
   const SK: Record<string, [string, string]> = { POSSIBLE: ['warn', 'Possible match'], AWAITING_CFO: ['warn', 'Awaiting CFO'], TRUE_MATCH: ['bad', 'True match – blocked'], FALSE_POSITIVE: ['ok', 'False positive'] };
@@ -100,14 +102,34 @@ export function Sanctions({ me }: { me: Me }) {
     <div className="head"><div><h1>Sanction screening</h1><p className="sub">D34 option A: free official lists downloaded daily; every active supplier re-screened weekly; supplier entity only. A possible match stops the supplier until Finance clears it; a true match needs the CFO and puts the Oracle sites on payment hold through AP_VENDOR_PUB_PKG.</p></div></div>
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     {v.stale && <div className="note warn" style={{ marginBottom: 14 }}>{v.stale}</div>}
+    {/* v47h (3.75 point 5): when the suppliers were last screened, at the top */}
+    {(() => { const r = v.run, dl = (v.runs ?? []).find((x: any) => x.kind === 'DOWNLOAD');
+      const dt = (x: any) => x ? new Date(x).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+      return <div className="tiles" style={{ marginBottom: 14 }}>
+        <div className="tile"><span>Last re-screen of all suppliers</span><b style={{ fontSize: 17 }}>{rescreening ? 'Running…' : r ? dt(r.finished_at ?? r.started_at) : 'Not yet'}</b><small>weekly, every {['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][v.rescreenDay ?? 1]}</small></div>
+        <div className="tile"><span>Suppliers screened</span><b>{r?.screened ?? '—'}</b><small>portal and active Oracle suppliers</small></div>
+        <div className="tile"><span>New possible matches</span><b>{r?.hits ?? '—'}</b><small>in the last re-screen</small></div>
+        <div className="tile"><span>Next re-screen</span><b style={{ fontSize: 17 }}>{v.nextRescreen ?? '—'}</b><small>lists last downloaded {dt(dl?.finished_at ?? dl?.started_at)}</small></div>
+      </div>; })()}
+    <p className="hint small" style={{ marginTop: -6 }}>A new supplier is also screened at once when its onboarding is submitted (and when Finance presses Re-check); its matches appear under Possible matches.</p>
     <div className="card"><div className="sec-title"><h3>Lists</h3>{fin && <div className="prow">
       <button className="btn sm ghost" disabled={busy} onClick={() => run(() => api('/api/sanctions/download', {}), 'Download finished: see the status of each list')}>Download now</button>
-      <button className="btn sm ghost" disabled={busy} onClick={() => run(() => api('/api/sanctions/rescreen', {}), 'Re-screen finished')}>Re-screen all suppliers now</button></div>}</div>
+      <button className="btn sm ghost" disabled={busy || rescreening} onClick={() => run(() => api('/api/sanctions/rescreen', {}), 'Re-screen started on the server: you can leave this page; the result shows here when it is done')}>
+        {rescreening ? 'Re-screen running…' : 'Re-screen all suppliers now'}</button></div>}</div>
       <div className="wrap"><table className="tbl"><thead><tr><th>List</th><th>Source</th><th>Names</th><th>Last good copy</th><th>Status</th></tr></thead>
         <tbody>{v.lists.map((l: any) => <tr key={l.code}><td>{l.name}</td><td className="small">{l.source}</td><td>{l.entries}</td><td>{l.last_ok_at ? fmtD(l.last_ok_at) : '—'}</td>
           <td>{l.manual ? <Pill k="info">Kept by Finance</Pill> : <Pill k={l.status === 'OK' ? 'ok' : l.status === 'FAILED' ? 'bad' : ''}>{l.status === 'NEVER' ? 'Not downloaded yet' : l.status}</Pill>}
-            {l.error && <div className="hint">{l.error}</div>}</td></tr>)}</tbody></table></div>
-      <p className="hint">{v.run ? `Last weekly re-screen: ${fmtD(v.run.started_at)} · ${v.run.screened ?? 0} suppliers · ${v.run.hits ?? 0} new possible match(es)${v.run.detail ? ` · ${v.run.detail}` : ''}.` : 'No weekly re-screen yet.'} If a download fails the last good copy is used and its date shown; after 3 days onboarding approvals wait.</p>
+            {l.error && <div className="hint">{l.error}</div>}
+            {fin && !l.manual && l.status !== 'OK' && <button className="btn sm ghost" style={{ marginTop: 4 }} disabled={busy}
+              onClick={() => run(() => api('/api/sanctions/download', { code: l.code }), `${l.name}: downloaded again`)}>{l.status === 'FAILED' ? 'Retry this list' : 'Download this list'}</button>}</td></tr>)}</tbody></table></div>
+      <p className="hint">{rescreening ? `Re-screen running since ${new Date(v.run.started_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} – it continues on the server if you leave this page.` : v.run ? `Last weekly re-screen: ${fmtD(v.run.started_at)} · ${v.run.screened ?? 0} suppliers · ${v.run.hits ?? 0} new possible match(es)${v.run.detail ? ` · ${v.run.detail}` : ''}.` : 'No weekly re-screen yet.'} If a download fails the last good copy is used and its date shown; after 3 days onboarding approvals wait.</p>
+      <details style={{ marginTop: 8 }}><summary>Screening runs (last {(v.runs ?? []).length})</summary>
+        <div className="wrap"><table className="tbl" style={{ marginTop: 8 }}><thead><tr><th>Run</th><th>Started</th><th>Finished</th><th className="num">Suppliers</th><th className="num">New matches</th><th>Detail</th></tr></thead>
+          <tbody>{(v.runs ?? []).map((x: any) => <tr key={x.id}><td>{x.kind === 'WEEKLY' ? 'Re-screen of all suppliers' : 'List download'}</td>
+            <td>{new Date(x.started_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+            <td>{x.finished_at ? new Date(x.finished_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'running'}</td>
+            <td className="num">{x.kind === 'WEEKLY' ? x.screened ?? '' : ''}</td><td className="num">{x.kind === 'WEEKLY' ? x.hits ?? '' : ''}</td>
+            <td className="small">{x.kind === 'DOWNLOAD' ? (() => { try { const d = JSON.parse(x.detail ?? '{}'); return Object.entries(d).map(([k, y]: any) => `${k}: ${y?.status ?? y}`).join(' · '); } catch { return x.detail ?? ''; } })() : x.detail ?? ''}</td></tr>)}</tbody></table></div></details>
       {fin && <details open={showMha} onToggle={e => setShowMha((e.target as HTMLDetailsElement).open)}><summary className="small">India MHA (UAPA) list kept by Finance ({v.mha.length} names)</summary>
         <div className="form" style={{ marginTop: 8 }}><Field label="Name as on the MHA page" req><input value={mha.name} onChange={e => setMha({ ...mha, name: e.target.value })} /></Field>
           <Field label="Type"><Select placeholder={null} value={mha.kind} onChange={x => setMha({ ...mha, kind: x })} options={['Entity', 'Individual']} /></Field>
@@ -119,7 +141,7 @@ export function Sanctions({ me }: { me: Me }) {
     <div className="card"><div className="sec-title"><h3>Possible matches</h3>
       <div className="vf">{[['OPEN', 'Open'], ['FALSE_POSITIVE', 'False positives'], ['ALL', 'All']].map(([k, l]) => <button key={k} aria-pressed={f === k} onClick={() => setF(k)}>{l}</button>)}</div></div>
       <div className="wrap"><table className="tbl"><thead><tr><th>Ref</th><th>Name screened</th><th>Context</th><th>List entry</th><th>Score</th><th>Status</th><th>Action</th></tr></thead>
-        <tbody>{v.hits.length ? v.hits.map((x: any) => <Fragment key={x.id}><tr><td className="mono">{x.ref}<div><button className="btn sm ghost" style={{ marginTop: 4 }} onClick={() => setOpen(open === x.id ? null : x.id)}>{open === x.id ? 'Hide details' : 'Details'}</button></div></td><td>{x.name}{x.country ? ` · ${x.country}` : ''}</td><td className="small">{x.context}</td>
+        <tbody>{v.hits.length ? v.hits.map((x: any) => <Fragment key={x.id}><tr><td className="mono">{x.hit_ref}<div className="small">{x.ref}</div><div><button className="btn sm ghost" style={{ marginTop: 4 }} onClick={() => setOpen(open === x.id ? null : x.id)}>{open === x.id ? 'Hide details' : 'Details'}</button></div></td><td>{x.name}{x.country ? ` · ${x.country}` : ''}</td><td className="small">{x.context}</td>
           <td className="small">{x.entry_name}<br />{x.list_code} · {x.program ?? ''}{x.list_date ? ` · list of ${fmtD(x.list_date)}` : ''}</td><td>{x.score}</td>
           <td><Pill k={SK[x.status][0]}>{SK[x.status][1]}</Pill>{x.reason && <div className="hint">{x.reason} · {x.decided_by_name}</div>}{x.cfo_note && <div className="hint">CFO: {x.cfo_note} · {x.cfo_name}</div>}
             {x.hold_status && <div className="hint">Oracle hold: {x.hold_status}{x.hold_message ? ` (${x.hold_message.slice(0, 120)})` : ''}</div>}</td>

@@ -6,13 +6,13 @@ import { type Check, CheckTable, Field, Pill, Select, StatusPill, Upload, fileTo
 import { OracleSites } from './VendorOnboarding';
 
 type Doc = { id: number; kind: string; ref_id: number | null; file_name: string; valid_to?: string | null };
-type Gst = { id?: number; regType: string; gstin?: string; addressLine1?: string; addressLine2?: string; addressLine3?: string; addressLine4?: string; city?: string; stateCode?: string; pin?: string;
+type Gst = { id?: number; regType: string; gstin?: string; addressLine1?: string; addressLine2?: string; addressLine3?: string; addressLine4?: string; city?: string; stateCode?: string; province?: string; pin?: string;
   oracleKnown?: boolean; planned?: boolean; bank?: { id: number; ifsc: string; holder: string; acctType: string; masked: string } | null };
 type View = { id: number; ref: string; kind: string; status: string; statusLabel: string; changeKind: string | null; step: number; reviewNote: string | null; supplierNumber: string | null;
   ous: string[]; locked: string[]; d: Record<string, any>; gst: Gst[]; docs: Doc[]; bank: { masked: string; bank: string | null; branch: string | null; address: string | null; known: boolean | null } | null;
   checks: Check[]; fields: Record<string, 'H' | 'O' | 'R'>; editable: boolean; requests: any[]; sites: any[];
   lists: { constitutions: string[]; business: string[]; regTypes: string[]; enterprise: string[]; activity: string[]; acctTypes: string[]; currencies: string[];
-           states: Record<string, string>; steps: string[]; stepAreas: string[][] } };
+           states: Record<string, string>; steps: string[]; stepAreas: string[][]; provinces?: Record<string, Record<string, string>> } };
 
 const COUNTRIES: [string, string][] = [['US', 'United States of America'], ['GB', 'United Kingdom'], ['FR', 'France'], ['DE', 'Germany'], ['NL', 'Netherlands'], ['IT', 'Italy'], ['ES', 'Spain'],
   ['BE', 'Belgium'], ['CH', 'Switzerland'], ['SE', 'Sweden'], ['SG', 'Singapore'], ['AE', 'United Arab Emirates'], ['SA', 'Saudi Arabia'], ['QA', 'Qatar'], ['CN', 'China'], ['JP', 'Japan'],
@@ -137,12 +137,14 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
     {T('purpose', 'Business purpose (what you will supply)', { req: true, ph: 'e.g. Catalyst raw material, CFS handling' })}
     {S('iec', 'IEC enlisted (import-export code)?', ['No', 'Yes'])}
     {d.iec === 'Yes' && T('iecCode', 'IEC code', { req: true, max: 10, upper: true })}
-    {show('incorporation') && ['Company', 'LLP', 'Firm'].includes(d.constitution) && <Field label="Incorporation certificate / partnership deed" req={reqF('incorporation')} err={errors.incorporationDoc} full>
+    {!imp && show('incorporation') && ['Company', 'LLP', 'Firm'].includes(d.constitution) && <Field label="Incorporation certificate / partnership deed" req={reqF('incorporation')} err={errors.incorporationDoc} full>
+      <Upload label="Upload certificate" file={docOf('INCORPORATION')?.file_name} docId={docOf('INCORPORATION')?.id} onFile={f => upload('INCORPORATION', f)} /></Field>}
+    {imp && <Field label="Company registration certificate (if any)" err={errors.incorporationDoc} full hint="Certificate of incorporation or registration in the supplier's country">
       <Upload label="Upload certificate" file={docOf('INCORPORATION')?.file_name} docId={docOf('INCORPORATION')?.id} onFile={f => upload('INCORPORATION', f)} /></Field>}
     {show('quality') && <Field label="Quality certificates" req={reqF('quality')} err={errors.qualityDoc} full><Upload label="Upload certificate" file={docOf('QUALITY')?.file_name} docId={docOf('QUALITY')?.id} onFile={f => upload('QUALITY', f)} /><ValidTo kind="QUALITY" vt={vt} setVt={setVt} cur={docOf('QUALITY')?.valid_to} /></Field>}
   </div><p className="hint" style={{ marginTop: 8 }}><span className="req">*</span> mandatory. Excise ID from the old vendor form is not asked (pre-GST, not used).</p></>;
   if (step === 1) body = <div className="form">
-    {T('pan', imp ? 'Tax ID (foreign)' : 'PAN', { req: true, max: imp ? 30 : 10, upper: true })}
+    {T('pan', imp ? 'Tax ID in your country (if any)' : 'PAN', { req: !imp, max: imp ? 30 : 10, upper: true })}
     {!imp && show('s194q') && S('s194q', '194Q applicable (turnover over ₹10 crore)', ['Yes', 'No'], reqF('s194q'))}
     {!imp && <Field label="PAN copy" req err={errors.panDoc} full><Upload label="Upload PAN copy" file={docOf('PAN')?.file_name} docId={docOf('PAN')?.id} onFile={f => upload('PAN', f)} /></Field>}
     {!imp && show('ldc') && <Field label="Lower / nil deduction certificate (if you have one)" req={reqF('ldc')} err={errors.ldcDoc} full>
@@ -164,6 +166,9 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
           <Field label="Address line 3 (area)"><input value={g.addressLine3 ?? ''} maxLength={240} onChange={x => setG(n, 'addressLine3', x.target.value)} /></Field>
           <Field label="Address line 4 (village)"><input value={g.addressLine4 ?? ''} maxLength={240} onChange={x => setG(n, 'addressLine4', x.target.value)} /></Field>
           {!imp && <Field label="State" req err={e(n, 'stateCode')}><Select value={g.stateCode} onChange={x => setGst(gst.map((r, i) => i === n ? { ...r, stateCode: x, city: r.stateCode === x ? r.city : '' } : r))} options={Object.entries(v.lists.states).map(([k, s]) => ({ value: k, label: `${k} ${s}` }))} /></Field>}
+          {imp && (v.lists.provinces?.[d.country] ? <Field label={(d.country) === 'CA' ? 'Province' : 'State'} req err={e(n, 'province')}>
+              <Select value={g.province} onChange={x => setG(n, 'province', x)} options={Object.entries(v.lists.provinces![d.country]).map(([k, s]) => ({ value: k, label: `${k} ${s}` }))} /></Field>
+            : <Field label="State / province" req err={e(n, 'province')}><input value={g.province ?? ''} maxLength={150} onChange={x => setG(n, 'province', x.target.value)} /></Field>)}
           {show('city') && <Field label="City" req={reqF('city')} err={e(n, 'city')} hint={imp ? undefined : !g.stateCode ? 'Pick the state first' : undefined}>
             <CityPick state={imp ? null : g.stateCode ?? null} value={g.city ?? ''} onChange={x => setG(n, 'city', x)} /></Field>}
           {show('pin') && <Field label={imp ? 'Postal code' : 'PIN / postal code'} req={reqF('pin')} err={e(n, 'pin')}><input value={g.pin ?? ''} maxLength={imp ? 10 : 6} onChange={x => setG(n, 'pin', x.target.value)} /></Field>}
@@ -172,7 +177,7 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
         </div></fieldset></div>)}
       <div className="prow" style={{ marginTop: 10 }}><button className="btn ghost" type="button" onClick={() => setGst([...gst, { regType: imp ? 'Importer' : 'Registered' }])}>+ Add another GSTIN</button></div></>;
   }
-  if (step === 3) body = <div className="form">
+  if (step === 3) body = imp ? <div className="msg info">MSME (Udyam) registration applies to Indian enterprises only; nothing to fill for a foreign supplier.</div> : <div className="form">
     {S('msme', 'Registered under MSMED Act (Udyam)?', ['Yes', 'No'], true)}
     {d.msme === 'Yes' && <>
       {T('udyam', 'Udyam number', { req: true, ph: 'UDYAM-MH-33-0012345', upper: true })}
@@ -230,10 +235,11 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     <div className="card">{ro ? <fieldset disabled className="ro-form" style={{ border: 0, padding: 0, margin: 0 }}>{body}</fieldset> : body}</div>
     {stepChecks.length > 0 && step < 6 && <div className="card"><h3>Checks on this step</h3><div style={{ marginTop: 8 }}><CheckTable checks={stepChecks} /></div></div>}
-    <div className="prow between" style={{ marginTop: 14 }}><button className="btn ghost" disabled={step === 0 || busy} onClick={() => go(step - 1)}>Back</button>
+    {/* v47g (point 2b): the Back / Next / Submit bar stays at the bottom of the screen, with the failed checks or the error in it */}
+    <div className="submitbar"><div className={`submitbar-row ${(!ro && step === 6 && fails > 0) || msg?.t === 'err' ? 'stopped' : ''}`}><button className="btn ghost" disabled={step === 0 || busy} onClick={() => go(step - 1)}>Back</button>
+      {msg?.t === 'err' ? <span className="bad-text small">{msg.s}</span> : !ro && step === 6 && fails > 0 ? <span className="bad-text small"><b>{fails} check(s) failed</b> – fix them before submitting (see the checks above).</span> : null}
       {step < 6 ? <button className="btn" disabled={busy} onClick={() => go(step + 1)}>Next</button>
-        : !ro && <button className="btn" disabled={busy || fails > 0 || d.decl !== true} onClick={submit}>Submit registration</button>}</div>
-    {!ro && step === 6 && fails > 0 && <div className="note warn" style={{ marginTop: 10 }}>{fails} check(s) failed. Fix them before submitting.</div>}
+        : !ro && <button className="btn" disabled={busy || fails > 0 || d.decl !== true} onClick={submit}>Submit registration</button>}</div></div>
   </>;
 }
 

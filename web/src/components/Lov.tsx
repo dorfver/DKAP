@@ -59,7 +59,7 @@ export function Combo({ items, value, onPick, disabled, placeholder, emptyText, 
     document.addEventListener('mousedown', close); return () => document.removeEventListener('mousedown', close);
   }, []);
   const pick = (v: string | null) => { onPick(v); setOpen(false); setQ(''); box.current?.dispatchEvent(new CustomEvent('dkap:edit', { bubbles: true })); };
-  return <div className="lov" ref={box}>
+  return <div className={`lov ${disabled ? 'locked' : ''}`} ref={box}>
     <input id={id} value={open ? q : cur ? cur.label : (value ?? '')} disabled={disabled} autoComplete="off"
       placeholder={disabled ? '' : open && cur ? cur.label : placeholder ?? `Type to search ${items.length || ''} values`}
       onFocus={() => { setOpen(true); setHi(0); }} onClick={() => setOpen(true)}
@@ -68,7 +68,9 @@ export function Combo({ items, value, onPick, disabled, placeholder, emptyText, 
         if (e.key === 'ArrowDown') { setOpen(true); setHi(Math.min(hi + 1, shown.length - 1)); e.preventDefault(); }
         else if (e.key === 'ArrowUp') { setHi(Math.max(hi - 1, 0)); e.preventDefault(); }
         else if (e.key === 'Enter' && open && shown[hi]) { pick(shown[hi].value); e.preventDefault(); }
-        else if (e.key === 'Escape' || e.key === 'Tab') { setOpen(false); setQ(''); }
+        // Tab takes the highlighted value when something was typed, then moves on (Mitesh 25-Nov), like Oracle LOVs
+        else if (e.key === 'Tab') { if (open && q.trim() && shown[hi]) pick(shown[hi].value); else { setOpen(false); setQ(''); } }
+        else if (e.key === 'Escape') { setOpen(false); setQ(''); }
       }} />
     <span className="lov-caret" aria-hidden onMouseDown={e => { e.preventDefault(); if (!disabled) { setOpen(!open); box.current?.querySelector('input')?.focus(); } }}>▾</span>
     {value && !cur && items.length > 0 && !open && <div className="small" style={{ color: 'var(--warn)' }}>Current value is not in the list</div>}
@@ -82,14 +84,15 @@ export function Combo({ items, value, onPick, disabled, placeholder, emptyText, 
   </div>;
 }
 
-export function Lov({ set, parent, value, onPick, disabled, placeholder, showCode = true, filter }: {
+export function Lov({ set, parent, value, onPick, disabled, placeholder, showCode = true, filter, first, firstNote }: {
   set: string | null; parent?: string | null; value: string | null | undefined; disabled?: boolean; placeholder?: string;
   showCode?: boolean; filter?: (i: LovItem) => boolean; onPick: (code: string | null, item: LovItem | null) => void;
+  first?: string | null; firstNote?: string;   // v46d: this code at the top of the list (e.g. the approver's cost centre)
 }) {
   const { items: all, err, loaded } = useLov(set, parent);
   const none = loaded && !err && all.length === 0 ? (set && EMPTY[set]) || 'No values in this list yet' : '';
-  const items = useMemo(() => filter ? all.filter(filter) : all, [all, filter]);
-  const opts = useMemo(() => items.map(i => ({ value: i.code, label: showCode && i.code !== i.meaning ? `${i.code} – ${i.meaning}` : i.meaning })), [items, showCode]);
+  const items = useMemo(() => { const x = filter ? all.filter(filter) : all; const f = first ? x.find(i => i.code === first) : undefined; return f ? [f, ...x.filter(i => i !== f)] : x; }, [all, filter, first]);
+  const opts = useMemo(() => items.map(i => ({ value: i.code, label: (showCode && i.code !== i.meaning ? `${i.code} – ${i.meaning}` : i.meaning) + (first && i.code === first && firstNote ? ` (${firstNote})` : '') })), [items, showCode, first, firstNote]);
   return <Combo items={opts} value={value} disabled={disabled} emptyText={err || none}
     placeholder={placeholder ?? (err ? err : none ? 'No values yet – click for why' : undefined)}
     onPick={v => onPick(v, v == null ? null : items.find(i => i.code === v) ?? null)} />;

@@ -6,12 +6,15 @@
 //   WAIT_VALIDATE validation finished -> IN_ORACLE with Oracle's validation status and open holds
 // A failure stops the invoice at that step (ORACLE_ERROR); AP corrects it and clicks Retry: a rejected group is
 // corrected in place by the package (decision 17-Nov).
+import { ouName, ouNames } from '../lib/ou.js';
 import { pool, type Q } from '../db.js';
 import { audit } from './audit.js';
 import { sendMail } from './mail.js';
 import { oracle, oracleConfigured, type OracleSource } from './oracle.js';
 import { GSTIN_RE, STATES, gstinCheckDigit, type Check } from './kyc.js';
+import { matchesLcm, refChecks } from './dkRefs.js';
 import { inForceOn, lineChecks, versionIds } from './agreements.js';
+import { normDocNum } from './gstr2b.js';
 const gstinValid = (g: string) => GSTIN_RE.test(g) && gstinCheckDigit(g.slice(0, 14)) === g[14];
 
 const PKG = 'apps.xxdk_ap_portal_pkg';
@@ -21,13 +24,19 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 export const INV_STATUS: Record<string, string> = {
   PENDING_APPROVAL: 'Pending approval', QUERY: 'Query to supplier', SUPPLIER_CONFIRM: 'Waiting for supplier (late GST)', AP_REVIEW: 'AP review', POSTING: 'Sending to Oracle',
   ORACLE_ERROR: 'Oracle error', IN_ORACLE: 'In Oracle', REJECTED: 'Rejected', CANCELLED: 'Cancelled',
+  // v46a PO bills: draft while a line has no GRN; released by AP (ERS invoice keyed and read back = Validated)
+  DRAFT: 'Draft (waiting for the GRN)', RELEASED: 'Released',
+  ROUTING_FIX: 'Routing to fix (not the right approver)',   // v46e point 4
 };
 export const DOC_TYPES = ['Tax Invoice', 'Debit Note', 'Credit Note', 'Bill of Supply'] as const;
 export const GST_TYPES = ['IGST', 'CGST+SGST', 'NONE'] as const;
 
 export type LineRefs = { salesDocNo?: string | null; salesDocType?: string | null; importRef?: string | null; importRefType?: string | null;
+  containerNo?: string | null; consignmentNo?: string | null;
   lrNo?: string | null; vehicleNo?: string | null; ewayBill?: string | null; employeeCode?: string | null; travellerName?: string | null;
-  period?: string | null; reimbursement?: boolean };
+  period?: string | null; reimbursement?: boolean;
+  // v46i (3.42 pt 8): lane of a transport line (Dorf Ketal only), compared with the agreement's rate card
+  laneFrom?: string | null; laneTo?: string | null; vehicleType?: string | null; carrier?: string | null; hazardous?: boolean | null; trips?: number | null };
 export type InvLine = { lineNo: number; description: string; hsnSac?: string | null; qty: number; uom?: string | null; rate: number;
   gstType: typeof GST_TYPES[number]; gstRate: number; taxable?: number; gstAmount?: number } & LineRefs;
 /** R4 fields the supplier (or the Indexer) confirms against the image when they were read, not taken from the signed QR (R4 / R5). */
@@ -37,6 +46,7 @@ export type InvDraft = { docType: string; invoiceNum: string; invoiceDate: strin
   placeOfSupply?: string | null; reverseCharge?: boolean; irn?: string | null; origInvoiceNum?: string | null; origInvoiceDate?: string | null;
   description?: string | null; roundOff?: number; requesterId?: number | null; lines: InvLine[]; hasDoc?: boolean;
   docNames?: string[];                                  // supporting documents attached (checklist names, D35)
+  docsOnInvoice?: string[];                             // v47e: required documents ticked as shown on the invoice itself
   poNumber?: string | null; dkInternalRef?: string | null; currency?: string | null; supplierCountry?: string | null;
   ackNo?: string | null; ackDate?: string | null; ewayBill?: string | null;
   readingId?: number | null; fieldSources?: Record<string, string>; confirmedFields?: string[]; readTotal?: number | null };                                // supporting documents attached (checklist names, D35)
@@ -63,7 +73,15 @@ export async function invoiceFacts(db: Q, caseId: number, d: InvDraft, receivedO
   const k = (await db.query('SELECT supplier_number, data FROM supplier_case WHERE id=$1', [caseId])).rows[0] ?? {};
   const data = k.data ?? {};
   // D22: Micro / Small only ("Declaration Received" = not MSME), 45 days from the invoice date
-  const msme = data.msme === 'Yes' && ['Micro', 'Small'].includes(data.enterprise);
+  let msme = data.msme === 'Yes' && ['Micro', 'Small'].includes(data.enterprise);
+  // v47g (3.71 / 3.72, Mitesh "yes"): a Udyam number on the invoice of a supplier the master does not show as MSME - the bill counts as MSME
+  // for the 45-day clock while the MSME master update task is open (tax team review)
+  let udyam: string | null = null;
+  if (!msme && data.msme !== 'Yes' && d.readingId) {
+    udyam = (await db.query(`SELECT result->>'seller_udyam' AS u FROM doc_reading WHERE id=$1`, [d.readingId])).rows[0]?.u ?? null;
+    if (udyam && /UDYAM-?[A-Z]{2}-?\d{2}-?\d{7}/i.test(udyam.replace(/\s/g, ''))) msme = true; else udyam = null;
+  }
+  if (udyam) data.enterprise = `MSME (Udyam ${udyam} on the invoice; type to be confirmed)`;
   const msmeDue = msme && d.invoiceDate ? new Date(Date.parse(d.invoiceDate) + 45 * 86_400_000).toISOString().slice(0, 10) : null;
   // the date the document reached the portal (first submission; a correction keeps it), India time
   const reached = receivedOn ?? new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
@@ -76,7 +94,12 @@ export async function invoiceFacts(db: Q, caseId: number, d: InvDraft, receivedO
   const agreement = d.invoiceDate ? agrs.find(a => inForceOn(a, d.invoiceDate)) ?? null : null;
   const rates = agreement ? (await db.query(`SELECT * FROM agreement_rate WHERE agreement_id=$1 AND status='ACTIVE'`, [agreement.id])).rows : [];
   const charges = agreement ? (await db.query(`SELECT *, valid_from::text AS valid_from, valid_to::text AS valid_to FROM agreement_charge WHERE agreement_id=$1 ORDER BY seq, id`, [agreement.id])).rows : [];
-  return { msme, msmeDue, lateGst, gstLimit, basisFy: basis ? fyOf(basis) : null, agreements: agrs, agreement, rates, charges, supplierNumber: k.supplier_number as string | null, enterprise: data.enterprise as string | undefined };
+  // v47i (3.78 / 3.79 point 5): agreements of this supplier that are not Active here, or Active in another unit - named on the Agreement row
+  const otherAgrs = loc && k.supplier_number && !agrs.length ? (await db.query(`SELECT a.agreement_no, a.status, a.org_id, a.valid_to::text AS valid_to,
+       (SELECT ou_name FROM ou_location o WHERE o.org_id = a.org_id LIMIT 1) AS ou_name
+     FROM agreement a WHERE a.supplier_number=$1 AND a.status IN ('DRAFT','PENDING_APPROVAL','ACTIVE') ORDER BY (a.org_id=$2) DESC, a.status`, [k.supplier_number, loc.org_id])).rows : [];
+  const ouName = loc ? (await db.query(`SELECT ou_name FROM ou_location WHERE org_id=$1 LIMIT 1`, [loc.org_id])).rows[0]?.ou_name ?? null : null;
+  return { msme, msmeDue, udyam, lateGst, gstLimit, basisFy: basis ? fyOf(basis) : null, agreements: agrs, otherAgrs, ouName, agreement, rates, charges, supplierNumber: k.supplier_number as string | null, enterprise: data.enterprise as string | undefined };
 }
 
 /** Required supporting documents for a GL natural account (D35, v40): the account picks its expense group (single accounts
@@ -91,12 +114,31 @@ export async function requiredDocs(db: Q, account: string | null) {
                            ORDER BY d.document, d.level`, [account])).rows;
 }
 
+/** Whether a document attached with the name the supplier typed ("LR copy", "POD") is the checklist document
+ *  (Mitesh 25-Nov: LR copy attached, the portal said LR missing). Same name, or the same key words. */
+const DOC_ALIASES: [RegExp, RegExp][] = [
+  [/lorry|\blr\b|consignment|bilty|\bgr\b|goods receipt note.*transport/i, /\blr\b|lorry|consign|bilty|\bgr\b/i],
+  [/proof of delivery|\bpod\b/i, /\bpod\b|proof of deliver|delivery (receipt|proof|ack)|acknowledg/i],
+  [/e-?way/i, /e-?way|\bewb\b/i],
+  [/attendance/i, /attendance/i], [/wage/i, /wage|salary register/i], [/challan|pf|esic/i, /challan|\bpf\b|esic/i],
+  [/purchase order|\bpo\b/i, /\bpo\b|purchase order/i], [/agreement|contract/i, /agreement|contract/i],
+  [/boarding pass|ticket/i, /boarding|ticket/i], [/hotel|stay/i, /hotel|folio/i],
+];
+export function docMatches(required: string, attached: string | null | undefined): boolean {
+  if (!attached) return false;
+  const a = attached.trim().toLowerCase(), r = required.trim().toLowerCase();
+  if (a === r || a.includes(r) || r.includes(a)) return true;
+  return DOC_ALIASES.some(([req, att]) => req.test(required) && att.test(attached));
+}
+
 /** Line amounts as the supplier's invoice shows them: taxable = qty x rate, GST = taxable x rate (2 decimals). */
 export function computeLines(lines: InvLine[]) {
   return lines.map((l, i) => {
     const taxable = r2((Number(l.qty) || 0) * (Number(l.rate) || 0));
     const pct = l.gstType === 'NONE' ? 0 : Number(l.gstRate) || 0;
-    return { ...l, lineNo: i + 1, gstRate: pct, taxable, gstAmount: r2(taxable * pct / 100) };
+    // CGST and SGST are each rounded, as printed (Mitesh 25-Nov: 437.72 + 437.72 = 875.44, not 875.43 on 18%)
+    const gstAmount = /CGST/.test(String(l.gstType)) ? r2(2 * r2(taxable * pct / 200)) : r2(taxable * pct / 100);
+    return { ...l, lineNo: i + 1, gstRate: pct, taxable, gstAmount };
   });
 }
 export function totals(lines: ReturnType<typeof computeLines>, roundOff = 0) {
@@ -106,8 +148,67 @@ export function totals(lines: ReturnType<typeof computeLines>, roundOff = 0) {
 }
 const isSac = (code?: string | null) => !!code && /^99/.test(code);
 
+/** v47e (Decision Log 3.68 point 3b, Mitesh 07-Dec 18:03 "if two source match then no need to confirm again"): the main (R4) fields
+ *  that count as verified without a tick, with the reason. A field typed over is never verified.
+ *   - invoice number / date: the PDF text and the AI read the same value (reading source TEXT+AI) and the form still has it;
+ *   - your GSTIN: the GSTIN read is valid (check digit, the supplier's PAN), is the supplier's registration created in Oracle and is the one picked;
+ *   - Dorf Ketal GSTIN: the GSTIN read is a Dorf Ketal GSTIN of the location master and the location picked has it;
+ *   - taxable / GST / total: the bill's printed taxable + GST = printed total, and the lines give the same three amounts (within Rs 1). */
+/** v47f (3.69 point 3): the lines as the invoice screen fills them from a reading (for the Indexer list, before anyone opens the item). */
+export function readingTotals(res: any) {
+  const ls: any[] = Array.isArray(res?.lines) ? res.lines : [];
+  const hdrGst = ['cgst', 'sgst', 'igst'].reduce((a, k) => a + (Number(res?.[k]) || 0), 0); const hdrPct = Number(res?.taxable_amount) && hdrGst ? Math.round(hdrGst / Number(res.taxable_amount) * 1000) / 10 : 0;
+  let taxable = 0, gst = 0;
+  for (const l of ls) {
+    const amt = Number(l.amount) || (ls.length === 1 && !Number(l.rate) ? Number(res.taxable_amount) || 0 : (Number(l.rate) || 0) * (Number(l.quantity) || 1));
+    taxable += amt; if (!l.reimbursement) gst += amt * (Number(l.gst_rate_percent ?? hdrPct) || 0) / 100;
+  }
+  taxable = Math.round(taxable * 100) / 100; gst = Math.round(gst * 100) / 100;
+  return { taxable, gst, total: Math.round((taxable + gst + (Number(res?.round_off) || 0)) * 100) / 100 };
+}
+
+export async function r4Verified(db: Q, caseId: number, d: InvDraft, opts: { readingLines?: boolean } = {}): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (!d.readingId) return out;
+  const rd = (await db.query(`SELECT result, sources, ai_result FROM doc_reading WHERE id=$1`, [d.readingId])).rows[0];
+  if (!rd) return out;
+  const res = rd.result ?? {}; const rs = rd.sources ?? {}; const ai = rd.ai_result ?? {}; const typed = d.fieldSources ?? {};
+  const free = (k: string) => typed[k] !== 'TYPED';
+  const same = (a: unknown, b: unknown) => String(a ?? '').trim().toUpperCase() === String(b ?? '').trim().toUpperCase() && String(a ?? '').trim() !== '';
+  // two sources: the PDF text and the AI read the same value (v47e), or the PDF text value equals the AI's own value kept with the reading (v47f)
+  const two = (k: string) => rs[k] === 'TEXT+AI' || (rs[k] === 'TEXT' && same(ai[k], res[k]));
+  if (free('invoiceNum') && two('invoice_number') && same(res.invoice_number, d.invoiceNum)) out.invoiceNum = 'PDF text and AI read the same number';
+  if (free('invoiceDate') && two('invoice_date') && same(res.invoice_date, d.invoiceDate)) out.invoiceDate = 'PDF text and AI read the same date';
+  const sg = String(res.seller_gstin ?? '').trim().toUpperCase();
+  if (free('supplierGstin') && sg && GSTIN_RE.test(sg) && gstinCheckDigit(sg.slice(0, 14)) === sg[14] && d.supGstSiteId) {
+    const pan = (await db.query('SELECT pan FROM supplier_case WHERE id=$1', [caseId])).rows[0]?.pan;
+    const site = (await db.query(`SELECT upper(s.gstin) AS g, EXISTS (SELECT 1 FROM supplier_oracle_site o WHERE o.gst_site_id=s.id AND o.vendor_site_id IS NOT NULL) AS live
+                                    FROM supplier_site s WHERE s.id=$1 AND s.case_id=$2`, [d.supGstSiteId, caseId])).rows[0];
+    if (pan && sg.slice(2, 12) === String(pan).toUpperCase() && site?.g === sg && site.live) out.supplierGstin = 'The GSTIN read is your registration with Dorf Ketal';
+  }
+  const bg = String(res.buyer_gstin ?? '').trim().toUpperCase();
+  if (free('dkGstin') && bg && d.ouLocationId && (await db.query(`SELECT 1 FROM ou_location WHERE id=$1 AND upper(dk_gstin)=$2`, [d.ouLocationId, bg])).rowCount)
+    out.dkGstin = 'The GSTIN read is the Dorf Ketal GSTIN of this location';
+  const rt = Number(res.taxable_amount), rg = ['cgst', 'sgst', 'igst', 'cess'].reduce((a, k) => a + (Number(res[k]) || 0), 0), rT = Number(res.total_amount);
+  const t = opts.readingLines ? readingTotals(res) : totals(computeLines(d.lines ?? []), d.roundOff);
+  // v47f (3.69 point 5): GSTR-2B as the second source - the supplier filed the same number, date and taxable value for this Dorf Ketal GSTIN
+  if ((!out.invoiceNum || !out.invoiceDate) && d.invoiceNum && d.invoiceDate && t.taxable > 0) {
+    const dkg = d.ouLocationId ? (await db.query(`SELECT upper(dk_gstin) AS g FROM ou_location WHERE id=$1`, [d.ouLocationId])).rows[0]?.g : bg;
+    const sup = d.supGstSiteId ? (await db.query(`SELECT upper(gstin) AS g FROM supplier_site WHERE id=$1`, [d.supGstSiteId])).rows[0]?.g : sg;
+    if (dkg && sup && /^\d{4}-\d{2}-\d{2}$/.test(String(d.invoiceDate)) && (await db.query(`SELECT 1 FROM gstr2b_row WHERE upper(dk_gstin)=$1 AND upper(supplier_gstin)=$2 AND doc_num_norm=$3 AND doc_date=$4::date
+                                         AND amended_by IS NULL AND abs(abs(COALESCE(taxable,0)) - $5::numeric) <= 1 LIMIT 1`, [dkg, sup, normDocNum(d.invoiceNum), d.invoiceDate, t.taxable])).rowCount) {
+      out.invoiceNum ??= "In GSTR-2B (supplier's filing): same number, date and taxable value";
+      out.invoiceDate ??= "In GSTR-2B (supplier's filing): same number, date and taxable value";
+    }
+  }
+  if (Number.isFinite(rt) && Number.isFinite(rT) && rT > 0 && Math.abs(rt + rg + (Number(res.round_off) || 0) - rT) <= 1
+      && Math.abs(t.taxable - rt) <= 1 && Math.abs(t.gst - rg) <= 1 && Math.abs(t.total - rT) <= 1)
+    for (const k of ['taxable', 'gst', 'total']) out[k] = 'Printed taxable + GST = printed total, and the lines give the same amounts';
+  return out;
+}
+
 /** Supplier-side checks (prototype "Checks before submit"): FAIL blocks submit, WARN goes with the invoice to Finance. */
-export async function invoiceChecks(db: Q, caseId: number, d: InvDraft, selfId?: number): Promise<Check[]> {
+export async function invoiceChecks(db: Q, caseId: number, d: InvDraft, selfId?: number, opts: { preview?: boolean; lateRefs?: { p?: Promise<Check[]>; submit?: boolean } } = {}): Promise<Check[]> {
   const out: Check[] = [];
   const add = (area: string, check: string, result: Check['result'], detail: string) => out.push({ area, check, result, message: detail, owner: 'Supplier' });
   const lines = computeLines(d.lines ?? []);
@@ -137,7 +238,9 @@ export async function invoiceChecks(db: Q, caseId: number, d: InvDraft, selfId?:
       dup ? `Already submitted on the portal as ${dup.portal_ref}` : ora ? `Already booked in Oracle as ${ora.invoice_num}` : 'No earlier invoice with this number');
   }
   if (['Credit Note', 'Debit Note'].includes(d.docType))
-    add('Header', 'Original invoice', d.origInvoiceNum?.trim() && d.origInvoiceDate ? 'PASS' : 'FAIL', d.origInvoiceNum?.trim() && d.origInvoiceDate ? `${d.origInvoiceNum} of ${d.origInvoiceDate}` : `A ${d.docType.toLowerCase()} needs the original invoice number and date`);
+    // not mandatory (Mitesh 25-Nov): a warning when the supplier does not give the original invoice
+    add('Header', 'Original invoice', d.origInvoiceNum?.trim() && d.origInvoiceDate ? 'PASS' : 'WARN', d.origInvoiceNum?.trim() && d.origInvoiceDate ? `${d.origInvoiceNum} of ${d.origInvoiceDate}`
+      : `Original invoice number${d.origInvoiceNum?.trim() ? ' date' : ''} not given: AP links the ${d.docType.toLowerCase()} to the original invoice in review`);
 
   add('GST', 'Your GSTIN on the invoice', site ? (site.reg_type === 'Registered' && site.gstin ? 'PASS' : 'WARN') : 'FAIL',
     !site ? 'Pick the GST registration the invoice is issued from' : site.gstin ? `${site.gstin} (${STATES[site.state_code] ?? site.state_code})` : 'Unregistered (URD): no GST can be charged');
@@ -176,9 +279,28 @@ export async function invoiceChecks(db: Q, caseId: number, d: InvDraft, selfId?:
 
   // v42 R4 / R5: fields read from the file are confirmed against the image; fields from the signed e-invoice QR are not asked
   if (d.readingId) {
+    const rd = (await db.query(`SELECT result->>'document_type' AS dt, upper(trim(result->>'seller_gstin')) AS sg, sources->>'seller_gstin' AS src
+                                  FROM doc_reading WHERE id=$1`, [d.readingId])).rows[0];
+    // v44 (item 6): a file that is no invoice / debit note / credit note cannot be submitted
+    if (String(rd?.dt ?? '').toLowerCase() === 'not a supplier document')
+      add('Reading', 'Document type', 'FAIL', 'This file does not look like an invoice, debit note or credit note. Discard it, or attach it to a bill as a supporting document.');
+    // v44 (item 9): the bill's GSTIN (QR or read, with the supplier's PAN and a valid check digit) must be one of the supplier's
+    // registrations created in Oracle; one still waiting for approval blocks too. A misread GSTIN fails the PAN / check digit and is not used.
+    const pan = (await db.query('SELECT pan FROM supplier_case WHERE id=$1', [caseId])).rows[0]?.pan;
+    if (rd?.sg && GSTIN_RE.test(rd.sg) && gstinCheckDigit(rd.sg.slice(0, 14)) === rd.sg[14] && pan && rd.sg.slice(2, 12) === String(pan).toUpperCase()) {
+      const reg = (await db.query(`SELECT s.id, EXISTS (SELECT 1 FROM supplier_oracle_site o WHERE o.gst_site_id=s.id AND o.vendor_site_id IS NOT NULL) AS live
+                                     FROM supplier_site s WHERE s.case_id=$1 AND upper(s.gstin)=$2`, [caseId, rd.sg])).rows;
+      const st = STATES[rd.sg.slice(0, 2)] ?? rd.sg.slice(0, 2);
+      if (!reg.length) add('Registration', 'GSTIN of the bill', 'FAIL', `The bill is issued from GSTIN ${rd.sg} (${st}), which is not registered with Dorf Ketal. Add it under Registration › Add a GST registration; this bill stays in your drafts and can be submitted once it is approved.`);
+      else if (!reg.some(r => r.live)) add('Registration', 'GSTIN of the bill', 'FAIL', `GSTIN ${rd.sg} (${st}) is still waiting for Dorf Ketal's approval: this bill can be submitted once it is approved (it stays in your drafts).`);
+      else if (d.supGstSiteId && !reg.some(r => Number(r.id) === Number(d.supGstSiteId)))
+        add('Registration', 'GSTIN of the bill', 'FAIL', `The bill is issued from GSTIN ${rd.sg} (${st}): pick that registration`);
+    }
     const src = d.fieldSources ?? {}; const ok = new Set(d.confirmedFields ?? []);
-    const open = Object.entries(R4_FIELDS).filter(([k]) => src[k] !== 'QR' && !ok.has(k)).map(([, label]) => label);
-    add('Reading', 'Fields confirmed against the image', open.length ? 'FAIL' : 'PASS', open.length ? `Tick to confirm: ${open.join(', ')}` : 'All main fields confirmed or verified by the e-invoice QR');
+    const ver = await r4Verified(db, caseId, d);       // v47e (3.68 point 3b): two sources agree -> no tick needed
+    const open = Object.entries(R4_FIELDS).filter(([k]) => src[k] !== 'QR' && !ok.has(k) && !ver[k]).map(([, label]) => label);
+    add('Reading', 'Fields confirmed against the image', open.length ? 'FAIL' : 'PASS', open.length ? `Tick to confirm: ${open.join(', ')}`
+      : `All main fields confirmed, verified by two sources or by the e-invoice QR${Object.keys(ver).length ? ` (verified: ${Object.keys(ver).map(k => R4_FIELDS[k]).join(', ')})` : ''}`);
     if (d.readTotal != null && Math.abs(Number(d.readTotal) - t.total) > 1)
       add('Reading', 'Total as read from the file', 'WARN', `The file shows ₹${Number(d.readTotal).toFixed(2)}; the lines give ₹${t.total.toFixed(2)}`);
   }
@@ -213,6 +335,14 @@ export async function invoiceChecks(db: Q, caseId: number, d: InvDraft, selfId?:
       ? `Documents of FY ${f.basisFy}${d.docType === 'Credit Note' ? ' (the original invoice\'s year)' : ''} had to reach Dorf Ketal by ${f.gstLimit}: after you submit, you will be asked to accept it without GST (taxable value only)`
       : `FY ${f.basisFy}: within the cut-off ${f.gstLimit}`);
   // agreements & rate contracts (D31): expired agreement = rejected (17-Nov); rate above the rate card = warning
+  if (!f.agreements.length && f.supplierNumber) {
+    const STATUS: Record<string, string> = { DRAFT: 'draft, not yet Active', PENDING_APPROVAL: 'waiting for approval, not yet Active', ACTIVE: 'Active' };
+    const here = (f.otherAgrs ?? []).filter((a: any) => a.ou_name === f.ouName && a.status !== 'ACTIVE');
+    const elsewhere = (f.otherAgrs ?? []).filter((a: any) => a.ou_name !== f.ouName && a.status === 'ACTIVE');
+    out.push({ area: 'Agreement', check: 'Agreement / rate card', result: 'WARN', owner: 'Finance', message: `No Active agreement or rate card for this supplier in ${f.ouName ?? 'this unit'}: the rate is not checked – the approver confirms it`
+      + (here.length ? `. Agreement ${here.map((a: any) => `${a.agreement_no} is ${STATUS[a.status] ?? a.status}`).join('; ')}` : '')
+      + (elsewhere.length ? `. Active in another unit: ${elsewhere.map((a: any) => `${a.agreement_no} (${a.ou_name})`).join(', ')}` : '') });
+  }
   if (f.agreements.length && d.invoiceDate) {
     if (!f.agreement) add('Agreement', 'Agreement valid on the invoice date', 'FAIL', `Your agreement with Dorf Ketal (${f.agreements.map(a => `${a.agreement_no} to ${a.valid_to ?? 'open-ended'}`).join(', ')}) does not cover ${d.invoiceDate}; ask your Dorf Ketal contact to renew it`);
     else {
@@ -226,15 +356,23 @@ export async function invoiceChecks(db: Q, caseId: number, d: InvDraft, selfId?:
                                           AND ($2::bigint IS NULL OR i.id <> $2)`, [ids, selfId ?? null])).rows)
         billed.set(r.period, [...(billed.get(r.period) ?? []), r.invoice_num]);
       const tolPct = Number((await db.query(`SELECT value FROM setting WHERE key='agreement_rate_tolerance_pct'`)).rows[0]?.value ?? 0.1);
+      const variance = ((await db.query(`SELECT value FROM setting WHERE key='agreement_variance'`)).rows[0]?.value ?? { mode: 'WARN', blockAbovePct: 5 }) as any;
       if (d.docType !== 'Credit Note')
-        for (const c of lineChecks(f.agreement, f.charges, f.rates, lines, { invoiceDate: d.invoiceDate, currency: d.currency, tolerancePct: tolPct, billedPeriods: billed }))
+        for (const c of lineChecks(f.agreement, f.charges, f.rates, lines, { invoiceDate: d.invoiceDate, currency: d.currency, tolerancePct: tolPct, billedPeriods: billed, variance }))
           add(c.area, c.check, c.result === 'INFO' ? 'WARN' : c.result, c.message);
     }
   }
+  // v43n: Dorf Ketal references looked up in Oracle; "not found" warnings only on freight / C&F / import type bills (N3) -
+  // the supplier's matrix rows decide; with no row yet every bill carrying a reference counts
+  let related = true;
   // supporting documents (D35) once the account is known from the approval matrix (one row)
   if (loc && f.supplierNumber) {
     const rows = await matrixRows(db, loc.org_id, f.supplierNumber, t.taxable);
     const accts = [...new Set(rows.map(r => r.natural_account))];
+    if (rows.length) {
+      const rf = ((await db.query(`SELECT value FROM setting WHERE key='expense_line_refs'`)).rows[0]?.value ?? {}) as Record<string, string[]>;
+      related = rows.some(r => r.product === 'BY_PRODUCT' || ['SALES_DOC', 'IMPORT_REF', 'LR'].some(k => (rf[k] ?? []).includes(r.natural_account)));
+    }
     if (accts.length === 1) {
       const refs = ((await db.query(`SELECT value FROM setting WHERE key='expense_line_refs'`)).rows[0]?.value ?? {}) as Record<string, string[]>;
       const need = (k: string) => (refs[k] ?? []).includes(accts[0]) || (k === 'SALES_DOC' && rows.some(r => r.product === 'BY_PRODUCT'));
@@ -246,10 +384,13 @@ export async function invoiceChecks(db: Q, caseId: number, d: InvDraft, selfId?:
       }
     }
     if (accts.length === 1) for (const r of await requiredDocs(db, accts[0])) {
-      const has = (d.docNames ?? []).includes(r.document);
-      add('Documents', r.document, has ? 'PASS' : r.level === 'M' ? 'FAIL' : 'WARN', has ? 'Attached' : `${r.level === 'M' ? 'Required' : 'Expected'} for ${r.group}: attach it as a supporting document`);
+      const has = (d.docNames ?? []).includes(r.document); const onInv = (d.docsOnInvoice ?? []).includes(r.document);
+      add('Documents', r.document, has || onInv ? 'PASS' : r.level === 'M' ? 'FAIL' : 'WARN', has ? 'Attached' : onInv ? 'Shown on the invoice itself (ticked)'
+        : `${r.level === 'M' ? 'Required' : 'Expected'} for ${r.group}: attach it as a supporting document, or tick "Shown on the invoice itself"`);
     }
   }
+  // v47e: 5 s on the live checks; v47i (3.78 point 3): 20 s at Submit, the rest finishes in the background (opts.lateRefs)
+  out.push(...await refChecks(db, lines, related, undefined, opts.preview ? 5000 : 20000, opts.preview ? undefined : (opts.lateRefs ?? { submit: true })));
   return out;
 }
 
@@ -267,8 +408,8 @@ export async function defaultTaxRates(db: Q, orgId: number, gstType: string, pct
     else taxes.push({ id: Number(hit.taxRateId), rate: p, amount: r2(taxable * p / 100) });
   }
   // keep the supplier's GST exactly: put the rounding difference on the last rate
-  if (!rcm && taxes.length === 2) taxes[1].amount = r2(r2(taxable * pct / 100) - taxes[0].amount);
-  return { taxes, missing: missing.length ? `No Oracle rate for ${missing.join(', ')} in OU ${orgId}` : null };
+  // (CGST and SGST each rounded, as the line GST is computed – computeLines)
+  return { taxes, missing: missing.length ? `No Oracle rate for ${missing.join(', ')} in ${ouName(orgId)}` : null };
 }
 
 /** load_invoice payload (package v2.5 body header). Amounts signed: a credit note is negative. */
@@ -282,7 +423,7 @@ export async function invoicePayload(db: Q, inv: any) {
   const sign = ['CREDIT', 'DEBIT'].includes(type) ? -1 : 1;
   const ro = Number(inv.round_off) || 0;
   const roAcct = ro ? ((await db.query(`SELECT value FROM setting WHERE key='invoice_round_off_account'`)).rows[0]?.value ?? {})[String(inv.org_id)] : null;
-  if (ro && !roAcct) throw fail(`Round off ₹${ro}: set the round-off account for OU ${inv.org_id} (Masters › Settings › invoice_round_off_account)`);
+  if (ro && !roAcct) throw fail(`Round off ₹${ro}: set the round-off account for ${ouName(inv.org_id)} (Masters › Settings › invoice_round_off_account)`);
   const pm = (await db.query(`SELECT value FROM setting WHERE key='invoice_payment_method'`)).rows[0]?.value ?? null;
   // v42: a line split by product sold goes to Oracle as one line per part; each part carries its share of every tax
   // (rounding on the last part, so the GST of the invoice does not change). Needs EBS_TEST test TC-INV-06 before UAT.
@@ -313,8 +454,24 @@ export async function invoicePayload(db: Q, inv: any) {
     glDate: d(inv.gl_date) ?? new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10), vendorId: Number(k.vendor_id), vendorSiteId: Number(inv.vendor_site_id),
     currency: 'INR', amount: sign * Number(inv.invoice_total), description: `${inv.portal_ref} ${inv.description ?? ''}`.trim().slice(0, 240),
     paymentMethod: pm, origInvoiceNum: sign < 0 ? inv.orig_invoice_num ?? null : null, origInvoiceDate: sign < 0 ? d(inv.orig_invoice_date) : null,
-    lines: out,
+    lines: out, ...await peopleRefs(db, inv),
   };
+}
+
+/** v45 ITGC A3: EXTERNAL_DOC_REF = "Portal IN...; submitted by ...; approved by ...; sent by ..." (AP_INVOICES_INTERFACE,
+ *  DK_EBS_Interface_Columns_Full.xlsx). v46b: REFERENCE_1 / 2 left empty. */
+export async function peopleRefs(db: Q, inv: any) {
+  const who = async (id: unknown) => id ? (await db.query(`SELECT u.full_name, u.login_id, u.employee_code FROM app_user u WHERE u.id=$1`, [id])).rows[0] ?? null : null;
+  const chain: any[] = Array.isArray(inv.approval_chain) ? inv.approval_chain : [];
+  const last = [...chain].reverse().find(c => c.status === 'APPROVED');
+  const sub = await who(inv.created_by_dk ?? inv.submitted_by ?? inv.requester_id);
+  const appr = await who(last?.by ?? last?.userId ?? inv.approved_by);
+  const sent = await who(inv.reviewed_by);
+  const name = (u: any) => u ? `${u.full_name}${u.employee_code ? ` (${u.employee_code})` : ''}` : null;
+  const text = [`Portal ${inv.portal_ref}`, sub && `submitted by ${name(sub)}`, appr && `approved by ${name(appr)}`, sent && `sent by ${name(sent)}`].filter(Boolean).join('; ');
+  // v46b (package v3.2, Decision Log 3.29): REFERENCE_1 / REFERENCE_2 are no longer sent - DK code reads them (RECON_R4R5 R4);
+  // the trail is EXTERNAL_DOC_REF only. With package v3.1 still in Oracle the two columns then stay empty as well.
+  return { externalDocRef: text.slice(0, 240) };
 }
 
 async function log(db: Q, id: number, step: string, status: string, message: string, requestId?: number | null) {
@@ -331,9 +488,12 @@ async function call(ora: OracleSource, proc: string, binds: Record<string, unkno
 async function finished(ora: OracleSource, req: number): Promise<boolean> {
   const r = await call(ora, 'request_status', { request_id: req }, ['phase', 'status', 'completion_text']);
   if (r.phase !== 'C') return false;
-  if (!['C', 'G'].includes(r.status)) throw fail(`Request ${req} ended with status ${r.status}: ${r.completion_text ?? ''}`);
+  if (!['C', 'G'].includes(r.status)) throw fail(`The Oracle request ended with status ${r.status}: ${r.completion_text ?? ''}`);
   return true;
 }
+/** v45: the key Oracle knows a record by - its reference before the v45 renumbering if it had one (already in Oracle), else the current one. */
+export const oraKey = (r: { former_ref?: string | null; portal_ref?: string | null; ref?: string | null }) => String(r.former_ref || r.portal_ref || r.ref);
+
 export async function invoiceResult(ora: OracleSource, ref: string) {
   if (!ora.call) throw fail('Oracle connection cannot run the package');
   const r = await ora.call(`BEGIN :res_clob := ${PKG}.invoice_result(p_portal_ref => :portal_ref); END;`, { portal_ref: ref }, ['res_clob']);
@@ -349,26 +509,29 @@ export async function advanceInvoice(id: number): Promise<string> {
   const step = (inv.oracle_step ?? 'LOAD') as string;
   const go = (next: string, req: number | null = null) => pool.query('UPDATE invoice SET oracle_step=$2, oracle_req=$3, updated_at=now() WHERE id=$1', [id, next, req]);
   try {
+    // v46e point 18: a bill waiting for the next batch, or imported in a batch and waiting for the batch validation
+    if (step === 'QUEUED' || step === 'IN_BATCH' || step === 'BATCH_VALIDATE') return 'POSTING';
     if (step === 'LOAD') {
       const p = await invoicePayload(pool, inv);
-      const r = await call(ora, 'load_invoice', { portal_ref: inv.portal_ref, payload: JSON.stringify(p) }, ['request_id', 'status', 'message']);
+      const r = await call(ora, 'load_invoice', { portal_ref: oraKey(inv), payload: JSON.stringify(p) }, ['request_id', 'status', 'message']);
       await log(pool, id, step, 'OK', r.message, Number(r.request_id));
       await go('WAIT_IMPORT', Number(r.request_id));
     } else if (step === 'VALIDATE') {                     // Retry after the invoice exists in Oracle
-      const v = await call(ora, 'submit_invoice_validation', { portal_ref: inv.portal_ref }, ['request_id', 'status', 'message']);
+      const v = await call(ora, 'submit_invoice_validation', { portal_ref: oraKey(inv) }, ['request_id', 'status', 'message']);
       await log(pool, id, step, 'OK', v.message, Number(v.request_id));
       await go('WAIT_VALIDATE', Number(v.request_id));
     } else if (step === 'WAIT_IMPORT' || step === 'WAIT_VALIDATE') {
       if (!(await finished(ora, Number(inv.oracle_req)))) return 'POSTING';
-      const res = await invoiceResult(ora, inv.portal_ref);
+      const res = await invoiceResult(ora, oraKey(inv));
       if (step === 'WAIT_IMPORT') {
         if (res.interfaceStatus !== 'PROCESSED' || !res.invoiceId) {
           const why = (res.rejections ?? []).map(x => `${x.level === 'LINE' ? `line ${x.line}: ` : ''}${x.code}`).join(', ');
           throw fail(`Payables import: ${res.interfaceStatus ?? 'no row'}${why ? ` (${why})` : ''}`);
         }
         await pool.query('UPDATE invoice SET oracle_invoice_id=$2 WHERE id=$1', [id, res.invoiceId]);
-        await log(pool, id, step, 'OK', `Invoice ${res.invoiceNum} created in Oracle (id ${res.invoiceId})`, Number(inv.oracle_req));
-        const v = await call(ora, 'submit_invoice_validation', { portal_ref: inv.portal_ref }, ['request_id', 'status', 'message']);
+        await log(pool, id, step, 'OK', `Invoice ${res.invoiceNum} created in Oracle`, Number(inv.oracle_req));
+        if (inv.batch_id) { await go('BATCH_VALIDATE'); return 'POSTING'; }   // v46e: one validation for the whole batch
+        const v = await call(ora, 'submit_invoice_validation', { portal_ref: oraKey(inv) }, ['request_id', 'status', 'message']);
         await log(pool, id, step, 'OK', v.message, Number(v.request_id));
         await go('WAIT_VALIDATE', Number(v.request_id));
       } else {
@@ -383,20 +546,115 @@ export async function advanceInvoice(id: number): Promise<string> {
     }
     return 'POSTING';
   } catch (e) {
-    const msg = (e as Error).message;
-    await log(pool, id, step, 'ERROR', msg, inv.oracle_req);
-    await pool.query(`UPDATE invoice SET status='ORACLE_ERROR', updated_at=now() WHERE id=$1`, [id]);
-    await audit(pool, { actorId: null, action: 'INVOICE_ORACLE_ERROR', entity: 'invoice', entityKey: String(id), newValue: { step, message: msg.slice(0, 500) } });
-    const by = (await pool.query('SELECT login_id FROM app_user WHERE id=$1', [inv.reviewed_by])).rows[0];
-    if (by) await sendMail(pool, by.login_id, `Invoice ${inv.portal_ref}: Oracle posting stopped`, `${inv.portal_ref} (${inv.invoice_num}) stopped at step ${step}:\n${msg}\n\nCorrect it on the bill and click Retry.`);
-    return 'ORACLE_ERROR';
+    return oracleFail(inv, step, (e as Error).message);
   }
+}
+
+async function oracleFail(inv: any, step: string, msg: string) {
+  const id = Number(inv.id);
+  await log(pool, id, step, 'ERROR', msg, inv.oracle_req);
+  await pool.query(`UPDATE invoice SET status='ORACLE_ERROR', updated_at=now() WHERE id=$1`, [id]);
+  await audit(pool, { actorId: null, action: 'INVOICE_ORACLE_ERROR', entity: 'invoice', entityKey: String(id), newValue: { step, message: msg.slice(0, 500) } });
+  const by = (await pool.query('SELECT login_id FROM app_user WHERE id=$1', [inv.reviewed_by])).rows[0];
+  if (by) await sendMail(pool, by.login_id, `Invoice ${inv.portal_ref}: Oracle posting stopped`, `${inv.portal_ref} (${inv.invoice_num}) stopped at step ${step}:\n${msg}\n\nCorrect it on the bill and click Retry.`);
+  return 'ORACLE_ERROR';
+}
+
+// ---------------------------------------------------------------- v46e point 18: batch send to Oracle (package v3.4)
+export async function batchCfg(db: Q) {
+  const v = ((await db.query(`SELECT value FROM setting WHERE key='oracle_batch'`)).rows[0]?.value ?? {}) as { enabled?: boolean; minutes?: number };
+  return { enabled: v.enabled !== false, minutes: Math.max(1, Number(v.minutes ?? 15)) };
+}
+/** When the next batch runs (the batch clock starts from the last batch, persisted in oracle_batch). */
+export async function nextBatchAt(db: Q) {
+  const cfg = await batchCfg(db);
+  const last = (await db.query(`SELECT max(created_at) AS t FROM oracle_batch`)).rows[0]?.t as Date | null;
+  return new Date(Math.max(Date.now(), (last ? new Date(last).getTime() : 0) + cfg.minutes * 60_000));
+}
+let v34: boolean | null = null; let v34At = 0;
+async function hasBatchPkg(ora: OracleSource) {
+  if (v34 !== null && Date.now() - v34At < 600_000) return v34;
+  try { v34 = (await ora.select(`SELECT procedure_name FROM all_procedures WHERE owner = 'APPS' AND object_name = 'XXDK_AP_PORTAL_PKG' AND procedure_name = 'SUBMIT_BATCH_IMPORT'`, {})).length > 0; }
+  catch { v34 = false; }
+  v34At = Date.now(); return v34;
+}
+
+/** Every minute: batches waiting for their import or validation move on; every `minutes` the queued bills of each OU
+ *  go in one interface group with one import. Without package v3.4 the queued bills are sent one by one. */
+export async function batchTick(force = false): Promise<{ batches: number; bills: number }> {
+  if (!oracleConfigured()) return { batches: 0, bills: 0 };
+  const ora = await oracle();
+  // 1. imported batches: one validation once every bill has its import result
+  for (const b of (await pool.query(`SELECT * FROM oracle_batch WHERE status='IMPORTING'`)).rows) {
+    const waiting = Number((await pool.query(`SELECT count(*) n FROM invoice WHERE batch_id=$1 AND status='POSTING' AND oracle_step IN ('IN_BATCH','WAIT_IMPORT')`, [b.id])).rows[0].n);
+    if (waiting) continue;
+    const ids = (await pool.query(`SELECT id FROM invoice WHERE batch_id=$1 AND status='POSTING' AND oracle_step='BATCH_VALIDATE'`, [b.id])).rows.map(r => Number(r.id));
+    if (!ids.length) { await pool.query(`UPDATE oracle_batch SET status='DONE', updated_at=now() WHERE id=$1`, [b.id]); continue; }
+    try {
+      const v = await call(ora, 'submit_batch_validation', { org_id: Number(b.org_id) }, ['request_id', 'status', 'message']);
+      for (const id of ids) await log(pool, id, 'BATCH_VALIDATE', 'OK', `${v.message} – batch ${b.group_id}`, Number(v.request_id));
+      await pool.query(`UPDATE invoice SET oracle_step='WAIT_VALIDATE', oracle_req=$2, updated_at=now() WHERE id = ANY($1)`, [ids, Number(v.request_id)]);
+      await pool.query(`UPDATE oracle_batch SET status='VALIDATING', validate_req=$2, updated_at=now() WHERE id=$1`, [b.id, Number(v.request_id)]);
+    } catch (e) {
+      // the batch validation could not be submitted: each bill is validated on its own (v3.3 path)
+      await pool.query(`UPDATE invoice SET oracle_step='VALIDATE', oracle_req=NULL, updated_at=now() WHERE id = ANY($1)`, [ids]);
+      await pool.query(`UPDATE oracle_batch SET status='VALIDATING', message=$2, updated_at=now() WHERE id=$1`, [b.id, `Batch validation not submitted, one by one: ${(e as Error).message}`.slice(0, 1000)]);
+    }
+  }
+  await pool.query(`UPDATE oracle_batch b SET status='DONE', updated_at=now() WHERE status='VALIDATING'
+                      AND NOT EXISTS (SELECT 1 FROM invoice i WHERE i.batch_id=b.id AND i.status='POSTING')`);
+  // 2. a new batch per OU, every `minutes`
+  const cfg = await batchCfg(pool);
+  const queued = (await pool.query(`SELECT org_id, array_agg(id ORDER BY queued_at, id) AS ids FROM invoice WHERE status='POSTING' AND oracle_step='QUEUED' GROUP BY org_id`)).rows;
+  if (!queued.length) return { batches: 0, bills: 0 };
+  if (!force && cfg.enabled && (await nextBatchAt(pool)).getTime() > Date.now() + 1000) return { batches: 0, bills: 0 };
+  const batchOk = cfg.enabled && await hasBatchPkg(ora);
+  let batches = 0, bills = 0;
+  for (const q of queued) {
+    const ids = (q.ids as any[]).map(Number);
+    if (!batchOk) {     // package v3.4 not there (or batches switched off): one by one, as before
+      await pool.query(`UPDATE invoice SET oracle_step='LOAD', updated_at=now() WHERE id = ANY($1)`, [ids]);
+      for (const id of ids) { await log(pool, id, 'QUEUED', 'WARN', cfg.enabled ? 'Package v3.4 not in Oracle yet: sent on its own' : 'Batches switched off: sent on its own'); await advanceInvoice(id).catch(() => null); }
+      bills += ids.length; continue;
+    }
+    // interface GROUP_ID 'DKAPB-<batch id>-<OU>' (unique; v3.4 finds a bill's header in it by its lines' REFERENCE_KEY1)
+    const bid = Number((await pool.query(`SELECT nextval(pg_get_serial_sequence('oracle_batch','id')) AS id`)).rows[0].id);
+    const b = (await pool.query(`INSERT INTO oracle_batch(id, org_id, group_id, invoices) VALUES ($1::int, $2::int, 'DKAPB-' || $1::text || '-' || $2::text, $3) RETURNING *`,
+      [bid, q.org_id, ids.length])).rows[0];
+    batches++;
+    let loaded = 0, failed = 0;
+    for (const id of ids) {
+      const inv = (await pool.query('SELECT * FROM invoice WHERE id=$1', [id])).rows[0];
+      if (!inv || inv.status !== 'POSTING' || inv.oracle_step !== 'QUEUED') continue;
+      try {
+        const p = await invoicePayload(pool, inv);
+        const r = await call(ora, 'load_invoice', { portal_ref: oraKey(inv), payload: JSON.stringify(p), batch_group: b.group_id, submit_import: 'N' }, ['request_id', 'status', 'message']);
+        await log(pool, id, 'LOAD', 'OK', `${r.message} (batch of ${ids.length})`);
+        await pool.query(`UPDATE invoice SET batch_id=$2, oracle_step='IN_BATCH', updated_at=now() WHERE id=$1`, [id, b.id]);
+        loaded++;
+      } catch (e) { failed++; await oracleFail(inv, 'LOAD', (e as Error).message); }
+    }
+    bills += loaded;
+    if (!loaded) { await pool.query(`UPDATE oracle_batch SET status='ERROR', failed=$2, message='No bill could be loaded', updated_at=now() WHERE id=$1`, [b.id, failed]); continue; }
+    try {
+      const r = await call(ora, 'submit_batch_import', { org_id: Number(q.org_id), batch_group: b.group_id }, ['request_id', 'status', 'message']);
+      const inB = (await pool.query(`SELECT id FROM invoice WHERE batch_id=$1 AND oracle_step='IN_BATCH'`, [b.id])).rows.map(x => Number(x.id));
+      for (const id of inB) await log(pool, id, 'IMPORT', 'OK', r.message, Number(r.request_id));
+      await pool.query(`UPDATE invoice SET oracle_step='WAIT_IMPORT', oracle_req=$2, updated_at=now() WHERE id = ANY($1)`, [inB, Number(r.request_id)]);
+      await pool.query(`UPDATE oracle_batch SET status='IMPORTING', loaded=$2, failed=$3, import_req=$4, updated_at=now() WHERE id=$1`, [b.id, loaded, failed, Number(r.request_id)]);
+    } catch (e) {
+      const msg = (e as Error).message;
+      for (const x of (await pool.query(`SELECT * FROM invoice WHERE batch_id=$1 AND oracle_step='IN_BATCH'`, [b.id])).rows) await oracleFail(x, 'IMPORT', `Batch import not submitted: ${msg}`);
+      await pool.query(`UPDATE oracle_batch SET status='ERROR', loaded=$2, failed=$3, message=$4, updated_at=now() WHERE id=$1`, [b.id, loaded, failed, msg.slice(0, 1000)]);
+    }
+  }
+  return { batches, bills };
 }
 
 /** Scheduler: moves every invoice in POSTING on, steps back to back until it waits for a concurrent request. */
 export async function invoiceTick(): Promise<number> {
   if (!oracleConfigured()) return 0;
-  const ids = (await pool.query(`SELECT id FROM invoice WHERE status='POSTING' ORDER BY updated_at LIMIT 20`)).rows.map(r => Number(r.id));
+  const ids = (await pool.query(`SELECT id FROM invoice WHERE status='POSTING' AND COALESCE(oracle_step,'') NOT IN ('QUEUED','IN_BATCH','BATCH_VALIDATE') ORDER BY updated_at LIMIT 20`)).rows.map(r => Number(r.id));
   for (const id of ids) {
     for (let i = 0; i < 6; i++) {
       const before = (await pool.query('SELECT oracle_step FROM invoice WHERE id=$1', [id])).rows[0]?.oracle_step;
@@ -433,7 +691,7 @@ export async function chainOf(db: Q, row: any): Promise<ChainStep[]> {
 }
 /** Routing at submission. One matrix row: its approvers level by level. Several (types of expense, alternative 2nd approvers):
  *  the first approver they share - or the person the supplier named - picks the row when approving. None: the named person. */
-export async function routeInvoice(db: Q, orgId: number, supplierNumber: string | null, taxable: number, namedId: number | null) {
+export async function routeInvoice(db: Q, orgId: number, supplierNumber: string | null, taxable: number, namedId: number | null, lcmTypes: string[] = []) {
   const named = namedId ? (await db.query('SELECT id, full_name, login_id FROM app_user WHERE id=$1', [namedId])).rows[0] : null;
   let rows = await matrixRows(db, orgId, supplierNumber, taxable);
   const notes: { result: 'PASS' | 'WARN'; message: string }[] = [];
@@ -441,10 +699,16 @@ export async function routeInvoice(db: Q, orgId: number, supplierNumber: string 
     const mine = rows.filter(r => [1, 2, 3, 4, 5].some(k => String(r[`approver${k}_email`] ?? '').toLowerCase() === String(named.login_id).toLowerCase()));
     if (mine.length) rows = mine;
   }
+  // L2 (v43n): several rows fit -> the LCM expense type of the bill's DK documents picks (setting lcm_matrix_map, else the names)
+  if (rows.length > 1 && lcmTypes.length) {
+    const map = ((await db.query(`SELECT value FROM setting WHERE key='lcm_matrix_map'`)).rows[0]?.value ?? {}) as Record<string, string[] | string>;
+    const hit = rows.filter(r => matchesLcm(String(r.expense_type ?? ''), lcmTypes, map));
+    if (hit.length && hit.length < rows.length) { rows = hit; notes.push({ result: 'PASS', message: `Matrix row(s) chosen from the LCM expense type: ${lcmTypes.join(', ')}` }); }
+  }
   let chain: ChainStep[]; let matrixId: number | null = null; let options: number[] = [];
   if (!rows.length) {
     chain = named ? [{ level: 1, name: named.full_name, email: named.login_id, userId: Number(named.id), status: 'PENDING' }] : [];
-    notes.push({ result: 'WARN', message: `No approval matrix row for supplier ${supplierNumber ?? '?'} in OU ${orgId}: routed to the person the supplier named; add a row in Masters › Approval & GL matrix` });
+    notes.push({ result: 'WARN', message: `No approval matrix row for supplier ${supplierNumber ?? '?'} in ${ouName(orgId)}: routed to the person the supplier named; add a row in Masters › Approval & GL matrix` });
   } else if (rows.length === 1) {
     matrixId = rows[0].id; chain = await chainOf(db, rows[0]);
     notes.push({ result: 'PASS', message: `Matrix row: ${rows[0].expense_type} · ${rows[0].natural_account} · ${chain.map(c => c.name).join(' → ')}` });
@@ -459,6 +723,45 @@ export async function routeInvoice(db: Q, orgId: number, supplierNumber: string 
   }
   for (const c of chain) if (!c.userId) notes.push({ result: 'WARN', message: `Approver ${c.name} has no portal login: the Admin creates it, or AP Finance reassigns the level` });
   return { chain, matrixId, options, notes, current: chain.find(c => c.status === 'PENDING')?.userId ?? null };
+}
+
+/** v46d (Mitesh 30-Nov point B): the routing check is run again when AP opens a non-PO bill and on "Propose again from the matrix".
+ *  It replaces the Routing rows of the checks, says when and by whom it was re-checked, and which part of the matrix key did not match
+ *  (supplier, OU, value band, ended row, the approver named on the bill). The approval chain itself is not changed here. */
+export async function recheckRouting(db: Q, invoiceId: number, actorId: number | null) {
+  const inv = (await db.query(`SELECT i.id, i.kind, i.status, i.org_id, i.taxable_total, i.requester_id, i.matrix_id, i.checks, c.supplier_number
+                                 FROM invoice i JOIN supplier_case c ON c.id=i.case_id WHERE i.id=$1`, [invoiceId])).rows[0];
+  if (!inv || inv.kind !== 'NONPO' || ['POSTING', 'IN_ORACLE', 'REJECTED', 'CANCELLED', 'PAID', 'PART_PAID'].includes(inv.status)) return false;
+  const taxable = Number(inv.taxable_total); const sup = inv.supplier_number as string | null; const org = Number(inv.org_id);
+  const notes: { result: 'PASS' | 'WARN'; message: string }[] = [];
+  const rows = await matrixRows(db, org, sup, taxable);
+  const named = inv.requester_id ? (await db.query('SELECT full_name, login_id FROM app_user WHERE id=$1', [inv.requester_id])).rows[0] : null;
+  const inr = (n: unknown) => `₹${Number(n).toLocaleString('en-IN')}`;
+  if (!rows.length) {
+    const all = sup ? (await db.query(`SELECT org_id, status, value_from, value_to, expense_type FROM approval_matrix WHERE supplier_number=$1`, [sup])).rows : [];
+    const act = all.filter(r => r.status === 'ACTIVE');
+    const here = act.filter(r => Number(r.org_id) === org);
+    const why = !sup ? 'the bill has no Oracle supplier number'
+      : !all.length ? `supplier ${sup} has no matrix row in any OU`
+      : !act.length ? `supplier ${sup} has matrix rows, but all are ended`
+      : !here.length ? `supplier ${sup} has rows only in ${ouNames(act.map(r => r.org_id))}, not in ${ouName(org)}`
+      : `${ouName(org)} has ${here.length} row(s) for supplier ${sup}, but no value band covers the taxable value ${inr(taxable)} (bands: ${here.map(r => `${r.value_from != null ? `above ${inr(r.value_from)}` : 'from 0'}${r.value_to != null ? ` up to ${inr(r.value_to)}` : ''}`).join('; ')})`;
+    notes.push({ result: 'WARN', message: `No approval matrix row fits: ${why}. Fix the row in Masters › Approval & GL matrix, then "Propose again from the matrix".` });
+  } else {
+    const mine = named ? rows.filter(r => [1, 2, 3, 4, 5].some(k => String(r[`approver${k}_email`] ?? '').toLowerCase() === String(named.login_id).toLowerCase())) : rows;
+    if (named && !mine.length) notes.push({ result: 'WARN', message: `${rows.length} matrix row(s) fit supplier ${sup} in ${ouName(org)}, but ${named.full_name} (named on the bill) is not an approver on any of them` });
+    const use = mine.length ? mine : rows;
+    if (inv.matrix_id && !use.some(r => Number(r.id) === Number(inv.matrix_id)))
+      notes.push({ result: 'WARN', message: `The bill uses matrix row ${inv.matrix_id}, which no longer fits (ended or changed): use "Propose again from the matrix"` });
+    else notes.push({ result: 'PASS', message: use.length === 1 ? `Matrix row: ${use[0].expense_type} · ${use[0].natural_account}` : `${use.length} matrix rows fit (${[...new Set(use.map(r => r.expense_type))].join(', ')})` });
+    for (const r of use.slice(0, 3)) for (const c of await chainOf(db, r)) if (!c.userId) notes.push({ result: 'WARN', message: `Approver ${c.name} (row ${r.id}) has no portal login: the Admin creates it, or AP Finance reassigns the level` });
+  }
+  const by = actorId ? (await db.query('SELECT full_name FROM app_user WHERE id=$1', [actorId])).rows[0]?.full_name ?? null : null;
+  const at = new Date().toISOString();
+  const keep = ((inv.checks ?? []) as any[]).filter(c => c.area !== 'Routing');
+  const fresh = notes.map(n => ({ area: 'Routing', check: 'Approval matrix', result: n.result, message: n.message, owner: 'Finance', recheckedAt: at, recheckedBy: by }));
+  await db.query('UPDATE invoice SET checks=$2 WHERE id=$1', [invoiceId, JSON.stringify([...keep, ...fresh])]);
+  return true;
 }
 
 /** Late-GST documents (D12): reminder after 1 day, rejected when the supplier has not answered by the due date. */
