@@ -1,0 +1,50 @@
+name: DKAP UAT Deployment
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to UAT Server
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout latest code
+        uses: actions/checkout@v4
+
+      - name: Sync source code
+        run: |
+          rsync -a --delete --exclude='.git/' \
+            "$GITHUB_WORKSPACE/" /opt/dkap/repo/
+
+      - name: Validate Docker Compose
+        run: |
+          docker compose -f /opt/dkap/deploy/docker-compose.yml config --quiet
+
+      - name: Build application
+        run: |
+          docker compose -f /opt/dkap/deploy/docker-compose.yml build app
+
+      - name: Deploy application
+        run: |
+          docker compose -f /opt/dkap/deploy/docker-compose.yml up -d --no-deps app
+
+      - name: Health check
+        run: |
+          for i in {1..12}; do
+            if curl -fsS http://127.0.0.1:8080/health; then
+              echo "Deployment successful!"
+              exit 0
+            fi
+            echo "Waiting for application..."
+            sleep 5
+          done
+
+          echo "Deployment health check failed!"
+          exit 1
