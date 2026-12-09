@@ -20,11 +20,10 @@ jobs:
 
       - name: Sync source code
         run: |
-          rsync -rlptD --delete \
-              --no-owner --no-group \
-              --no-perms \
-              --exclude='.git/' \
-              "$GITHUB_WORKSPACE/" /opt/dkap/repo/
+          rsync -rlD --delete \
+            --no-owner --no-group --no-perms \
+            --exclude='.git/' \
+            "$GITHUB_WORKSPACE/" /opt/dkap/repo/
 
       - name: Validate Docker Compose
         run: |
