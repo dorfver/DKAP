@@ -182,7 +182,7 @@ export async function r4Verified(db: Q, caseId: number, d: InvDraft, opts: { rea
   const sg = String(res.seller_gstin ?? '').trim().toUpperCase();
   if (free('supplierGstin') && sg && GSTIN_RE.test(sg) && gstinCheckDigit(sg.slice(0, 14)) === sg[14] && d.supGstSiteId) {
     const pan = (await db.query('SELECT pan FROM supplier_case WHERE id=$1', [caseId])).rows[0]?.pan;
-    const site = (await db.query(`SELECT upper(s.gstin) AS g, EXISTS (SELECT 1 FROM supplier_oracle_site o WHERE o.gst_site_id=s.id AND o.vendor_site_id IS NOT NULL) AS live
+    const site = (await db.query(`SELECT upper(s.gstin) AS g, EXISTS (SELECT 1 FROM supplier_oracle_site o WHERE o.gst_site_id=s.id AND o.vendor_site_id IS NOT NULL AND o.oracle_status IS DISTINCT FROM 'ENDED_IN_ORACLE') AS live
                                     FROM supplier_site s WHERE s.id=$1 AND s.case_id=$2`, [d.supGstSiteId, caseId])).rows[0];
     if (pan && sg.slice(2, 12) === String(pan).toUpperCase() && site?.g === sg && site.live) out.supplierGstin = 'The GSTIN read is your registration with Dorf Ketal';
   }

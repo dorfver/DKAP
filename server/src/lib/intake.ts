@@ -78,7 +78,9 @@ export async function intakeLookup(db: Q, x: any): Promise<IntakeResult> {
   return { task: 'NEW_SUPPLIER', note: `Not in Oracle: AP Finance adds the supplier` };
 }
 
-/** Nightly: reference records follow Oracle - a site added in Oracle comes in, a supplier no longer active is flagged. */
+/** Nightly: reference records follow Oracle - a site added in Oracle comes in, a supplier no longer active is flagged.
+ *  v48a point 25b (Decision Log 4.07 / 4.08): also a new supplier name, and a site end-dated in Oracle is marked ended on the record
+ *  (oracle_status 'ENDED_IN_ORACLE') so bills e-mailed in no longer link to it; a site active again comes back. */
 export async function refreshRefCases(db: Q) {
   if (!(await hasCopy(db))) return { refreshed: 0, inactive: 0 };
   let refreshed = 0, inactive = 0;
@@ -87,6 +89,13 @@ export async function refreshRefCases(db: Q) {
     const off = rows.length === 0;
     if (off) { if ((await db.query(`UPDATE supplier_case SET oracle_inactive=true WHERE id=$1 AND NOT oracle_inactive`, [c.id])).rowCount) inactive++; continue; }
     await db.query(`UPDATE supplier_case SET oracle_inactive=false WHERE id=$1 AND oracle_inactive`, [c.id]);
+    const name = rows[0].vendor_name ? String(rows[0].vendor_name) : null;
+    if (name && (await db.query(`UPDATE supplier_case SET legal_name=$2, data = jsonb_set(COALESCE(data,'{}'::jsonb), '{legalName}', to_jsonb($2::text)), updated_at=now()
+                                  WHERE id=$1 AND legal_name IS DISTINCT FROM $2`, [c.id, name])).rowCount) refreshed++;
+    const live = rows.map(r => String(r.vendor_site_id));
+    refreshed += (await db.query(`UPDATE supplier_oracle_site SET oracle_status='ENDED_IN_ORACLE' WHERE case_id=$1 AND vendor_site_id IS NOT NULL
+                                    AND NOT (vendor_site_id::text = ANY($2)) AND oracle_status IS DISTINCT FROM 'ENDED_IN_ORACLE'`, [c.id, live])).rowCount ?? 0;
+    refreshed += (await db.query(`UPDATE supplier_oracle_site SET oracle_status='DONE' WHERE case_id=$1 AND vendor_site_id::text = ANY($2) AND oracle_status = 'ENDED_IN_ORACLE'`, [c.id, live])).rowCount ?? 0;
     const have = new Set((await db.query(`SELECT vendor_site_id FROM supplier_oracle_site WHERE case_id=$1`, [c.id])).rows.map(r => String(r.vendor_site_id)));
     for (const r of rows.filter(r => !have.has(String(r.vendor_site_id)))) {
       const gs = r.gstin ? (await db.query(`SELECT id FROM supplier_site WHERE case_id=$1 AND upper(gstin)=upper($2)`, [c.id, r.gstin])).rows[0]?.id : null;

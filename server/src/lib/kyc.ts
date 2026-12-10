@@ -153,7 +153,9 @@ export function bankChecks(b: { domestic: boolean; ifsc?: string | null; swift?:
          : s >= 0.4 ? mk(area, 'Name on account', 'WARN', `"${b.holderName}" matches the legal name only partly (${Math.round(s * 100)}%). Third-party accounts need Finance approval with documents.`, 'Finance')
          : mk(area, 'Name on account', 'FAIL', `"${b.holderName || '—'}" does not match the legal name (${Math.round(s * 100)}%). The account must be in the supplier's own name.`, 'Supplier'));
   out.push(mk(area, 'Penny-drop', 'WARN', "Penny-drop by DK's bank is not connected yet (Decision Log 2.23): Finance checks the cancelled cheque / bank letter shows this account, IFSC and name.", 'Finance'));
-  out.push(b.hasCheque ? mk(area, 'Cancelled cheque', 'PASS', 'Uploaded.', 'Supplier') : mk(area, 'Cancelled cheque', 'FAIL', 'Upload a cancelled cheque or bank letter.', 'Supplier'));
+  // v48a point 22: a foreign supplier's proof is the bank's letter confirming the account
+  const proof = b.domestic ? 'Cancelled cheque' : 'Bank letter';
+  out.push(b.hasCheque ? mk(area, proof, 'PASS', 'Uploaded.', 'Supplier') : mk(area, proof, 'FAIL', b.domestic ? 'Upload a cancelled cheque or bank letter.' : 'Upload the bank\'s letter confirming this account (account number, SWIFT and name).', 'Supplier'));
   return out;
 }
 

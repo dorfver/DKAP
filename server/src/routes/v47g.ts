@@ -12,6 +12,8 @@ import { refCaseFromRows } from './nonpo.js';
 import { nextBatchAt } from '../lib/invoices.js';
 import ExcelJS from 'exceljs';
 import { preloadCfg } from '../lib/intake.js';
+import { refreshPreloadSnapshot } from '../lib/preloadView.js';
+import { maskGstin, maskPan } from '../lib/kyc.js';
 
 const me = (req: FastifyRequest) => req.user!.id;
 const bad = (reply: any, m: string, code = 400) => reply.code(code).send({ error: m });
@@ -227,11 +229,35 @@ export default async function v47gRoutes(app: FastifyInstance) {
     for (const num of (p.plan?.load ?? []) as string[]) {
       const rows = await oracleSites(pool, 'number', num);
       if (!rows.length) continue;
-      try { await tx(c => refCaseFromRows(c, rows, me(req), 'PRELOAD')); n++; } catch (e) { req.log.warn(e, `pre-load of ${num} failed`); }
+      try { await tx(async c => { const cid = await refCaseFromRows(c, rows, me(req), 'PRELOAD'); await c.query(`UPDATE supplier_case SET preload_id=COALESCE(preload_id,$2) WHERE id=$1`, [cid, id]); }); n++; }
+      catch (e) { req.log.warn(e, `pre-load of ${num} failed`); }
     }
     await pool.query(`UPDATE supplier_preload SET status='LOADED', loaded=$2, loaded_at=now() WHERE id=$1`, [id, n]);
+    // v48a point 25: the Pre-loaded suppliers tab has the new ones at once (then every hour)
+    void refreshPreloadSnapshot(pool).catch(e => req.log.warn(e, 'pre-loaded suppliers snapshot failed'));
     await audit(pool, { actorId: me(req), action: 'PRELOAD_LOADED', entity: 'supplier_preload', entityKey: String(id), newValue: { loaded: n }, ip: req.ip });
     return { status: 'LOADED', loaded: n };
+  });
+
+  // v48a point 25 (Decision Log 4.05 - 4.08): every supplier added by any pre-load, with the minimum Oracle data (refreshed hourly)
+  app.get('/api/preload/suppliers', { preHandler: requireUser('ADMIN', 'AP_FINANCE', 'MASTER_DATA') }, async () => {
+    const rows = (await pool.query(
+      `SELECT c.id, c.supplier_number, c.status, c.oracle_only, c.portal_ref, COALESCE(s.vendor_name, c.legal_name) AS name, s.pan, s.gstins, s.units, s.active_sites,
+              s.oracle_status, s.last_txn_date::text AS last_txn_date, s.refreshed_at, s.last_txn_read_at, p.ref AS preload_ref, COALESCE(p.loaded_at, c.invited_at) AS loaded_at
+         FROM supplier_case c LEFT JOIN preload_snapshot s ON s.case_id = c.id LEFT JOIN supplier_preload p ON p.id = c.preload_id
+        WHERE c.ref_source = 'PRELOAD' ORDER BY name`)).rows;
+    const STAT: Record<string, string> = { PENDING_INVITE: 'Invite awaiting approval', INVITED: 'Invited', DRAFT: 'Registration in progress', SUBMITTED: 'Submitted',
+      RETURNED: 'Changes requested', APPROVED: 'With Master Data', CREATING: 'Being created in Oracle', ORACLE_ERROR: 'Oracle error', ACTIVE: 'On the portal', REJECTED: 'Rejected' };
+    const times = rows.map(r => r.refreshed_at).filter(Boolean).map(x => new Date(x).getTime());
+    const txn = rows.map(r => r.last_txn_read_at).filter(Boolean).map(x => new Date(x).getTime());
+    return {
+      asOf: times.length ? new Date(Math.min(...times)).toISOString() : null,
+      lastTxnAsOf: txn.length ? new Date(Math.max(...txn)).toISOString() : null,
+      rows: rows.map(r => ({ id: Number(r.id), supplierNumber: r.supplier_number, name: r.name, pan: maskPan(r.pan), gstins: (r.gstins ?? []).map((g: string) => maskGstin(g)).join(', '),
+        units: r.units ?? '', activeSites: r.active_sites == null ? null : Number(r.active_sites), oracleStatus: r.oracle_status ?? 'Not refreshed yet',
+        lastTxnDate: r.last_txn_date, preloadRef: r.preload_ref ?? '', loadedAt: r.loaded_at,
+        portalStatus: r.oracle_only ? 'Reference only (no login)' : STAT[r.status] ?? r.status, portalRef: r.portal_ref })),
+    };
   });
 
   app.get('/api/admin/approval-setup', { preHandler: requireUser('ADMIN', 'AP_MANAGER', 'AP_FINANCE', 'CFO') }, async () => {

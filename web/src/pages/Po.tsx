@@ -1,5 +1,5 @@
 // v46a PO screens built to the prototype (Mitesh 27-Nov "finalized"; Decision Log 3.27):
-//   Supplier:  My POs & GRNs (one card per PO) · Open PO (Header & terms · Lines & delivery schedule · Receipts (GRN) · Invoices & advances · Attachments)
+//   Supplier:  My POs & GRNs (one card per PO) · Open PO (Header & terms · Lines & delivery schedule · Receipts (GRN) · Invoices & advances · Attachments · Revisions (v48))
 //   DK:        Purchase orders (list with filters, the same PO page) · ERS not claimed
 //   Bill review (PO invoice): 3-way match tab (grid, issue cards Accept / Ask, LD proposal, match analysis), Oracle keying card, Accounting & tax read from Oracle.
 // The PO invoice itself is submitted on the one Submit invoice page (Invoices.tsx).
@@ -55,7 +55,7 @@ export function SupplierPos() {
 }
 
 // ====================================================================== the PO page (supplier, AP, DK Requester)
-const PO_TABS: [string, string][] = [['hdr', 'Header & terms'], ['lines', 'Lines & delivery schedule'], ['grn', 'Receipts (GRN)'], ['inv', 'Invoices & advances'], ['att', 'Attachments']];
+const PO_TABS: [string, string][] = [['hdr', 'Header & terms'], ['lines', 'Lines & delivery schedule'], ['grn', 'Receipts (GRN)'], ['inv', 'Invoices & advances'], ['att', 'Attachments'], ['rev', 'Revisions']];   // v48: Revisions
 export function PoPage({ orgId, poHeaderId, crumb, back, me }: { orgId: number; poHeaderId: number; crumb: string; back: () => void; me?: Me }) {
   const [p, setP] = useState<any>(null); const [t, setT] = useState('hdr'); const [msg, setMsg] = useState<{ t: string; s: string } | null>(null);
   const load = useCallback(() => api(`/api/po/${poHeaderId}?orgId=${orgId}`).then(setP).catch(e => setMsg({ t: 'err', s: e.message })), [orgId, poHeaderId]);
@@ -64,7 +64,10 @@ export function PoPage({ orgId, poHeaderId, crumb, back, me }: { orgId: number; 
   useEffect(() => { if (!waiting) return; const t = setInterval(load, 15_000); return () => clearInterval(t); }, [waiting, load]);
   if (!p) return msg ? <div className="msg err">{msg.s}</div> : null;
   const copy = p.copies.find((c: any) => c.status === 'DONE');
-  const cnt: Record<string, number> = { lines: p.lines.length, grn: p.receipts.length, inv: p.invoices.length + p.advances.length, att: p.copies.filter((c: any) => c.status === 'DONE').length };
+  // v48: approved revisions 0..n (DK users: the last approved one while a revision is in progress; suppliers see only approved ones)
+  const apprRev: number | null = p.pendingRevision ? p.pendingRevision.approvedRevision : (/^Approved/.test(String(p.status)) ? p.revision : null);
+  const cnt: Record<string, number> = { lines: p.lines.length, grn: p.receipts.length, inv: p.invoices.length + p.advances.length, att: p.copies.filter((c: any) => c.status === 'DONE').length,
+    rev: apprRev != null ? apprRev + 1 : 0 };
   // v46d (Mitesh 30-Nov point 13a): the print is submitted at once; the page checks every 15 seconds until the PDF is in (or it fails)
   const print = async () => {
     try {
@@ -124,6 +127,7 @@ export function PoPage({ orgId, poHeaderId, crumb, back, me }: { orgId: number; 
       <td className="mono small">{x.voucher ?? '—'}</td></tr>)}</tbody></table></div> : <p className="hint">None.</p>}</div>
     <div className="card"><h3>Advances against this PO</h3>{p.advances.length ? <table className="tbl" style={{ marginTop: 8 }}><thead><tr><th>Advance</th><th>Date</th><th className="num">Amount</th><th>Status</th></tr></thead>
       <tbody>{p.advances.map((a: any) => <tr key={a.id}><td>{a.invoiceNum}<div className="small mono">{a.ref}</div></td><td>{fmtD(a.date)}</td><td className="num">{inr(a.amount, p.currency)}</td><td>{a.status}</td></tr>)}</tbody></table> : <p className="hint">None.</p>}</div></>;
+  else if (t === 'rev') body = <RevisionsTab orgId={orgId} poHeaderId={poHeaderId} pending={p.pendingRevision} supplier={!me} />;
   else if (t === 'att') body = <div className="card"><h3>PO copy</h3><div className="wrap" style={{ marginTop: 8 }}><table className="tbl"><thead><tr><th>File</th><th>Category</th><th /></tr></thead>
     <tbody>{p.copies.filter((c: any) => c.status === 'DONE').map((c: any) => <tr key={`c${c.id}`}><td>PO copy (revision {c.revision}) <span className="mono small">{c.ref}</span>{c.emailedTo && <div className="small hint">E-mailed to {c.emailedTo}</div>}</td>
       <td>Purchase order</td><td><a href={`/api/po-copy/${c.id}`} target="_blank" rel="noreferrer">View</a></td></tr>)}
@@ -390,6 +394,45 @@ export function SupplierPoMatch({ id, v }: { id: number; v: any }) {
   return <PoMatchTab id={id} v={v} supplier />;
 }
 export { Fragment };
+
+/** v48 (Decision Log 3.83 - 3.90; mock-up 08-Dec): every approved revision of the PO with what changed against the revision before.
+ *  Read from Oracle's PO archive when the tab opens (views v1.38). DK users also see the revision in progress (amber);
+ *  suppliers see approved revisions only. GST of earlier revisions is not kept by Oracle (tax team review). */
+function RevisionsTab({ orgId, poHeaderId, pending, supplier }: { orgId: number; poHeaderId: number; pending: any; supplier: boolean }) {
+  const [d, setD] = useState<any>(null); const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState<Record<number, boolean>>({});
+  useEffect(() => {
+    api<any>(`/api/po/${poHeaderId}/revisions?orgId=${orgId}`)
+      .then(r => { setD(r); if (r.revisions.length) setOpen({ [r.revisions[0].revision]: true }); })
+      .catch(e => setErr(e.message));
+  }, [orgId, poHeaderId]);
+  return <>
+    {!supplier && pending && <div className="card" style={{ background: 'var(--warn-bg)', borderColor: 'var(--warn)', marginBottom: 12 }}>
+      <h3 style={{ color: 'var(--warn)' }}>Revision {pending.currentRevision} – {pending.status === 'REQUIRES REAPPROVAL' ? 'requires reapproval' : String(pending.status).toLowerCase()} (Dorf Ketal only)</h3>
+      <p className="small" style={{ margin: '4px 0 0' }}>{pending.approvedRevision != null
+        ? `Changes against approved revision ${pending.approvedRevision}: ${pending.changes.length ? pending.changes.map((c: any) => `${c.line ? `line ${c.line}` : 'header'} ${c.what.toLowerCase()} ${c.approved ?? '—'} → ${c.now ?? '—'}`).join('; ') : 'none in price, quantity, dates, item or terms'}. The supplier still sees revision ${pending.approvedRevision}. Bills on this PO cannot be released until Oracle shows it approved.`
+        : 'This PO has never been approved: the supplier does not see it.'}</p></div>}
+    <div className="card"><h3>Approved revisions</h3>
+      {err && <div className="msg err" style={{ marginTop: 8 }}>{err}</div>}
+      {!d && !err && <p className="hint">Reading the revisions from Oracle…</p>}
+      {d && !d.revisions.length && <p className="hint">No approved revision yet.</p>}
+      {d && d.revisions.length > 0 && <div className="wrap" style={{ marginTop: 8 }}><table className="tbl"><thead><tr><th>Revision</th><th>Approved on</th><th>Revised on</th>
+        <th>Changes against the revision before</th><th>PO copy</th><th /></tr></thead>
+        <tbody>{d.revisions.map((r: any) => <Fragment key={r.revision}>
+          <tr><td><b>{r.revision}</b></td><td>{fmtD(r.approvedOn)}</td><td>{r.revisedOn ? fmtD(r.revisedOn) : '–'}</td><td>{r.summary}</td>
+            <td>{r.copyId ? <a href={`/api/po-copy/${r.copyId}`} target="_blank" rel="noreferrer">PO copy rev {r.revision}</a> : <span className="hint small">Not printed by the portal</span>}</td>
+            <td>{r.changes.length > 0 && <button className="btn sm ghost" aria-expanded={!!open[r.revision]} onClick={() => setOpen({ ...open, [r.revision]: !open[r.revision] })}>{open[r.revision] ? 'Hide ▴' : 'Show ▾'}</button>}</td></tr>
+          {open[r.revision] && r.changes.length > 0 && <tr><td colSpan={6} style={{ paddingLeft: 32 }}>
+            <table className="tbl compact"><thead><tr><th>Where</th><th>What changed</th><th>Revision {r.revision - 1}</th><th>Revision {r.revision}</th></tr></thead>
+              <tbody>{r.changes.map((c: any, i: number) => <tr key={i}><td>{c.where}</td><td>{c.what}</td><td>{c.before ?? '–'}</td><td><b>{c.after ?? '–'}</b></td></tr>)}</tbody></table>
+            <p className="hint small" style={{ margin: '6px 0 0' }}>GST of earlier revisions is not kept by Oracle; the Lines tab shows GST of the current approved revision.</p></td></tr>}
+        </Fragment>)}</tbody></table></div>}
+      {d && d.revisions.length > 0 && <p className="hint small" style={{ marginTop: 10 }}>{supplier
+        ? `You see each revision Dorf Ketal approved and what changed in it. Invoices are checked against the latest approved revision (${d.approvedRevision}).`
+        : "From Oracle's PO archive, read when this tab opens. Suppliers see the approved revisions only."}</p>}
+    </div>
+  </>;
+}
 
 /** v46g (Decision Log 3.36): DK users - the PO is under revision; what it changes against the approved revision. Suppliers never get this. */
 function RevisionCard({ r, currency }: { r: any; currency?: string }) {

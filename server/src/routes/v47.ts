@@ -71,6 +71,9 @@ export default async function v47Routes(app: FastifyInstance) {
   // ------------------------------------------------------------ GSTR-2B (D19)
   app.get('/api/gstr2b/setup', { preHandler: requireUser(...GST_SEE) }, async () => ({
     gstins: await gstins2b(pool),     // v47e: without the ISD GSTIN (GSTR-6A, v48)
+    // v48a point 1 (Decision Log 3.96 / 3.97): the ISD GSTIN is its own choice in the list, for its consolidated GSTR-6A (.csv)
+    isd: await Promise.all((await isdGstins(pool)).map(async g => ({ gstin: g,
+      locations: (await pool.query(`SELECT string_agg(DISTINCT dashboard_location, ', ') AS l FROM ou_location WHERE upper(dk_gstin)=$1`, [g])).rows[0]?.l ?? null }))),
     cfg: await gstCfg(pool), canUpload: true,
   }));
   // v47e: dkGstin 'ALL' = the consolidated report (every GSTIN and month on its rows); a GSTIN + month = the GST portal's own file
@@ -82,6 +85,11 @@ export default async function v47Routes(app: FastifyInstance) {
     const d = p.data; const all = d.dkGstin === 'ALL';
     const buf = Buffer.from(d.file.base64, 'base64');
     // v47g (Mitesh 08-Dec "also include GSTR-6A"): the ISD GSTIN's consolidated GSTR-6A (.csv)
+    // v48a point 1: picked under the ISD GSTIN only; "All" takes only the GSTR-2B report
+    const isd = (await isdGstins(pool)).includes(d.dkGstin);
+    if (isd && !/\.csv$/i.test(d.file.fileName)) return bad(reply, `${d.dkGstin} is the ISD GSTIN: upload its consolidated GSTR-6A (.csv)`);
+    if (!isd && /\.csv$/i.test(d.file.fileName)) return bad(reply, all ? '"All Dorf Ketal GSTINs" takes only the GSTR-2B report (.xlsx): pick the ISD GSTIN to upload the GSTR-6A (.csv)'
+      : 'A .csv is the GSTR-6A of the ISD GSTIN: pick the ISD GSTIN in the list');
     if (/\.csv$/i.test(d.file.fileName)) {
       const sha6 = createHash('sha256').update(buf).digest('hex');
       if ((await pool.query(`SELECT 1 FROM gstr2b_upload WHERE sha256=$1`, [sha6])).rowCount) return bad(reply, 'This file was uploaded already');

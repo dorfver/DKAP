@@ -191,6 +191,11 @@ const workJob = async () => {
         const r = await refreshRefCases(pool).catch(e => { app.log.warn(e, 'reference record refresh failed'); return null; });
         if (r && (r.refreshed || r.inactive)) app.log.info(`reference records: ${r.refreshed} site(s) added, ${r.inactive} supplier(s) no longer active in Oracle`);
       }
+      // v48a point 25a (Decision Log 4.08): Pre-loaded suppliers tab - minimum Oracle data and last transaction date, every hour
+      if ((await pool.query(`INSERT INTO gst_notice(kind, key) VALUES ('PRELOAD_SNAPSHOT', to_char(now() AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24')) ON CONFLICT DO NOTHING RETURNING 1`)).rowCount) {
+        const { refreshPreloadSnapshot } = await import('./lib/preloadView.js');
+        await refreshPreloadSnapshot(pool).catch(e => app.log.warn(e, 'pre-loaded suppliers snapshot failed'));
+      }
       await syncWork(pool);
       const n = await tickWork(pool);
       if (n) app.log.info(`my work: ${n} reminder(s) / escalation(s)`);

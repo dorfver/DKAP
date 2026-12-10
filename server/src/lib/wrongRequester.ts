@@ -5,6 +5,7 @@
 //     MSME (Micro / Small) suppliers are never returned unless flagged "Return like non-MSME" (supplier_return_flag, maker-checker).
 import type { PoolClient } from 'pg';
 import { pool } from '../db.js';
+import { todayIst } from './advances.js';
 
 type Q = Pick<PoolClient, 'query'> | typeof pool;
 export type WrCfg = { warnAt: number; returnAt: number; days: number };
@@ -23,7 +24,9 @@ export async function wrPolicy(db: Q, invoiceId: number) {
   const flagged = !!i.supplier_number && !!(await db.query(`SELECT 1 FROM supplier_return_flag WHERE supplier_number=$1 AND status='ACTIVE'`, [i.supplier_number])).rowCount;
   const msme = !!i.msme;
   const mayReturn = count >= cfg.returnAt && (!msme || flagged);
-  const daysLeft = msme && i.msme_due ? Math.ceil((Date.parse(i.msme_due) - Date.now()) / 86_400_000) : null;
+  // v48a point 5 (Decision Log 3.96 / 3.97): days counted on the India calendar (was UTC: one day more between 00:00 and 05:30 IST)
+  const due = i.msme_due instanceof Date ? new Date(i.msme_due.getTime() - i.msme_due.getTimezoneOffset() * 60_000).toISOString().slice(0, 10) : String(i.msme_due ?? '').slice(0, 10);
+  const daysLeft = msme && i.msme_due ? Math.round((Date.parse(due) - Date.parse(todayIst())) / 86_400_000) : null;
   return { ...cfg, count, msme, flagged, mayReturn, msmeDue: i.msme_due ?? null, daysLeft };
 }
 

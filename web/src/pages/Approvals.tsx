@@ -9,7 +9,7 @@ import { loadLov, type LovItem } from '../components/Lov';
 
 type RA = { role: string; orgId: number | null };
 type G = { id: number; kind: 'NEW_USER' | 'CHANGE'; userId: number; loginId: string; fullName: string; reason: string; requestedAt: string; requestedBy: string; requestedById: number;
-  ouBefore: number[] | null; ouAfter: number[] | null; removed: RA[]; asked: (RA & { grantId: number })[]; holds: RA[];
+  ouBefore: number[] | null; ouAfter: number[] | null; removed: (RA & { waiting?: boolean })[]; asked: (RA & { grantId: number })[]; holds: RA[]; removing?: (RA & { grantId: number })[];
   person?: { employeeCode?: string; department?: string; costCentre?: string; location?: string; unit?: string; manager?: string; managerCode?: string; managerEmail?: string;
     email?: string; mobile?: string; userType?: string; status?: string; validUntil?: string; ouAccess?: number[] }; sod?: string[] };
 /** "AP Finance – Taloja, Dadra" per role (one line per role). */
@@ -45,6 +45,8 @@ export function Diff({ cr }: { cr: CR }) {
       return <tr key={k} className={cr.before_value && changed ? 'chg' : ''}><td>{keyName(k)}</td>{cr.before_value && <td>{name(k, cr.before_value[k])}</td>}<td>{name(k, cr.payload[k])}</td></tr>; })}</tbody></table>;
 }
 
+/** v48a point 11: SoD lines that block (Admin, Auditor); "Warning – …" lines only warn */
+const blocking = (g: G) => (g.sod ?? []).filter(x => !x.startsWith('Warning'));
 /** v46d (Mitesh 30-Nov point 17): who the user is, what is held vs asked, SoD conflicts in red; approve or reject each role on its own. */
 function UserDetails({ g, mine, decide }: { g: G; mine: boolean; decide: (url: string, ok: string, body?: object) => Promise<void> }) {
   const [why, setWhy] = useState<Record<number, string>>({}); const [rej, setRej] = useState<number | null>(null);
@@ -58,7 +60,7 @@ function UserDetails({ g, mine, decide }: { g: G; mine: boolean; decide: (url: s
       {kv('Login', <span className="mono">{g.loginId}</span>)}{kv('Valid until', p.validUntil ? fmt(p.validUntil).slice(0, 11) : 'no end date')}
       {kv('OU access', (p.ouAccess ?? g.ouAfter ?? []).map(ouShort).join(', '))}{kv('E-mail (employee master)', p.email)}{kv('User status', p.status)}
     </dl>
-    {g.sod && g.sod.length > 0 && <div className="msg err" style={{ marginTop: 8 }}><b>Segregation of duties</b>{g.sod.map(x => <div key={x}>{x}</div>)}</div>}
+    {g.sod && g.sod.length > 0 && <div className={`msg ${blocking(g).length ? 'err' : 'warn'}`} style={{ marginTop: 8 }}><b>Segregation of duties</b>{g.sod.map(x => <div key={x} style={x.startsWith('Warning') ? { color: 'var(--fail)' } : undefined}>{x}</div>)}</div>}
     <div className="grid2" style={{ marginTop: 10, gap: 16 }}>
       <div><h4>Holds now</h4>{g.holds.length ? byRole(g.holds).map(t => <div key={t} className="small">{t}</div>) : <p className="small">nothing yet</p>}</div>
       <div><h4>Asked for</h4><table className="tbl"><tbody>{g.asked.map(a => <Fragment key={a.grantId}><tr>
@@ -68,7 +70,15 @@ function UserDetails({ g, mine, decide }: { g: G; mine: boolean; decide: (url: s
           <button className="btn ghost sm" onClick={() => setRej(rej === a.grantId ? null : a.grantId)}>Reject</button></>}</td></tr>
         {rej === a.grantId && <tr><td colSpan={2}><div className="bar"><input placeholder="Why this role is rejected (required)" value={why[a.grantId] ?? ''} onChange={e => setWhy({ ...why, [a.grantId]: e.target.value })} style={{ flex: 1 }} />
           <button className="btn sm danger" disabled={(why[a.grantId] ?? '').trim().length < 3}
-            onClick={() => decide(`/api/role-grants/${a.grantId}/reject`, `${roleName(a.role)} rejected`, { note: why[a.grantId].trim() })}>Reject role</button></div></td></tr>}</Fragment>)}</tbody></table></div>
+            onClick={() => decide(`/api/role-grants/${a.grantId}/reject`, `${roleName(a.role)} rejected`, { note: why[a.grantId].trim() })}>Reject role</button></div></td></tr>}</Fragment>)}</tbody></table>
+        {(g.removing ?? []).length > 0 && <><h4 style={{ marginTop: 10 }}>To remove (waiting)</h4><table className="tbl"><tbody>{g.removing!.map(a => <Fragment key={a.grantId}><tr>
+          <td>{roleName(a.role)} – {a.orgId == null ? 'all OUs' : ouShort(a.orgId)}</td>
+          <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>{mine ? <span className="small">A second Admin decides</span> : <>
+            <button className="btn sm" onClick={() => decide(`/api/role-grants/${a.grantId}/approve`, `${roleName(a.role)} removed from ${g.fullName}`)}>Approve removal</button>{' '}
+            <button className="btn ghost sm" onClick={() => setRej(rej === a.grantId ? null : a.grantId)}>Keep the role</button></>}</td></tr>
+          {rej === a.grantId && <tr><td colSpan={2}><div className="bar"><input placeholder="Why the role stays (required)" value={why[a.grantId] ?? ''} onChange={e => setWhy({ ...why, [a.grantId]: e.target.value })} style={{ flex: 1 }} />
+            <button className="btn sm danger" disabled={(why[a.grantId] ?? '').trim().length < 3}
+              onClick={() => decide(`/api/role-grants/${a.grantId}/reject`, `${roleName(a.role)} stays with ${g.fullName}`, { note: why[a.grantId].trim() })}>Keep the role</button></div></td></tr>}</Fragment>)}</tbody></table></>}</div>
     </div>
     <p className="hint small" style={{ marginTop: 6 }}>Request reason: {g.reason}. The decision and any reason are kept in the audit trail.</p>
   </div>;
@@ -96,16 +106,17 @@ export function Approvals({ me, onCount }: { me: Me; onCount: () => void }) {
           return <Fragment key={g.id}><tr><td>{g.fullName}<div className="small mono">{g.loginId}</div></td>
           <td>{g.kind === 'NEW_USER' ? 'New user' : 'Access change'}<div className="small mono">{(g as any).ref ?? `#${g.id}`}</div></td>
           <td>{byRole(g.asked).map(t => <div key={t}>{t}</div>)}
-            {g.removed?.length > 0 && <div className="small" style={{ marginTop: 4 }}>Removed at once: {byRole(g.removed).join('; ')}</div>}
+            {(g.removing ?? []).length > 0 && <div className="small" style={{ marginTop: 4, color: 'var(--fail)' }}>To remove (waiting): {byRole(g.removing!).join('; ')}</div>}
+            {g.removed?.filter(x => !x.waiting).length > 0 && <div className="small" style={{ marginTop: 4 }}>Removed at once: {byRole(g.removed.filter(x => !x.waiting)).join('; ')}</div>}
             {g.ouBefore && g.ouAfter && g.ouBefore.join() !== g.ouAfter.join() && <div className="small">OU access: {g.ouBefore.map(ouShort).join(', ') || '—'} → {g.ouAfter.map(ouShort).join(', ')}</div>}</td>
           <td className="small">{g.holds.length ? byRole(g.holds).map(t => <div key={t}>{t}</div>) : 'nothing yet'}</td>
           <td>{g.reason}</td><td>{g.requestedBy}<div className="small">{fmt(g.requestedAt)}</div></td>
           <td style={{ whiteSpace: 'nowrap' }}><button className="btn ghost sm" onClick={() => setOpen(open === g.id + 1e6 ? null : g.id + 1e6)}>{open === g.id + 1e6 ? 'Hide details' : 'Details'}</button>{' '}
             {mine ? <span className="small">A second Admin decides</span> : <>
-            <button className="btn sm" disabled={!!g.sod?.length} title={g.sod?.length ? 'Resolve the segregation-of-duties conflict first (reject one role)' : undefined}
-              onClick={() => decide(`/api/access-requests/${g.id}/approve`, `Approved: ${g.asked.length} role(s) granted to ${g.fullName}`)}>Approve all</button>{' '}
+            <button className="btn sm" disabled={!!blocking(g).length} title={blocking(g).length ? 'Resolve the segregation-of-duties conflict first (reject one role)' : undefined}
+              onClick={() => decide(`/api/access-requests/${g.id}/approve`, `Approved: ${g.asked.length} role(s) granted${(g.removing ?? []).length ? `, ${g.removing!.length} removed` : ''} – ${g.fullName}`)}>Approve all</button>{' '}
             <button className="btn ghost sm" onClick={() => setOpen(open === -g.id ? null : -g.id)}>Reject</button></>}
-            {g.sod && g.sod.length > 0 && <div className="small" style={{ color: 'var(--fail)', marginTop: 4 }}>SoD conflict</div>}</td></tr>
+            {g.sod && g.sod.length > 0 && <div className="small" style={{ color: 'var(--fail)', marginTop: 4 }}>{blocking(g).length ? 'SoD conflict' : 'SoD warning'}</div>}</td></tr>
           {open === -g.id && <tr><td colSpan={7}><div className="bar"><input placeholder="Why it is rejected (required)" value={note} onChange={e => setNote(e.target.value)} style={{ flex: 1 }} />
             <button className="btn sm danger" disabled={note.trim().length < 3} onClick={() => decide(`/api/access-requests/${g.id}/reject`, 'Access request rejected')}>Reject request</button></div></td></tr>}
           {open === g.id + 1e6 && <tr><td colSpan={7}><UserDetails g={g} mine={mine} decide={decide} /></td></tr>}

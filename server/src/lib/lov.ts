@@ -11,6 +11,11 @@ const DYNAMIC: Record<string, (db: Q, parent?: string) => Promise<LovItem[]>> = 
   unit: async db => distinct(db, 'unit'),
   emp_location: async db => distinct(db, 'location'),
   department: async db => distinct(db, 'department'),
+  // v48a point 12: cost centres of one department (Department ↔ cost centre master); all cost centres while the department is not mapped
+  dept_cost_centre: async (db, parent) => {
+    const mapped = parent ? (await db.query(`SELECT cost_centre FROM department_cost_centre WHERE status='ACTIVE' AND department=$1`, [parent])).rows.map(r => String(r.cost_centre)) : [];
+    return (await db.query(`SELECT code, meaning, parent, attrs FROM lov_value WHERE set_code='gl_cost_centre' AND enabled AND (cardinality($1::text[]) = 0 OR code = ANY($1)) ORDER BY code`, [mapped])).rows;
+  },
   emp_business_line: async db => distinct(db, 'business_line'),
   employee_name: async db => (await db.query(
     `SELECT DISTINCT ON (name) name AS code, name || ' (' || code || ')' AS meaning, NULL AS parent, '{}'::jsonb AS attrs

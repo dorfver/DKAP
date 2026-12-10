@@ -171,7 +171,44 @@ async function caseView(db: Q, id: number, me?: number) {
     // v46d (Mitesh 30-Nov point 7): say up front when approvals wait for the sanction lists, whatever else is open
     sanctionStale: me !== undefined && ['SUBMITTED', 'APPROVED'].includes(k.status) ? await listsStale(db) : null,
     history: await history(db, id),
+    whereNow: await whereNow(db, k),
   };
+}
+
+/** v48a point 17 (Decision Log 4.05 / 4.06): where a request is now and who can act on it. */
+const STAGE: Record<string, [string, string]> = {
+  PENDING_INVITE: ['Invitation waiting for approval', 'AP Finance (a user other than the inviter)'],
+  INVITED: ['Invited – the supplier has not opened the registration yet', 'Supplier'],
+  DRAFT: ['Registration being filled in', 'Supplier'],
+  SUBMITTED: ['Submitted – Finance review', 'AP Finance (a user other than the inviter)'],
+  RETURNED: ['Changes requested from the supplier', 'Supplier'],
+  APPROVED: ['Ready for Oracle – duplicate check and creation', 'Master Data (not the inviter or approver)'],
+  CREATING: ['Being created in Oracle', 'Portal – Oracle steps run by themselves'],
+  ORACLE_ERROR: ['Oracle creation stopped – fix and Retry', 'Master Data'],
+  ACTIVE: ['Active in Oracle – done', '—'],
+  REJECTED: ['Rejected – closed', '—'],
+};
+function whereNowShort(r: any): string {
+  const s = STAGE[r.status]; if (!s) return '';
+  if (r.status === 'DRAFT' && r.internal_entry) return 'AP Finance (foreign supplier form)';
+  return s[1];
+}
+async function whereNow(db: Q, k: any) {
+  const s = STAGE[k.status] ?? [k.status, ''];
+  const exclude = [k.invited_by, ['APPROVED', 'CREATING', 'ORACLE_ERROR'].includes(k.status) ? k.approved_by : null].filter(Boolean).map(Number);
+  const role = ['PENDING_INVITE', 'SUBMITTED'].includes(k.status) ? 'AP_FINANCE' : ['APPROVED', 'ORACLE_ERROR'].includes(k.status) ? 'MASTER_DATA' : null;
+  const people = role ? (await db.query(
+    `SELECT DISTINCT u.full_name FROM app_user u JOIN role_grant g ON g.app_user_id = u.id AND g.status = 'ACTIVE' AND g.role_code = $1
+      WHERE u.status = 'ACTIVE' AND (g.org_id IS NULL OR g.org_id = ANY($2)) AND NOT (u.id = ANY($3)) ORDER BY 1 LIMIT 12`,
+    [role, k.ou_ids, exclude])).rows.map(r => r.full_name) : [];
+  if (k.status === 'ORACLE_ERROR' && k.master_by) {
+    const mb = (await db.query('SELECT full_name FROM app_user WHERE id=$1', [k.master_by])).rows[0]?.full_name;
+    if (mb && !people.includes(mb)) people.unshift(mb);
+  }
+  const since = { PENDING_INVITE: k.invited_at, INVITED: k.invited_at, DRAFT: k.updated_at, SUBMITTED: k.submitted_at, RETURNED: k.reviewed_at,
+    APPROVED: k.approved_at, CREATING: k.updated_at, ORACLE_ERROR: k.updated_at, ACTIVE: k.updated_at, REJECTED: k.reviewed_at ?? k.updated_at }[k.status as string] ?? k.updated_at;
+  return { stage: s[0], with: k.status === 'DRAFT' && k.internal_entry ? 'AP Finance (our team fills the foreign supplier form)' : s[1], people, since,
+    step: k.status === 'CREATING' || k.status === 'ORACLE_ERROR' ? k.oracle_step : null };
 }
 
 async function ownCase(req: FastifyRequest) {
@@ -247,7 +284,9 @@ export default async function supplierRoutes(app: FastifyInstance) {
     if (!rows.length) return { found: null };
     const v = rows[0];
     const bank = await (await oracle()).select(`SELECT account_masked FROM apps.xxdk_ap_portal_sup_bank_v WHERE vendor_id = :v AND (end_date IS NULL OR end_date > SYSDATE) AND ROWNUM = 1`, { v: v.vendor_id }).catch(() => []);
-    const portal = (await pool.query(`SELECT portal_ref, status FROM supplier_case WHERE vendor_id=$1 AND status = ANY($2) LIMIT 1`, [v.vendor_id, OPEN])).rows[0] ?? null;
+    // v48a point 20 (Decision Log 4.05): a supplier already on the portal keeps its portal login e-mail (shown read-only on the invite)
+    const portal = (await pool.query(`SELECT c.portal_ref, c.status, u.login_id AS email FROM supplier_case c LEFT JOIN app_user u ON u.id = c.app_user_id AND u.status <> 'ENDED'
+                                       WHERE c.vendor_id=$1 AND c.status = ANY($2) LIMIT 1`, [v.vendor_id, OPEN])).rows[0] ?? null;
     return { found: { vendorId: Number(v.vendor_id), supplierNumber: String(v.supplier_number), name: v.vendor_name, pan: maskPan(rows.find(r => r.pan)?.pan),
       gstins: [...new Set(rows.map(r => r.gstin).filter(Boolean))].map(g => maskGstin(g)), bank: bank[0]?.account_masked ?? '—',
       siteOus: [...new Set(rows.map(r => Number(r.org_id)))], portal,
@@ -297,6 +336,10 @@ export default async function supplierRoutes(app: FastifyInstance) {
     const back = d.kind === 'EXISTING' && !ref ? (await pool.query(`SELECT * FROM supplier_case WHERE vendor_id=$1 AND status = ANY($2) ORDER BY id DESC LIMIT 1`, [rows[0].vendor_id, OPEN])).rows[0] : null;
     if (back && back.status !== 'ACTIVE') return reply.code(409).send({ error: `Request ${back.portal_ref} for this supplier is still open (${STATUS_LABEL[back.status]})` });
     if (!back && userExists) return reply.code(409).send({ error: 'This e-mail already has a portal user' });
+    if (back?.app_user_id) {   // v48a point 20: the portal login stays; the e-mail typed (if any) is not used
+      const login = (await pool.query('SELECT login_id FROM app_user WHERE id=$1', [back.app_user_id])).rows[0]?.login_id;
+      if (login) d.email = login;
+    }
     if (!back && (await pool.query(`SELECT 1 FROM supplier_case WHERE contact_email=$1 AND status = ANY($2)`, [d.email, OPEN])).rowCount)
       return reply.code(409).send({ error: 'There is already an open invitation for this e-mail' });
     const newOus = d.kind === 'EXISTING' ? d.ouIds.filter(o => !rows.some(r => Number(r.org_id) === o)) : [];
@@ -320,7 +363,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
         const r = await c.query(
           `INSERT INTO supplier_case(kind, status, legal_name, contact_email, ou_ids, new_ou_ids, purpose, sponsor, justification, cc_emails, vendor_id, supplier_number, pan, invited_by, data)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
-          [d.kind, d.kind === 'NEW' ? 'INVITED' : 'PENDING_INVITE', d.legalName, d.email, d.ouIds, newOus, d.purpose, d.sponsor, d.justification, d.ccEmails,
+          [d.kind, 'PENDING_INVITE', d.legalName, d.email, d.ouIds, newOus, d.purpose, d.sponsor, d.justification, d.ccEmails,
            rows[0]?.vendor_id ?? null, rows[0]?.supplier_number ?? null, rows.find(r => r.pan)?.pan ?? null, me(req),
            JSON.stringify(d.kind === 'EXISTING' ? { legalName: d.legalName, pan: rows.find(r => r.pan)?.pan ?? undefined, domestic: 'Domestic', currency: 'INR', oracleBank: oracleBank ?? undefined }
              : d.internalEntry ? { legalName: d.legalName, domestic: 'Import', cemail: d.email } : { legalName: d.legalName })]);
@@ -330,13 +373,12 @@ export default async function supplierRoutes(app: FastifyInstance) {
       }
       await audit(c, { actorId: me(req), action: 'SUPPLIER_INVITED', entity: 'supplier_case', entityKey: String(caseId),
                        newValue: { kind: d.kind, legalName: d.legalName, email: d.email, ouIds: d.ouIds, newOus, supplierNumber: rows[0]?.supplier_number }, ip: req.ip });
-      // NEW: the link goes out now (the inviter cannot approve the supplier later).
-      // EXISTING: portal access to an Oracle supplier's data, or a new OU site, needs a second Finance user first.
+      // v48a point 15 (Decision Log 4.05 / 4.06): every invitation - new supplier, existing supplier, new unit - waits for a second
+      // Finance user (Approve invitation); the link goes out only then. A foreign supplier (filled by our team) is unchanged.
       if (d.internalEntry) await c.query(`UPDATE supplier_case SET internal_entry=true, status='DRAFT', updated_at=now() WHERE id=$1`, [caseId]);
-      else if (d.kind === 'NEW') await createSupplierUser(c, caseId, me(req));
       return { id: caseId, ref: (await c.query('SELECT portal_ref FROM supplier_case WHERE id=$1', [caseId])).rows[0].portal_ref };
     });
-    return { ...out, status: d.internalEntry ? 'DRAFT' : d.kind === 'NEW' ? 'INVITED' : 'PENDING_INVITE' };
+    return { ...out, status: d.internalEntry ? 'DRAFT' : 'PENDING_INVITE' };
   });
 
   async function createSupplierUser(c: Q, caseId: number, actor: number) {
@@ -372,6 +414,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
         internalEntry: !!r.internal_entry, invitedById: Number(r.invited_by),
         supplier: r.reg_name || r.legal_name || r.contact_email, email: r.contact_email, ous: r.ou_ids.map((o: number) => OUS[o] ?? o), supplierNumber: r.supplier_number,
         invitedBy: r.invited_by_name, invitedAt: r.invited_at, approvedBy: r.approved_by_name, approvedAt: r.approved_at, oracleStep: r.oracle_step,
+        withWhom: whereNowShort(r),
         checks: worst ? { worst, toReview: cs.filter(x => x.result !== 'PASS').length } : null };
     });
   });

@@ -5,7 +5,7 @@ import { Field, Pill, Select } from '../components/Ui';
 import { DraftList, useDrafts } from '../components/Drafts';
 
 export const OU_LIST = [{ id: 722, name: 'Taloja' }, { id: 102, name: 'Dadra' }, { id: 1193, name: 'Dahej' }, { id: 1499, name: 'Lote' }, { id: 1801, name: 'Mundra' }];
-type Found = { vendorId: number; supplierNumber: string; name: string; pan: string; gstins: string[]; bank: string; siteOus: number[]; portal: { portal_ref: string; status: string } | null;
+type Found = { vendorId: number; supplierNumber: string; name: string; pan: string; gstins: string[]; bank: string; siteOus: number[]; portal: { portal_ref: string; status: string; email?: string | null } | null;
   sites?: { orgId: number; siteCode: string; gstin: string | null; city: string | null; state: string | null; tds: string | null }[]; issues?: string[] };
 
 export function VendorInvite({ me }: { me: Me }) {
@@ -25,10 +25,12 @@ export function VendorInvite({ me }: { me: Me }) {
     return () => clearTimeout(t);
   }, [ex, mode]);
 
+  // v48a point 20 (Decision Log 4.05): a supplier already on the portal keeps its login e-mail – shown, not asked again
+  const portalMail = mode === 'existing' && found?.portal?.email ? found.portal.email : null;
   const send = async (e: React.FormEvent) => {
     e.preventDefault(); setMsg(null); setBusy(true);
     try {
-      const r = await api<{ ref: string; status: string }>('/api/suppliers/invite', { kind: mode === 'existing' ? 'EXISTING' : 'NEW', internalEntry: mode === 'foreign', legalName: f.name, email: f.email, ouIds: ous,
+      const r = await api<{ ref: string; status: string }>('/api/suppliers/invite', { kind: mode === 'existing' ? 'EXISTING' : 'NEW', internalEntry: mode === 'foreign', legalName: f.name, email: portalMail ?? f.email, ouIds: ous,
         purpose: f.purpose, sponsor: f.sponsor, justification: f.why, ccEmails: [f.cc1, f.cc2].map(x => x.trim()).filter(Boolean), oracleKey: mode === 'existing' ? ex.trim() : undefined });
       setMsg({ t: 'ok', s: r.status === 'DRAFT' ? `Foreign supplier ${r.ref} created. Fill in its form from Vendor onboarding (your request › Fill in the form).` : r.status === 'INVITED' ? `Invite sent (${r.ref}). The link expires in 7 days.` : `Request ${r.ref} saved. A second Finance user approves it in Vendor onboarding before the supplier gets access.` });
       setF(blank); setEx(''); setFound(undefined); await dr.done();
@@ -36,7 +38,7 @@ export function VendorInvite({ me }: { me: Me }) {
   };
 
   return <>
-    <div className="head"><div><h1>Invite a supplier</h1><p className="sub">The supplier gets a one-time link. You become the requester and cannot approve this supplier (maker-checker). <span className="req">*</span> = mandatory.</p></div></div>
+    <div className="head"><div><h1>Invite a supplier</h1><p className="sub">A second Finance user approves the invitation, then the supplier gets a one-time link. You become the requester and cannot approve this supplier (maker-checker). <span className="req">*</span> = mandatory.</p></div></div>
     <div className="card">
       <div className="vf" role="group" aria-label="Supplier type">
         <button type="button" aria-pressed={mode === 'new'} onClick={() => setMode('new')}>New supplier</button>
@@ -61,7 +63,8 @@ export function VendorInvite({ me }: { me: Me }) {
     </div>
     <form className="card form" onSubmit={send}>
       {mode !== 'existing' && <Field label="Supplier name" req><input value={f.name} onChange={set('name')} placeholder="As per PAN" required /></Field>}
-      <Field label="Supplier email" req><input type="email" value={f.email} onChange={set('email')} placeholder="accounts@supplier.com" required /></Field>
+      {portalMail ? <Field label="Supplier email" hint="Already on the portal: its login stays; only the new units are added"><input className="ro" readOnly value={portalMail} /></Field>
+        : <Field label="Supplier email" req><input type="email" value={f.email} onChange={set('email')} placeholder="accounts@supplier.com" required /></Field>}
       <div className="f full"><label>Operating unit(s) <span className="req">*</span> <span className="hint">tick all OUs that will buy from this supplier; one site per OU</span></label>
         <div className="prow">{OU_LIST.map(o => <label key={o.id} className="ouchk"><input type="checkbox" checked={ous.includes(o.id)}
           onChange={e => setOus(e.target.checked ? [...ous, o.id] : ous.filter(x => x !== o.id))} /> {o.name} <span className="hint">{o.id}</span>

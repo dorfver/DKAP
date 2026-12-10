@@ -1,7 +1,7 @@
 // Creates an approved supplier (or the new-OU sites of an existing one, FSD A5) in Oracle through
 // APPS.XXDK_AP_PORTAL_PKG, one step per scheduler tick, as tested on CRP2 (TC-OB-01..07, D2.17, D2.21):
 //   LOAD          supplier / site / contact open interfaces + Supplier (or Sites) import
-//   WAIT_SUPPLIER Supplier Open Interface Import finished → Sites import per OU
+//   WAIT_SUPPLIER Supplier Open Interface Import finished → Sites import (v48: one request for all OUs with package v3.9, else per OU)
 //   WAIT_SITES    Sites import finished → vendor_site_ids; Contacts import
 //   WAIT_CONTACTS Contacts import finished (a rejected contact is a warning only)
 //   BANKS         IBY create account + assign to each site (TC-OB-02b)
@@ -13,7 +13,8 @@ import { ouName, ouNames } from '../lib/ou.js';
 import { pool, type Q } from '../db.js';
 import { audit } from './audit.js';
 import { sendMail } from './mail.js';
-import { oracle, oracleConfigured, type OracleSource } from './oracle.js';
+import { oracle, oracleConfigured, oracleLive, type OracleSource } from './oracle.js';
+import { older, oracleVersions } from './oracleVersion.js';
 import { decrypt, STATES } from './kyc.js';
 import { termDays } from './onboarding.js';
 
@@ -53,6 +54,25 @@ const gstNumber = (s: { reg_type: string; gstin: string | null }) => s.reg_type 
 async function log(db: Q, id: number, step: string, status: string, message: string, requestId?: number | null) {
   await db.query(`UPDATE supplier_case SET oracle_log = oracle_log || $2::jsonb, updated_at=now() WHERE id=$1`,
     [id, JSON.stringify([{ at: new Date().toISOString(), step, status, message: message.slice(0, 1500), requestId: requestId ?? null }])]);
+}
+
+/** v48 (3.84 - 3.88): the all-OU Payables responsibility for the Sites / Contacts imports, when the setting is on and Oracle has
+ *  package v3.9; null = one request per OU as before. */
+export async function allOuKey(): Promise<string | null> {
+  const s = await setting<{ enabled?: boolean; respKey?: string } | null>(pool, 'oracle_all_ou_resp').catch(() => null);
+  if (!s?.enabled || !s.respKey) return null;
+  const v: any = await oracleVersions().catch(() => null);
+  if (!v?.configured || older(v.pkg ?? null, '3.9')) return null;
+  return s.respKey;
+}
+/** v48: one Sites or Contacts import for every OU of the case; falls back to the per-OU request when the package says the
+ *  all-OU responsibility cannot be used (ALL_OU_RESP_MISSING). */
+export async function submitImport(ora: OracleSource, ref: string, what: 'SITES' | 'CONTACTS', orgId: number | undefined, key: string | null): Promise<Record<string, any>> {
+  if (key) {
+    try { return { ...(await call(ora, 'submit_import_all', { portal_ref: ref, what, resp_key: key }, ['request_id', 'status', 'message'])), allOu: true }; }
+    catch (e) { if (!/ALL_OU_RESP_MISSING/.test(String((e as Error).message))) throw e; }
+  }
+  return { ...(await call(ora, 'submit_import', { portal_ref: ref, what, org_id: orgId }, ['request_id', 'status', 'message'])), allOu: false };
 }
 
 async function call(ora: OracleSource, proc: string, binds: Record<string, unknown>, outs: string[]) {
@@ -180,7 +200,8 @@ async function contactByApi(ora: OracleSource, k: any, ref: string, caseId: numb
 export async function advance(caseId: number): Promise<string> {
   const k = (await pool.query('SELECT * FROM supplier_case WHERE id=$1', [caseId])).rows[0];
   if (!k || k.status !== 'CREATING') return k?.status;
-  const ora = await oracle();
+  // v48a point 3 (Decision Log 3.94): every creation step - and VERIFY - reads Oracle itself, not the portal's 15-minute copy
+  const ora = await oracleLive();
   // a second load of the same request (new site / OU later) gets its own interface group: DKAP-S000012-2
   const loadNo = Number(k.oracle_load ?? 0) + (k.oracle_step === 'LOAD' || !k.oracle_step ? 1 : 0);
   const base = String(k.former_ref || k.portal_ref);   // v45: a case already in Oracle keeps its old key there
@@ -190,7 +211,8 @@ export async function advance(caseId: number): Promise<string> {
   try {
     if (step === 'LOAD') {
       const p = await payload(pool, ora, k);
-      const r = await call(ora, 'load_supplier', { portal_ref: ref, payload: JSON.stringify(p) }, ['request_id', 'next', 'status', 'message']);
+      const key = await allOuKey();     // v48: an existing supplier's new sites go in one Sites request for all OUs
+      const r = await call(ora, 'load_supplier', { portal_ref: ref, payload: JSON.stringify(p), ...(key ? { resp_key: key } : {}) }, ['request_id', 'next', 'status', 'message']);
       await pool.query('UPDATE supplier_case SET oracle_load=$2 WHERE id=$1', [caseId, loadNo]);
       await log(pool, caseId, step, 'OK', r.message, Number(r.request_id));
       await go(`WAIT_${r.next}`, Number(r.request_id));
@@ -214,15 +236,16 @@ export async function advance(caseId: number): Promise<string> {
           const sites = redo.map(r => { const x = (p.sites as any[]).find(y => Number(y.orgId) === Number(r.orgId)); return x ? { ...x, siteCode: r.siteCode } : null; }).filter(Boolean);
           await pool.query('UPDATE supplier_case SET site_reload=false WHERE id=$1', [caseId]);
           if (!sites.length) throw fail(`Site import rejected: ${rej.map(s => `${s.siteCode} (${ouName(s.orgId)}) ${s.reject ?? 'no reason given by Oracle'}`).join('; ')}`);
-          const r = await call(ora, 'reload_sites', { portal_ref: ref, payload: JSON.stringify({ vendorId: res.vendorId ?? k.vendor_id, sites }) }, ['request_id', 'status', 'message']);
+          const key = await allOuKey();
+          const r = await call(ora, 'reload_sites', { portal_ref: ref, payload: JSON.stringify({ vendorId: res.vendorId ?? k.vendor_id, sites }), ...(key ? { resp_key: key } : {}) }, ['request_id', 'status', 'message']);
           await log(pool, caseId, step, 'OK', r.message, Number(r.request_id));
           await go('WAIT_SITES', Number(r.request_id));
           return 'CREATING';
         }
         if (rej.length) throw fail(`Site import rejected: ${rej.map(s => `${s.siteCode} (${ouName(s.orgId)}) ${s.reject ?? 'no reason given by Oracle'}`).join('; ')}`);
         const waiting = res.sites.find(s => s.status === 'NEW');
-        if (waiting) {                                      // Sites import runs per OU
-          const r = await call(ora, 'submit_import', { portal_ref: ref, what: 'SITES', org_id: waiting.orgId }, ['request_id', 'status', 'message']);
+        if (waiting) {                                      // v48: one Sites import for all OUs (package v3.9), else per OU as before
+          const r = await submitImport(ora, ref, 'SITES', waiting.orgId, await allOuKey());
           await log(pool, caseId, step, 'OK', r.message, Number(r.request_id));
           await go('WAIT_SITES', Number(r.request_id));
           return 'CREATING';
@@ -233,14 +256,14 @@ export async function advance(caseId: number): Promise<string> {
         await log(pool, caseId, step, 'OK', `Sites created: ${res.sites.map(s => `${s.siteCode} (${ouName(s.orgId)})`).join(', ')}`);
         const contactOrg = res.contacts.find(c => c.status === 'NEW') ? res.sites.find(s => res.contacts.some(c => c.status === 'NEW' && c.siteCode === s.siteCode))?.orgId : undefined;
         if (contactOrg) {
-          const r = await call(ora, 'submit_import', { portal_ref: ref, what: 'CONTACTS', org_id: contactOrg }, ['request_id', 'status', 'message']);
+          const r = await submitImport(ora, ref, 'CONTACTS', contactOrg, await allOuKey());
           await go('WAIT_CONTACTS', Number(r.request_id));
         } else await go('BANKS');
       } else {
         const next = res.contacts.find(c => c.status === 'NEW');
         if (next) {
           const org = res.sites.find(s => s.siteCode === next.siteCode)?.orgId;
-          const r = await call(ora, 'submit_import', { portal_ref: ref, what: 'CONTACTS', org_id: org }, ['request_id', 'status', 'message']);
+          const r = await submitImport(ora, ref, 'CONTACTS', org, await allOuKey());
           await go('WAIT_CONTACTS', Number(r.request_id));
           return 'CREATING';
         }

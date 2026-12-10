@@ -128,7 +128,7 @@ export default async function nonpoRoutes(app: FastifyInstance) {
   app.get('/api/ld-memos/setup', { preHandler: requireUser('AP_FINANCE') }, async (req) => {
     const orgs = req.user!.roles.filter(r => r.role === 'AP_FINANCE').map(r => r.orgId);
     const rows = (await pool.query(`SELECT c.id, c.legal_name, c.supplier_number, o.org_id, o.vendor_site_id, o.site_code FROM supplier_case c
-                                      JOIN supplier_oracle_site o ON o.case_id=c.id AND o.vendor_site_id IS NOT NULL
+                                      JOIN supplier_oracle_site o ON o.case_id=c.id AND o.vendor_site_id IS NOT NULL AND o.oracle_status IS DISTINCT FROM 'ENDED_IN_ORACLE'
                                      WHERE c.status='ACTIVE' AND ($1 OR o.org_id = ANY($2)) ORDER BY c.legal_name, o.org_id, o.site_code`, [orgs.includes(null), orgs.filter(o => o != null)])).rows;
     const locs = (await pool.query(`SELECT id, org_id, location_code, dashboard_location, company_segment, location_segment, dk_gstin FROM ou_location WHERE active ORDER BY org_id, id`)).rows;
     const pattern = await ldPattern();
@@ -165,7 +165,7 @@ export default async function nonpoRoutes(app: FastifyInstance) {
       if (!r) return null;
       const used = Number((await pool.query(`SELECT COALESCE(sum(taxable_total),0) AS s FROM invoice WHERE kind='LD' AND against_invoice_id=$1 AND status NOT IN ('REJECTED','CANCELLED')`, [r.id])).rows[0].s);
       // the bill's Oracle site; before AP coding, the site of its GST registration in the OU (as AP review proposes it)
-      const site = r.vendor_site_id ?? (await pool.query(`SELECT vendor_site_id FROM supplier_oracle_site WHERE case_id=$1 AND org_id=$2 AND vendor_site_id IS NOT NULL
+      const site = r.vendor_site_id ?? (await pool.query(`SELECT vendor_site_id FROM supplier_oracle_site WHERE case_id=$1 AND org_id=$2 AND vendor_site_id IS NOT NULL AND oracle_status IS DISTINCT FROM 'ENDED_IN_ORACLE'
                                                            ORDER BY (gst_site_id = $3) DESC, id LIMIT 1`, [caseId, r.org_id, r.sup_gst_site_id])).rows[0]?.vendor_site_id;
       // location = the Dorf Ketal GST registration (org + inv org + location) the bill was raised on (Mitesh 23-Nov)
       const gl = r.ou_location_id ? (await pool.query('SELECT dk_gstin FROM ou_location WHERE id=$1', [r.ou_location_id])).rows[0] : null;
@@ -463,7 +463,7 @@ export default async function nonpoRoutes(app: FastifyInstance) {
                                      AND i.status NOT IN ('REJECTED','CANCELLED') AND i.created_at > now() - interval '30 days' LIMIT 1`, [k?.supplier_number ?? d.supplierNumber ?? '-', d.amount])).rows[0];
     add('Duplicate request', dup ? 'WARN' : 'PASS', dup ? `Same amount to this supplier in the last 30 days: ${dup.portal_ref}` : 'No similar request');
     add('Advance bank guarantee', d.abgRef ? 'PASS' : 'INFO', d.abgRef ? `ABG ${d.abgRef}` : 'Give the ABG reference if the PO / agreement asks for one');
-    const site = k ? (await pool.query(`SELECT tds_section FROM supplier_oracle_site WHERE case_id=$1 AND org_id=$2 AND vendor_site_id IS NOT NULL ORDER BY id LIMIT 1`, [k.id, d.orgId])).rows[0]
+    const site = k ? (await pool.query(`SELECT tds_section FROM supplier_oracle_site WHERE case_id=$1 AND org_id=$2 AND vendor_site_id IS NOT NULL AND oracle_status IS DISTINCT FROM 'ENDED_IN_ORACLE' ORDER BY id LIMIT 1`, [k.id, d.orgId])).rows[0]
       : oraSites[0] ? { tds_section: oraSites[0].attrs.tds ?? null } : null;
     add('TDS (set by AP Finance)', 'INFO', `Proposed from the site default: ${site?.tds_section ?? 'none'}. AP Finance confirms or changes the TDS before the advance goes to Oracle (13-Nov).`);
     add('GST', 'PASS', 'No GST on advances (13-Nov). GST is taken on the final invoice.');

@@ -16,6 +16,9 @@ function sodOf(held: string[], asked: string[]): string[] {
   const all = new Set([...held, ...asked]); const out: string[] = [];
   if (all.has('ADMIN')) for (const r of ADMIN_CONFLICTS()) if (all.has(r))
     out.push(`ADMIN with ${r}${asked.includes('ADMIN') || asked.includes(r) ? ' (asked now)' : ''}: not allowed – reject one of them`);
+  // v48a point 11 (Decision Log 4.05 / 4.06, Mitesh "warn"): pairs that are allowed but shown in red for the second Admin
+  for (const [a, b, why] of SOD_WARN) if (all.has(a) && all.has(b))
+    out.push(`Warning – ${a} with ${b}${[a, b].some(x => asked.includes(x)) ? ' (asked now)' : ''}: ${why}`);
   // v47 (ITGC A8): the Auditor holds no other role
   if (all.has('AUDITOR') && all.size > 1) out.push(`AUDITOR with ${[...all].filter(r => r !== 'AUDITOR').join(', ')}: the Auditor holds no other role – reject one of them`);
   return out;
@@ -27,6 +30,12 @@ function auditorProblem(after: Set<string>, validUntil: string | Date | null | u
   if (!validUntil) return 'The Auditor role needs an end date: set "Valid until" for this user first';
   return null;
 }
+/** v48a point 11: segregation-of-duties pairs that only warn (the second Admin decides). Same-OU pairs are named so. */
+const SOD_WARN: [string, string, string][] = [
+  ['AP_FINANCE', 'APPROVER', 'the same person could approve a bill and then code and send it to Oracle (the portal still stops this on each bill)'],
+  ['AP_FINANCE', 'MASTER_DATA', 'the same person could invite or approve a supplier and also create it in Oracle'],
+  ['MASTER_DATA', 'APPROVER', 'the same person could create a supplier in Oracle and approve its bills'],
+];
 const ADMIN_CONFLICTS = () => config.adminWithFinance ? ['APPROVER', 'MASTER_DATA'] : ['AP_FINANCE', 'APPROVER', 'MASTER_DATA'];
 
 async function activeRoles(db: Q, userId: number): Promise<string[]> {
@@ -42,7 +51,7 @@ export default async function userRoutes(app: FastifyInstance) {
       `SELECT u.id, u.login_id, u.full_name, u.user_type, u.employee_code, u.status, u.last_login_at, u.end_date, u.created_at,
               u.mobile, u.ou_access, u.valid_until, u.request_ref, e.unit, e.department, e.location,
               cb.full_name AS created_by_name, sc.supplier_number, sc.legal_name AS supplier_name, sc.portal_ref AS supplier_ref, sc.status AS supplier_status,
-              COALESCE(json_agg(json_build_object('id', g.id, 'role', g.role_code, 'orgId', g.org_id, 'status', g.status))
+              COALESCE(json_agg(json_build_object('id', g.id, 'role', g.role_code, 'orgId', g.org_id, 'status', CASE WHEN g.status='ACTIVE' AND g.remove_request_id IS NOT NULL THEN 'PENDING_REMOVE' ELSE g.status END))
                        FILTER (WHERE g.id IS NOT NULL), '[]') AS roles
          FROM app_user u
          LEFT JOIN employee e ON e.code = u.employee_code
@@ -241,11 +250,19 @@ export default async function userRoutes(app: FastifyInstance) {
       const note = decideBody.safeParse(req.body ?? {}).data?.note ?? null;
       const g = (await pool.query(
         `SELECT g.*, u.login_id FROM role_grant g JOIN app_user u ON u.id=g.app_user_id WHERE g.id=$1`, [id])).rows[0];
-      if (!g || g.status !== 'PENDING') return reply.code(400).send({ error: 'Nothing pending with this id' });
-      if (Number(g.requested_by) === req.user!.id) return reply.code(403).send({ error: 'A second user must approve your own request' });
+      const removal = !!g && g.status === 'ACTIVE' && g.remove_request_id != null;
+      if (!g || (g.status !== 'PENDING' && !removal)) return reply.code(400).send({ error: 'Nothing pending with this id' });
+      if (Number(removal ? g.remove_requested_by : g.requested_by) === req.user!.id) return reply.code(403).send({ error: 'A second user must approve your own request' });
       if (Number(g.app_user_id) === req.user!.id) return reply.code(403).send({ error: 'You cannot decide a role for yourself' });
       // v46d (Mitesh 30-Nov point 17): a role rejected on its own needs the reason (kept in the audit trail)
       if (verdict === 'reject' && (!note || note.length < 3)) return reply.code(400).send({ error: 'Give the reason for rejecting this role' });
+      if (removal) {   // v48a point 10: one removal approved (role ends) or rejected (role stays)
+        await tx(async c => {
+          await decideRemovals(c, `id=$1`, [id], verdict === 'approve', req.user!.id, note, g.login_id, req.ip);
+          await closeRequest(c, Number(g.remove_request_id), req.user!.id);
+        });
+        return { ok: true };
+      }
       if (verdict === 'approve') {
         const have = (await pool.query(`SELECT role_code FROM role_grant WHERE app_user_id=$1 AND status='ACTIVE'`, [g.app_user_id])).rows.map(r => r.role_code as string);
         if ((g.role_code === 'ADMIN' && have.some(r => ADMIN_CONFLICTS().includes(r))) || (ADMIN_CONFLICTS().includes(g.role_code) && have.includes('ADMIN')))
@@ -259,15 +276,16 @@ export default async function userRoutes(app: FastifyInstance) {
           [id, verdict === 'approve' ? 'ACTIVE' : 'REJECTED', req.user!.id, note]);
         await audit(c, { actorId: req.user!.id, action: verdict === 'approve' ? 'ROLE_GRANTED' : 'ROLE_REJECTED',
                          entity: 'role_grant', entityKey: String(id), newValue: { user: g.login_id, role: g.role_code, orgId: g.org_id, note }, ip: req.ip });
-        if (g.request_id) await c.query(`UPDATE access_request SET status=CASE WHEN EXISTS (SELECT 1 FROM role_grant WHERE request_id=$1 AND status='ACTIVE') THEN 'APPROVED' ELSE 'REJECTED' END,
-                                           decided_by=$2, decided_at=now() WHERE id=$1 AND status='PENDING' AND NOT EXISTS (SELECT 1 FROM role_grant WHERE request_id=$1 AND status='PENDING')`, [g.request_id, req.user!.id]);
+        if (g.request_id) await closeRequest(c, Number(g.request_id), req.user!.id);
       });
       return { ok: true };
     });
   }
 
   // ---- one form for a user's access (Mitesh 24-Nov): details, OU access, roles to add and roles to remove, in one request.
-  // Roles to add wait for a second Admin (all together); removals apply at once (they only reduce access) and are listed in the request.
+  // Roles to add wait for a second Admin (all together). v48a point 10 (Decision Log 4.05 / 4.06): removals wait too - the role stays held
+  // and shows 'to remove – waiting' until the second Admin approves; a role only asked for (not yet approved) is withdrawn at once.
+  // Ending a user (leaver) stays immediate.
   const accessBody = z.object({
     mobile: z.string().trim().regex(/^\+?[0-9 ]{10,15}$/, 'mobile: 10 to 15 digits').optional().or(z.literal('')),
     ouAccess: z.array(z.number().int()).min(1, 'pick at least one operating unit'),
@@ -286,8 +304,10 @@ export default async function userRoutes(app: FastifyInstance) {
     if (!u || ['DISABLED', 'ENDED'].includes(u.status)) return reply.code(400).send({ error: 'User not found or ended' });
     if (id === req.user!.id && d.add.length) return reply.code(403).send({ error: 'Another Admin changes your own roles' });
     for (const o of d.ouAccess) if (!(await inLov(pool, 'ou', o))) return reply.code(400).send({ error: `ORG_ID ${o} is not an operating unit in scope` });
-    const grants = (await pool.query(`SELECT id, role_code, org_id, status FROM role_grant WHERE app_user_id=$1 AND status IN ('ACTIVE','PENDING')`, [id])).rows
-      .map(g => ({ id: Number(g.id), role: g.role_code as string, orgId: g.org_id == null ? null : Number(g.org_id), status: g.status as string }));
+    const grants = (await pool.query(`SELECT id, role_code, org_id, status, remove_request_id FROM role_grant WHERE app_user_id=$1 AND status IN ('ACTIVE','PENDING')`, [id])).rows
+      .map(g => ({ id: Number(g.id), role: g.role_code as string, orgId: g.org_id == null ? null : Number(g.org_id), status: g.status as string, removing: g.remove_request_id != null }));
+    if (id === req.user!.id && d.remove.length) return reply.code(403).send({ error: 'Another Admin changes your own roles' });
+    for (const r of d.remove) if (grants.find(g => g.id === r)?.removing) return reply.code(409).send({ error: 'This role is already waiting to be removed' });
     for (const r of d.remove) if (!grants.some(g => g.id === r)) return reply.code(400).send({ error: 'A role to remove is not held by this user' });
     const keep = grants.filter(g => !d.remove.includes(g.id));
     const known = (await pool.query(`SELECT code FROM role`)).rows.map(r => r.code);
@@ -314,31 +334,36 @@ export default async function userRoutes(app: FastifyInstance) {
         if ((await c.query(`SELECT 1 FROM app_user WHERE employee_code=$1 AND status <> 'ENDED'`, [code])).rowCount) throw bad(`${code} already has a portal user`);
         await c.query('UPDATE app_user SET employee_code=$2, full_name=$3 WHERE id=$1', [id, emp.code, emp.name]);
       }
-      await c.query('UPDATE app_user SET mobile=$2, ou_access=$3, valid_until=$4 WHERE id=$1', [id, d.mobile || null, d.ouAccess, d.validUntil || null]);
+      // an OU taken away stays in the user's access until the second Admin approves the removal of its roles
+      const outside = keep.filter(g => g.orgId != null && !d.ouAccess.includes(g.orgId) && g.status === 'ACTIVE');
+      const ouNow = [...new Set([...d.ouAccess, ...outside.map(g => g.orgId as number)])];
+      await c.query('UPDATE app_user SET mobile=$2, ou_access=$3, valid_until=$4 WHERE id=$1', [id, d.mobile || null, ouNow, d.validUntil || null]);
       await audit(c, { actorId: req.user!.id, action: 'USER_DETAILS_CHANGED', entity: 'app_user', entityKey: u.login_id,
                        oldValue: { mobile: u.mobile, ouAccess: u.ou_access, validUntil: u.valid_until }, newValue: { mobile: d.mobile, ouAccess: d.ouAccess, validUntil: d.validUntil, reason: d.reason }, ip: req.ip });
       const removed = grants.filter(g => d.remove.includes(g.id));
-      for (const g of removed) {
+      // a role only asked for (not approved yet) is withdrawn at once - it gives no access
+      const withdrawn = [...removed, ...keep.filter(g => g.orgId != null && !d.ouAccess.includes(g.orgId))].filter(g => g.status === 'PENDING');
+      for (const g of withdrawn) {
         await c.query(`UPDATE role_grant SET status='REVOKED', revoked_by=$2, revoked_at=now() WHERE id=$1`, [g.id, req.user!.id]);
-        await audit(c, { actorId: req.user!.id, action: 'ROLE_REVOKED', entity: 'role_grant', entityKey: String(g.id), oldValue: { user: u.login_id, role: g.role, orgId: g.orgId }, ip: req.ip });
+        await audit(c, { actorId: req.user!.id, action: 'ROLE_REVOKED', entity: 'role_grant', entityKey: String(g.id), oldValue: { user: u.login_id, role: g.role, orgId: g.orgId, why: 'withdrawn before approval' }, ip: req.ip });
       }
-      // roles no longer inside the OU access are removed too
-      const outside = keep.filter(g => g.orgId != null && !d.ouAccess.includes(g.orgId));
-      for (const g of outside) {
-        await c.query(`UPDATE role_grant SET status='REVOKED', revoked_by=$2, revoked_at=now() WHERE id=$1`, [g.id, req.user!.id]);
-        await audit(c, { actorId: req.user!.id, action: 'ROLE_REVOKED', entity: 'role_grant', entityKey: String(g.id), oldValue: { user: u.login_id, role: g.role, orgId: g.orgId, why: 'OU access removed' }, ip: req.ip });
-      }
+      const toRemove = [...removed.filter(g => g.status === 'ACTIVE'), ...outside];
       let rid: number | null = null;
-      if (add.length) {
+      if (add.length || toRemove.length) {
         rid = Number((await c.query(`INSERT INTO access_request(app_user_id, kind, reason, removed, ou_before, ou_after, requested_by) VALUES ($1,'CHANGE',$2,$3,$4,$5,$6) RETURNING id`,
-          [id, d.reason, JSON.stringify([...removed, ...outside].map(g => ({ role: g.role, orgId: g.orgId }))), u.ou_access, d.ouAccess, req.user!.id])).rows[0].id);
+          [id, d.reason, JSON.stringify(toRemove.map(g => ({ role: g.role, orgId: g.orgId, waiting: true }))), u.ou_access, d.ouAccess, req.user!.id])).rows[0].id);
+        for (const g of toRemove) {
+          await c.query(`UPDATE role_grant SET remove_request_id=$2, remove_requested_by=$3, remove_requested_at=now() WHERE id=$1`, [g.id, rid, req.user!.id]);
+          await audit(c, { actorId: req.user!.id, action: 'ROLE_REMOVAL_REQUESTED', entity: 'role_grant', entityKey: String(g.id),
+                           oldValue: { user: u.login_id, role: g.role, orgId: g.orgId }, newValue: { request: rid, reason: d.reason, why: outside.includes(g) ? 'OU access removed' : undefined }, ip: req.ip });
+        }
         for (const a of add) {
           const g = await c.query(`INSERT INTO role_grant(app_user_id, role_code, org_id, status, reason, requested_by, request_id) VALUES ($1,$2,$3,'PENDING',$4,$5,$6) RETURNING id`,
             [id, a.role, a.orgId, d.reason, req.user!.id, rid]);
           await audit(c, { actorId: req.user!.id, action: 'ROLE_REQUESTED', entity: 'role_grant', entityKey: String(g.rows[0].id), newValue: { user: u.login_id, role: a.role, orgId: a.orgId, reason: d.reason, request: rid }, ip: req.ip });
         }
       }
-      return { requestId: rid, added: add.length, removed: removed.length + outside.length };
+      return { requestId: rid, added: add.length, removed: toRemove.length, withdrawn: withdrawn.length };
     });
     return out;
   });
@@ -352,20 +377,22 @@ export default async function userRoutes(app: FastifyInstance) {
               rq.full_name AS requested_by_name, rq.login_id AS requested_by_login
          FROM access_request r JOIN app_user u ON u.id=r.app_user_id JOIN app_user rq ON rq.id=r.requested_by
          LEFT JOIN employee e ON e.code = u.employee_code
-        WHERE r.status='PENDING' AND EXISTS (SELECT 1 FROM role_grant g WHERE g.request_id=r.id AND g.status='PENDING')
+        WHERE r.status='PENDING' AND EXISTS (SELECT 1 FROM role_grant g WHERE (g.request_id=r.id AND g.status='PENDING') OR (g.remove_request_id=r.id AND g.status='ACTIVE'))
         ORDER BY r.requested_at DESC LIMIT 200`)).rows;
     const out = [];
     for (const r of reqs) {
-      const g = (await pool.query(`SELECT id, role_code, org_id, status FROM role_grant WHERE app_user_id=$1 AND status IN ('ACTIVE','PENDING') ORDER BY role_code, org_id NULLS FIRST`, [r.app_user_id])).rows;
+      const g = (await pool.query(`SELECT id, role_code, org_id, status, remove_request_id FROM role_grant WHERE app_user_id=$1 AND status IN ('ACTIVE','PENDING') ORDER BY role_code, org_id NULLS FIRST`, [r.app_user_id])).rows;
       out.push({ id: Number(r.id), ref: r.ref, kind: r.kind, userId: Number(r.app_user_id), loginId: r.login_id, fullName: r.full_name, reason: r.reason, requestedAt: r.requested_at,
         requestedBy: r.requested_by_name ?? r.requested_by_login, requestedById: Number(r.requested_by), ouBefore: r.ou_before, ouAfter: r.ou_after ?? r.ou_access, removed: r.removed,
         asked: g.filter(x => x.status === 'PENDING').map(x => ({ grantId: Number(x.id), role: x.role_code, orgId: x.org_id == null ? null : Number(x.org_id) })),
-        holds: g.filter(x => x.status === 'ACTIVE').map(x => ({ role: x.role_code, orgId: x.org_id == null ? null : Number(x.org_id) })),
+        holds: g.filter(x => x.status === 'ACTIVE').map(x => ({ role: x.role_code, orgId: x.org_id == null ? null : Number(x.org_id), removing: x.remove_request_id != null })),
+        // v48a point 10: removals waiting for this request's decision
+        removing: g.filter(x => x.status === 'ACTIVE' && Number(x.remove_request_id) === Number(r.id)).map(x => ({ grantId: Number(x.id), role: x.role_code, orgId: x.org_id == null ? null : Number(x.org_id) })),
         // v46d (Mitesh 30-Nov point 17): who the person is, so the second Admin can judge the roles asked for
         person: { employeeCode: r.employee_code, department: r.department, costCentre: r.seg_cost_centre, location: r.emp_location, unit: r.emp_unit,
           manager: r.reporting_manager, managerCode: r.reporting_manager_code, managerEmail: r.manager_email, email: r.emp_email, mobile: r.mobile,
           userType: r.user_type, status: r.user_status, validUntil: r.valid_until, ouAccess: r.ou_access },
-        sod: sodOf(g.filter(x => x.status === 'ACTIVE').map(x => x.role_code), g.filter(x => x.status === 'PENDING').map(x => x.role_code)) });
+        sod: sodOf(g.filter(x => x.status === 'ACTIVE' && x.remove_request_id == null).map(x => x.role_code), g.filter(x => x.status === 'PENDING').map(x => x.role_code)) });
     }
     return out;
   });
@@ -388,6 +415,9 @@ export default async function userRoutes(app: FastifyInstance) {
       const n = await tx(async c => {
         const gs = (await c.query(`UPDATE role_grant SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE request_id=$1 AND status='PENDING' RETURNING id, role_code, org_id`,
           [id, verdict === 'approve' ? 'ACTIVE' : 'REJECTED', req.user!.id, note])).rows;
+        const rm = await decideRemovals(c, `remove_request_id=$1`, [id], verdict === 'approve', req.user!.id, note, r.login_id, req.ip);
+        if (verdict === 'approve' && r.ou_after) await c.query(`UPDATE app_user SET ou_access=$2 WHERE id=$1`, [r.app_user_id, r.ou_after]);
+        gs.push(...rm);
         await c.query(`UPDATE access_request SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1`, [id, verdict === 'approve' ? 'APPROVED' : 'REJECTED', req.user!.id, note]);
         await audit(c, { actorId: req.user!.id, action: verdict === 'approve' ? 'ACCESS_APPROVED' : 'ACCESS_REJECTED', entity: 'access_request', entityKey: String(id),
                          newValue: { user: r.login_id, roles: gs.map(g => ({ role: g.role_code, orgId: g.org_id })), note }, ip: req.ip });
@@ -397,20 +427,47 @@ export default async function userRoutes(app: FastifyInstance) {
     });
   }
 
-  // removing a role is immediate (it only reduces access) and audited
+  // v48a point 10: × on a role in the list - an approved role waits for the second Admin to remove it; a role only asked for is withdrawn at once
   app.post('/api/role-grants/:id/revoke', { preHandler: requireUser('ADMIN') }, async (req, reply) => {
     const id = Number((req.params as { id: string }).id);
-    const r = await tx(async c => {
-      const x = await c.query(`UPDATE role_grant SET status='REVOKED', revoked_by=$2, revoked_at=now()
-                                WHERE id=$1 AND status IN ('ACTIVE','PENDING') RETURNING role_code, app_user_id`, [id, req.user!.id]);
-      if (x.rowCount) await audit(c, { actorId: req.user!.id, action: 'ROLE_REVOKED', entity: 'role_grant', entityKey: String(id), oldValue: x.rows[0], ip: req.ip });
-      return x.rowCount;
+    const g = (await pool.query(`SELECT g.*, u.login_id, u.ou_access FROM role_grant g JOIN app_user u ON u.id=g.app_user_id WHERE g.id=$1 AND g.status IN ('ACTIVE','PENDING')`, [id])).rows[0];
+    if (!g) return reply.code(400).send({ error: 'Nothing to revoke' });
+    if (Number(g.app_user_id) === req.user!.id) return reply.code(403).send({ error: 'Another Admin changes your own roles' });
+    if (g.remove_request_id != null) return reply.code(409).send({ error: 'This role is already waiting to be removed' });
+    const out = await tx(async c => {
+      if (g.status === 'PENDING') {
+        await c.query(`UPDATE role_grant SET status='REVOKED', revoked_by=$2, revoked_at=now() WHERE id=$1`, [id, req.user!.id]);
+        await audit(c, { actorId: req.user!.id, action: 'ROLE_REVOKED', entity: 'role_grant', entityKey: String(id), oldValue: { user: g.login_id, role: g.role_code, orgId: g.org_id, why: 'withdrawn before approval' }, ip: req.ip });
+        return { ok: true, waiting: false };
+      }
+      const rid = Number((await c.query(`INSERT INTO access_request(app_user_id, kind, reason, removed, ou_before, ou_after, requested_by) VALUES ($1,'CHANGE',$2,$3,$4,$4,$5) RETURNING id`,
+        [g.app_user_id, 'Role removed from the user list', JSON.stringify([{ role: g.role_code, orgId: g.org_id == null ? null : Number(g.org_id), waiting: true }]), g.ou_access, req.user!.id])).rows[0].id);
+      await c.query(`UPDATE role_grant SET remove_request_id=$2, remove_requested_by=$3, remove_requested_at=now() WHERE id=$1`, [id, rid, req.user!.id]);
+      await audit(c, { actorId: req.user!.id, action: 'ROLE_REMOVAL_REQUESTED', entity: 'role_grant', entityKey: String(id), oldValue: { user: g.login_id, role: g.role_code, orgId: g.org_id }, newValue: { request: rid }, ip: req.ip });
+      return { ok: true, waiting: true };
     });
-    if (!r) return reply.code(400).send({ error: 'Nothing to revoke' });
-    return { ok: true };
+    return out;
   });
 
   app.get('/api/roles', { preHandler: requireUser() }, async () => (await pool.query('SELECT * FROM role ORDER BY name')).rows);
+}
+
+/** v48a point 10: approve (role ends) or reject (role stays) the removals selected by `where`; returns the roles decided. */
+async function decideRemovals(c: Q, where: string, args: unknown[], approve: boolean, by: number, note: string | null, login: string, ip?: string) {
+  const rows = approve
+    ? (await c.query(`UPDATE role_grant SET status='REVOKED', revoked_by=remove_requested_by, revoked_at=now(), decided_by=$${args.length + 1}, decision_note=$${args.length + 2}
+                       WHERE ${where} AND status='ACTIVE' AND remove_request_id IS NOT NULL RETURNING id, role_code, org_id`, [...args, by, note])).rows
+    : (await c.query(`UPDATE role_grant SET remove_request_id=NULL, remove_requested_by=NULL, remove_requested_at=NULL
+                       WHERE ${where} AND status='ACTIVE' AND remove_request_id IS NOT NULL RETURNING id, role_code, org_id`, args)).rows;
+  for (const g of rows) await audit(c, { actorId: by, action: approve ? 'ROLE_REVOKED' : 'ROLE_REMOVAL_REJECTED', entity: 'role_grant', entityKey: String(g.id),
+    oldValue: { user: login, role: g.role_code, orgId: g.org_id }, newValue: { note }, ip });
+  return rows;
+}
+/** An access request is decided once none of its roles (to add or to remove) waits any more. */
+async function closeRequest(c: Q, rid: number, by: number) {
+  await c.query(`UPDATE access_request SET status=CASE WHEN EXISTS (SELECT 1 FROM role_grant WHERE (request_id=$1 AND status='ACTIVE') OR (remove_request_id=$1 AND status='REVOKED')) THEN 'APPROVED' ELSE 'REJECTED' END,
+                        decided_by=$2, decided_at=now()
+                  WHERE id=$1 AND status='PENDING' AND NOT EXISTS (SELECT 1 FROM role_grant WHERE (request_id=$1 AND status='PENDING') OR (remove_request_id=$1 AND status='ACTIVE'))`, [rid, by]);
 }
 
 /** Ends logins whose 'valid until' date has passed (Mitesh, 19-Nov). */

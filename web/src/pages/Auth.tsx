@@ -10,7 +10,7 @@ function Shell({ title, children }: { title: string; children: React.ReactNode }
   return <div className="login">
     <div className="login-tri" aria-hidden="true" />
     <div className="login-logo"><img src="/brand/dorf-ketal.png" alt="Dorf Ketal" /></div>
-    <div className="login-hero"><div className="login-tag">Accounts payable</div><h1>Dorf Ketal<br />Supplier Portal</h1>
+    <div className="login-hero"><h1>Dorf Ketal<br />Supplier Portal</h1>
       <p>One place for supplier registration, invoices and payments.</p></div>
     <div className="login-card"><h2>{title}</h2>{children}
       <div className="login-brand"><span>Our brand</span><img src="/brand/milex.png" alt="milex" /></div></div>
@@ -59,7 +59,7 @@ export function Login({ onDone }: { onDone: () => void }) {
         <button className="btn" disabled={busy || !loginId || !pw}>Continue</button></div>
     </form>
     <DevMailLink />
-    <p className="small" style={{ marginTop: 16 }}>Suppliers and Dorf Ketal staff use the user ID and password set up for this portal. A login code is e-mailed every time you sign in...</p>
+    <p className="small" style={{ marginTop: 16 }}>Suppliers and Dorf Ketal staff use the user ID and password set up for this portal. A login code is e-mailed every time you sign in.</p>
   </Shell>;
 }
 

@@ -45,8 +45,15 @@ export const MASTERS: Record<string, Master> = {
            seg_company: 'gl_company', seg_product: 'gl_product', seg_client: 'gl_client', seg_cost_centre: 'gl_cost_centre',
            seg_location: 'gl_location', seg_intercompany: 'gl_intercompany', seg_future1: 'gl_future1', seg_future2: 'gl_future2',
            reporting_manager: 'employee_name', reporting_manager_code: 'employee_code' },
-    validate: async (_c, v) => {
+    validate: async (c, v) => {
       if (v.reporting_manager_code && v.reporting_manager_code === v.code) return 'An employee cannot be their own reporting manager';
+      // v48a point 12 (Decision Log 4.05 / 4.06): the cost centre must belong to the department (Department ↔ cost centre master,
+      // kept by AP Finance); a department with no rows in that master is not checked yet
+      if (v.department && v.seg_cost_centre) {
+        const ok = (await c.query(`SELECT cost_centre FROM department_cost_centre WHERE status='ACTIVE' AND department=$1 ORDER BY cost_centre`, [v.department])).rows.map(r => String(r.cost_centre));
+        if (ok.length && !ok.includes(String(v.seg_cost_centre)))
+          return `Cost centre ${v.seg_cost_centre} is not a cost centre of ${v.department} (allowed: ${ok.join(', ')} – Masters › Department ↔ cost centre)`;
+      }
       const want = UNIT_COMPANY[String(v.unit ?? '')];
       if (want && v.seg_company && v.seg_company !== want) return `Company ${v.seg_company} does not match unit ${v.unit} (expected ${want})`;
       if (v.reporting_manager && v.reporting_manager === v.name) return 'An employee cannot be their own reporting manager';
@@ -124,9 +131,27 @@ export const MASTERS: Record<string, Master> = {
     lov: { org_id: 'ou', cost_centre: 'gl_cost_centre', hod_login: 'staff_user' },
     fill: async (c, v) => ({ org_id: v.org_id || null, hod_name: (await c.query('SELECT full_name FROM app_user WHERE lower(login_id)=lower($1)', [v.hod_login])).rows[0]?.full_name ?? null }),
     // one active row per OU (or all OUs) + cost centre (also the unique index cost_centre_hod_uk); on a change the row itself (merged id) is left out
-    validate: async (c, v) => (await c.query(`SELECT 1 FROM cost_centre_hod WHERE status='ACTIVE' AND COALESCE(org_id,0)=COALESCE($1::int,0) AND cost_centre=$2 AND ($3::int IS NULL OR id<>$3)`,
-      [v.org_id || null, v.cost_centre, v.id != null ? Number(v.id) : null])).rowCount ? 'This OU and cost centre already have an HOD: change that row instead' : null,
+    validate: async (c, v) => {
+      if ((await c.query(`SELECT 1 FROM cost_centre_hod WHERE status='ACTIVE' AND COALESCE(org_id,0)=COALESCE($1::int,0) AND cost_centre=$2 AND ($3::int IS NULL OR id<>$3)`,
+        [v.org_id || null, v.cost_centre, v.id != null ? Number(v.id) : null])).rowCount) return 'This OU and cost centre already have an HOD: change that row instead';
+      // v48a point 13 (Decision Log 4.05): an OU row with the same HOD as the All-OUs row adds nothing
+      if (v.org_id && (await c.query(`SELECT 1 FROM cost_centre_hod WHERE status='ACTIVE' AND org_id IS NULL AND cost_centre=$1 AND lower(hod_login)=lower($2) AND ($3::int IS NULL OR id<>$3)`,
+        [v.cost_centre, v.hod_login, v.id != null ? Number(v.id) : null])).rowCount)
+        return `Already covered: the All OUs row of cost centre ${v.cost_centre} has the same HOD – an OU row is only needed when that unit has a different HOD`;
+      return null;
+    },
     end: async (c, k) => { await c.query(`UPDATE cost_centre_hod SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  // v48a point 12 (Decision Log 4.05 / 4.06): which cost centres belong to which department; kept by AP Finance (maker-checker)
+  department_cost_centre: {
+    table: 'department_cost_centre', key: 'id', keyIsNumber: true, label: 'Department ↔ cost centre', editRoles: ['AP_FINANCE'], order: 'department, cost_centre',
+    search: ['department', 'cost_centre', 'cost_centre_name', 'note'],
+    schema: z.object({ department: z.string().trim().min(2).max(80), cost_centre: z.string().trim().min(2).max(10), note: opt(z.string().max(200)) }),
+    lov: { department: 'department', cost_centre: 'gl_cost_centre' },
+    fill: async (c, v) => ({ cost_centre_name: (await c.query(`SELECT meaning FROM lov_value WHERE set_code='gl_cost_centre' AND code=$1 LIMIT 1`, [v.cost_centre])).rows[0]?.meaning ?? null }),
+    validate: async (c, v) => (await c.query(`SELECT 1 FROM department_cost_centre WHERE status='ACTIVE' AND department=$1 AND cost_centre=$2 AND ($3::int IS NULL OR id<>$3)`,
+      [v.department, v.cost_centre, v.id != null ? Number(v.id) : null])).rowCount ? 'This cost centre is already listed for the department' : null,
+    end: async (c, k) => { await c.query(`UPDATE department_cost_centre SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   // v46e (Mitesh 30-Nov point 4.3): MSME suppliers whose bills may still be returned for a wrong requester
   supplier_return_flag: {
@@ -391,6 +416,24 @@ async function apply(c: pg.PoolClient, m: Master, cr: { action: string; entity_k
 }
 
 export default async function masterRoutes(app: FastifyInstance) {
+  // v48a point 12: employees whose cost centre is not one of their department's cost centres (and departments not mapped yet)
+  app.get('/api/masters-check/department-cost-centre', { preHandler: requireUser('AP_FINANCE', 'ADMIN') }, async () => {
+    const wrong = (await pool.query(
+      `SELECT e.code, e.name, e.unit, e.department, e.seg_cost_centre,
+              (SELECT string_agg(m.cost_centre, ', ' ORDER BY m.cost_centre) FROM department_cost_centre m WHERE m.status='ACTIVE' AND m.department=e.department) AS allowed
+         FROM employee e
+        WHERE e.status='ACTIVE' AND e.department IS NOT NULL AND e.seg_cost_centre IS NOT NULL
+          AND EXISTS (SELECT 1 FROM department_cost_centre m WHERE m.status='ACTIVE' AND m.department=e.department)
+          AND NOT EXISTS (SELECT 1 FROM department_cost_centre m WHERE m.status='ACTIVE' AND m.department=e.department AND m.cost_centre=e.seg_cost_centre)
+        ORDER BY e.department, e.name`)).rows;
+    const unmapped = (await pool.query(
+      `SELECT e.department, count(*)::int AS employees, string_agg(DISTINCT e.seg_cost_centre, ', ') AS cost_centres_used
+         FROM employee e WHERE e.status='ACTIVE' AND e.department IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM department_cost_centre m WHERE m.status='ACTIVE' AND m.department=e.department)
+        GROUP BY e.department ORDER BY e.department`)).rows;
+    return { wrong, unmapped };
+  });
+
   app.get('/api/masters', { preHandler: requireUser() }, async () =>
     Object.entries(MASTERS).map(([k, m]) => ({ entity: k, label: m.label, editRoles: m.editRoles })));
 

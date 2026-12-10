@@ -6,7 +6,7 @@ import { DataTable, type Col } from '../components/DataTable';
 //   Approver:  My approvals · Approved by me (review page with Approve / Query / Reject)
 //   AP Finance: AP review queue · Bills (review page: Details, Invoice PDF, Checks, Accounting & tax, History; Send to Oracle)
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, has, type Me, ouName, showIds } from '../api';
+import { api, has, type Me, ouName, showIds, todayIst, daysFromToday } from '../api';
 import { V47BillCards } from './V47';
 import { type Check, CheckTable, Field, HistoryCard, Pill, RefreshButton, SearchPanel, Select, fileToUpload, fmtD, pillKind, worst } from '../components/Ui';
 import { Combo, loadLov } from '../components/Lov';
@@ -755,7 +755,7 @@ export function Bills({ me, scope, kind, title, msme }: { me: Me; scope: 'ap' | 
     approved: ['Approved by me', 'Invoices you approved.'] }[scope];
   const H = title ?? T;
   const uniq = (f: (r: any) => any) => [...new Set(rows.map(f).filter(Boolean))].sort() as string[];
-  const today = new Date().toISOString().slice(0, 10); const week = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+  const today = todayIst(); const week = todayIst(7);   // v48a point 5: India calendar
   const typeOf = (r: any) => r.kind && r.kind !== 'NONPO' ? (KINDS.find(k => k.value === r.kind)?.label ?? r.kind) : r.doc_type;
   const list = rows.filter(r => (!G.ref || `${r.portal_ref} ${r.invoice_num}`.toLowerCase().includes(G.ref.toLowerCase()))
     && (!G.location || r.dashboard_location === G.location) && (!G.org || String(r.org_id) === G.org)
@@ -1110,7 +1110,7 @@ function ChainCard({ v, me, canReassign, onDone }: { v: any; me: Me; canReassign
 }
 
 function MsmeDue({ d }: { d: string }) {
-  const left = Math.ceil((new Date(d).getTime() - Date.now()) / 86_400_000);
+  const left = daysFromToday(d) ?? 0;   // v48a point 5: India calendar
   return <Pill k={left <= 7 ? 'bad' : 'warn'}>{fmtD(d)}{left < 0 ? ` (${-left}d late)` : ` (${left}d)`}</Pill>;
 }
 

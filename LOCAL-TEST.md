@@ -612,3 +612,41 @@ Pre-load and set-up:
 6. Accounting & tax › TDS: "Oracle will deduct SEC. 194(C) at …% ≈ ₹…" with the lower-deduction certificate when there is one. Pick a site whose section does not fit the lines (e.g. a 194(J) site on a freight bill): a TDS check row appears, and Send asks for a reason (Admin › Audit: INVOICE_TDS_CONFIRMED). After validation, the applied rate is compared with the site's rate.
 7. Refresh on a bill being sent: "Refreshing…", then "Updated hh:mm:ss"; a changed status flashes.
 8. After installing: the "what changed" note lists v47i only; the version shows at the bottom of the left menu, not over the Submit bar.
+
+## v48 – PO revision history; one Sites / Contacts import for all OUs (Mitesh 08-Dec 23:47 "finalized"; Decision Log 3.83 – 3.90)
+
+Oracle first (EBS_TEST): **views v1.38** (`Queries\DK_AP_Portal_Oracle_Views_v1.38.sql`: PART v1.38 as APPS, then VA64 – VA67 as XXDK_PORTAL → V138_VALIDATION.xlsx) and **package v3.9** (`Queries\DK_AP_Portal_Supplier_Pkg_v3.9.sql`: PK14, PART 1, I0, PK15 → PKG39_VALIDATION.xlsx). Administration › Oracle connection then shows package 3.9 and views 1.38 as OK. Migration 056 runs by itself.
+
+1. Purchase orders › open PO **11531085** (Taloja, 15 revisions) › tab **Revisions (15)**: revisions 14 down to 0, approved on / revised on, a one-line summary of the changes; the newest is opened (Where · What changed · revision before · this revision). Revision 0 = "Original PO – n lines". Compare two or three revisions with Oracle (PO Summary › Revisions / the archived PO), e.g. with VA65 / VA66.
+2. Open the tab a second time: no wait (kept in the portal until the PO is approved again). Also try 11531694, 11531648, 11529516 (Taloja) and 12124827 (Dadra).
+3. A PO under revision (REQUIRES REAPPROVAL): as AP the Revisions tab shows the amber box "Revision n – requires reapproval (Dorf Ketal only)" above the approved revisions; as the supplier (My POs & GRNs › Open PO › Revisions) only the approved revisions and the line "Invoices are checked against the latest approved revision (n)" – no amber box.
+4. A PO copy printed by the portal shows as "PO copy rev n" on its revision; others "Not printed by the portal".
+5. Before views v1.38 are run the tab says "Revision history needs Oracle views v1.38 (V57 – V59)"; nothing else on the PO page changes.
+6. Supplier creation with sites in two or more OUs (or Retry / a new site for an existing supplier): the supplier's Oracle steps show ONE "SITES import request … (all OUs)" and ONE "CONTACTS import request … (all OUs)" instead of one per OU. READ-ONLY check: PK16 of the package script with the portal reference – every site row has the same IMPORT_REQUEST_ID.
+7. Setting `oracle_all_ou_resp` (Masters › Settings, maker-checker): `{"enabled": true, "respKey": "DKCIPL_PAYABLES_MANAGER"}`. Switched off, or package older than 3.9, or the responsibility not assigned (Oracle answers ALL_OU_RESP_MISSING): the portal submits one request per OU as before. Invoice imports and validation always keep the per-OU responsibilities.
+
+
+## v48a – sign-in, Users, masters, vendor onboarding, pre-loaded suppliers (Mitesh 09-Dec 23:07 "Finalized"; Decision Log 3.96 – 4.08)
+
+No Oracle change (package v3.9, views v1.38). Migration 057 runs by itself. Full test list: `Claude outputs\DK_AP_Portal_R1_Test_Cases_v2.xlsx`.
+
+1. Sign-in page: no "Accounts payable" label above "Dorf Ketal Supplier Portal".
+2. As user A: type "work" in the menu search, open Masters › Work owners, filter a list (e.g. Users and roles › Name = limesh). Sign out; sign in as user B on the same browser: Home is shown and highlighted, menu groups closed, menu search empty, the list has no filter. Sign A in again: same clean start. Hidden columns and saved views stay for each user.
+3. Users and roles: **View** on a Dorf Ketal user and on a supplier user – the Access form opens greyed (OU access, roles × OU), only Close. Also on an ENDED user.
+4. Change access › untick a role › Save: the role shows "to remove – waiting"; Waiting for approval shows "To remove (waiting)"; the same Admin cannot approve; a second Admin approves (role ends) or "Keep the role". End user still ends at once.
+5. Ask Approver for a user who has AP Finance in the same unit: the request shows a red "Warning – AP_FINANCE with APPROVER"; Approve all still works.
+6. Masters › Department ↔ cost centre: add Finance & Accounts = the right cost centre (second AP Finance user approves). The page lists employees whose cost centre does not match. Employee master › change a Finance & Accounts employee: the Cost centre list shows only that department's; another one is refused.
+7. Masters › Department HOD: with an All-OUs row for a cost centre, add a Dadra row with the same HOD – refused ("Already covered"); a different HOD is accepted.
+8. Menu pinned open on a small screen: the version block at the bottom does not cover Settings.
+9. Vendor › Invite supplier › New: the request shows "Invite awaiting approval"; no e-mail to the supplier until a second Finance user presses Approve invitation. Foreign supplier: unchanged (our team fills the form).
+10. Vendor onboarding list: columns "With" and "Supplier no."; open a request: "Where it is now" (stage, who can act, since when); the header shows unit names (no "another unit").
+11. Submitted request: "↩ Return for changes" (back to the supplier) and "✕ Reject" (final, asks to confirm; supplier mailed, login closed).
+12. Invite › Existing Oracle supplier that is already on the portal (e.g. 33805): the e-mail shows read-only (its portal login). The new-unit request shows "What this invitation asks for" (new units, sites per GSTIN and TDS, bank) before Approve invitation.
+13. Foreign supplier form › Bank: "Bank letter (the bank's confirmation of the account)"; after uploading it the check turns PASS at once.
+14. Supplier › Registration › Change bank account: type an IFSC – bank and branch names show.
+15. Sign in as CFO › Sanction screening: only Possible matches (no tiles, no lists). AP Finance sees the full page.
+16. Tax team › GSTR-2B match › Upload GSTR-2B / GSTR-6A: the list has "27AAACD3819P3Z9 · … (ISD) – GSTR-6A"; picked, the file must be the .csv and the month is read from the rows. "All" with a .csv is refused.
+17. Create a supplier (Master Data): the VERIFY step ends without waiting for the 15-minute copy.
+18. Administration › Supplier pre-load › tab **Pre-loaded suppliers**: every pre-loaded supplier with units, active sites, PAN / GSTIN masked, Oracle status, Last transaction, portal status, pre-load ref; "as of" time (refreshed every hour).
+19. MSME 45-day tracking between 00:00 and 05:30 IST: days left are the same as after 05:30.
+20. restore-local.cmd with a wrong file name: "was not found – nothing was changed"; with `backup\dkap_local_….sql` from the AP Automation folder: it is found.

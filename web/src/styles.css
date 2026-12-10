@@ -417,3 +417,6 @@ body.wideview .review.beside{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
 @keyframes spin{to{transform:rotate(360deg)}}
 .flash-ok{animation:flashok 1.6s ease-out}
 @keyframes flashok{from{background:#c9f0d6}to{background:transparent}}
+/* v48a point 14 (Decision Log 4.05 / 4.06): the version block at the bottom of the menu never covers the last menu item */
+.menu,.mrail{padding-bottom:64px}
+.shell.pinned .menu{max-height:100vh;overflow:auto}

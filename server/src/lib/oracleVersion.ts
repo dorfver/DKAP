@@ -3,7 +3,7 @@
 // (DK_AP_Portal_View_Comments_v1.0.sql, then every views script). READ-ONLY.
 import { oracle, oracleConfigured } from './oracle.js';
 
-export const NEEDS = { pkg: '3.8', views: '1.37' } as const;   // v47d (3.66): package v3.8 (SWIFT bank by BRANCH_NUMBER + home country, create_contact); v3.7 reload_sites; views v1.37
+export const NEEDS = { pkg: '3.9', views: '1.38' } as const;   // v48 (3.84 - 3.90): package v3.9 (one Sites / Contacts import for all OUs), views v1.38 (V57 - V59 PO revision history); v47d (3.66): package v3.8 (SWIFT bank by BRANCH_NUMBER + home country, create_contact); v3.7 reload_sites; views v1.37
 
 /** "3.4a (01-Dec-2026)" -> [3, 4, 'a']; compares number parts, then the letter. */
 const parts = (v: string) => (v.match(/(\d+)\.(\d+)([a-z]?)/) ?? []).slice(1).map((x, i) => i < 2 ? Number(x) : x ?? '');

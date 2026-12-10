@@ -33,6 +33,7 @@ export function ApprovalSetup() {
  *  An Admin uploads RS7 (supplier numbers); the portal leaves out the exclusions; a second Admin approves; the records are made together. */
 export function SupplierPreload(_p: { meId: number }) {
   const [rows, setRows] = useState<any[] | null>(null); const [msg, setMsg] = useState<{ t: string; s: string } | null>(null); const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<'up' | 'sup'>('up');
   const load = () => api<any[]>('/api/preload').then(setRows).catch(e => setMsg({ t: 'err', s: e.message }));
   useEffect(() => { load(); }, []);
   const upload = async (file: File) => {
@@ -57,8 +58,33 @@ export function SupplierPreload(_p: { meId: number }) {
     <div className="head"><div><h1>Supplier pre-load</h1>
       <p className="sub">Suppliers Dorf Ketal dealt with in the last 12 months become Oracle reference records (no portal login, no e-mails), so bills e-mailed by them link by themselves and the approval matrix can be set up before go-live. Upload the result of RS7 in DK_AP_v47g_Recent_Suppliers_Count_v1.2.sql (a SUPPLIER_NUMBER column); the portal leaves out the suppliers in the exclusion setting (supplier_preload) and those not active in Oracle; a second Admin approves. The records follow Oracle every night.</p></div></div>
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
+    {/* v48a point 25 (Decision Log 4.05 - 4.08): a second tab lists every supplier added by any pre-load */}
+    <div className="chips" style={{ marginBottom: 10 }}>{([['up', 'Uploads'], ['sup', 'Pre-loaded suppliers']] as const).map(([k, l]) =>
+      <span key={k} className={`chip ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</span>)}</div>
+    {tab === 'sup' ? <PreloadedSuppliers /> : <>
     <div className="card"><label className="btn" style={{ cursor: 'pointer' }}>{busy ? 'Working…' : 'Upload supplier numbers (.xlsx or .csv)'}<input type="file" hidden accept=".xlsx,.csv" disabled={busy} onChange={e => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ''; }} /></label>
       <span className="small hint" style={{ marginLeft: 10 }}>The Admin who uploads cannot approve the same load.</span></div>
     {rows === null ? <p className="small">Loading…</p> : <DataTable id="preload" title="Supplier pre-loads" rows={rows} cols={cols} sticky={1} empty="No pre-load yet." />}
+    </>}
+  </>;
+}
+
+/** v48a point 25: every supplier added by any pre-load - minimum Oracle data refreshed every hour (25a), last transaction date (25c) */
+function PreloadedSuppliers() {
+  const [d, setD] = useState<{ asOf: string | null; lastTxnAsOf: string | null; rows: any[] } | null>(null); const [err, setErr] = useState('');
+  useEffect(() => { api<any>('/api/preload/suppliers').then(setD).catch(e => setErr(e.message)); }, []);
+  if (err) return <div className="msg err">{err}</div>;
+  if (!d) return <p className="small">Loading…</p>;
+  const t = (x: string | null) => x ? new Date(x).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'not yet';
+  return <>
+    <p className="hint small">{d.rows.length} supplier(s) added by pre-loads. Oracle data as of {t(d.asOf)} (refreshed every hour from the portal's copy of Oracle);
+      last transaction = latest AP invoice date in Oracle (any portal unit, not cancelled), read {t(d.lastTxnAsOf)}. PAN and GSTIN masked.</p>
+    <DataTable id="preload.suppliers" title="Pre-loaded suppliers" rows={d.rows} sticky={2} rowKey={r => r.id} empty="No supplier pre-loaded yet." cols={[
+      { key: 'supplierNumber', label: 'Supplier no.', render: (r: any) => <span className="mono">{r.supplierNumber}</span> },
+      { key: 'name', label: 'Supplier', width: 240 }, { key: 'units', label: 'Units' }, { key: 'activeSites', label: 'Active sites', num: true },
+      { key: 'pan', label: 'PAN', render: (r: any) => <span className="mono">{r.pan}</span> }, { key: 'gstins', label: 'GSTIN', render: (r: any) => <span className="mono small">{r.gstins}</span> },
+      { key: 'oracleStatus', label: 'Oracle status', render: (r: any) => <Pill k={r.oracleStatus === 'Active' ? 'ok' : r.oracleStatus === 'Inactive' ? 'bad' : ''}>{r.oracleStatus}</Pill> },
+      { key: 'lastTxnDate', label: 'Last transaction', date: true },
+      { key: 'portalStatus', label: 'Portal status' }, { key: 'preloadRef', label: 'Pre-load' }, { key: 'loadedAt', label: 'Loaded on', date: true }]} />
   </>;
 }

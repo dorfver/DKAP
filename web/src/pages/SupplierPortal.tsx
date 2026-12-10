@@ -118,7 +118,7 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
       api<{ checks: Check[] }>('/api/supplier/preview', { d, gst, account: acct.acct ? acct : undefined }).then(r => setLive(r.checks)).catch(() => {});
     }, 400);
     return () => clearTimeout(t);
-  }, [d, gst, acct, ro]);
+  }, [d, gst, acct, ro, v.docs.length, v.docs.map(x => x.id).join()]);   // v48a point 22: a new upload re-runs the checks (was FAIL until the next save)
   const cs = ro ? v.checks : live ?? v.checks;
   const stepChecks = cs.filter(c => (v.lists.stepAreas[step] ?? []).some(a => c.area.startsWith(a)));
   const fails = cs.filter(c => c.result === 'FAIL').length;
@@ -200,7 +200,8 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
         <Field label={<>Bank address <span className="hint">from IFSC</span></>}><input readOnly className="ro" value={ifsc?.address ?? ''} /></Field>
         {ifsc && <div className="f full hint">{ifsc.known ? <Pill k="ok">Found in the Oracle bank branch list</Pill> : ifsc.message ? <Pill k={ifsc.known === false ? 'bad' : ''}>{ifsc.message}</Pill> : null}</div>}</>}
     {d.iec === 'Yes' && T('adCode', 'Bank AD code (IEC registered)')}
-    <Field label="Cancelled cheque or bank letter" req err={errors.cheque} full><Upload label="Upload" file={docOf('CHEQUE')?.file_name} docId={docOf('CHEQUE')?.id} onFile={f => upload('CHEQUE', f)} /></Field>
+    {/* v48a point 22 (Decision Log 4.05): a foreign supplier gives the bank's letter confirming the account, not a cheque */}
+    <Field label={imp ? "Bank letter (the bank's confirmation of the account)" : 'Cancelled cheque or bank letter'} req err={errors.cheque} full><Upload label="Upload" file={docOf('CHEQUE')?.file_name} docId={docOf('CHEQUE')?.id} onFile={f => upload('CHEQUE', f)} /></Field>
   </div>
     {!imp && v.gst.filter(g => g.id).length > 0 && <div className="card" style={{ marginTop: 14 }}><h3>Different bank account for a site (optional)</h3>
       <p className="hint">Each GST site becomes a supplier site in the Dorf Ketal unit (OU) that buys from it. If a site is paid into a different account, enter it here; it gets its own penny-drop and is assigned to that site only.</p>
@@ -319,6 +320,9 @@ function Registered({ v, reload }: { v: View; reload: () => void }) {
   const [open, setOpen] = useState<'bank' | 'site' | null>(null);
   const [msg, setMsg] = useState<{ t: string; s: string } | null>(null); const [busy, setBusy] = useState(false);
   const [b, setB] = useState({ acct: '', acct2: '', ifsc: '', holderName: v.d.legalName ?? '', acctType: 'Current', reason: '' }); const [letter, setLetter] = useState<File | null>(null);
+  // v48a point 24 (Decision Log 4.05): bank and branch names from the IFSC, as on the registration page
+  const [bi, setBi] = useState<any>(null);
+  const lookBank = (code: string) => { if (code.length === 11) api('/api/supplier/ifsc?code=' + code).then(setBi).catch(() => setBi(null)); else setBi(null); };
   const draft = v.status === 'ACTIVE' ? v.gst.find(g => !g.oracleKnown && !g.planned) : undefined;   // a new GST site being entered
   const [g, setG] = useState<Gst>(draft ?? { regType: 'Registered' }); const [gErr, setGErr] = useState<Record<string, string>>({});
   const openBank = v.requests.find(r => r.status === 'OPEN');
@@ -345,7 +349,10 @@ function Registered({ v, reload }: { v: View; reload: () => void }) {
       <div className="form" style={{ marginTop: 10 }}>
         <Field label="New account number" req><input inputMode="numeric" autoComplete="off" value={b.acct} onChange={e => setB({ ...b, acct: e.target.value.replace(/\s/g, '') })} /></Field>
         <Field label="Confirm account number" req err={b.acct2 && b.acct !== b.acct2 ? 'Account numbers do not match' : undefined}><input inputMode="numeric" autoComplete="off" value={b.acct2} onChange={e => setB({ ...b, acct2: e.target.value.replace(/\s/g, '') })} /></Field>
-        <Field label="IFSC" req><input maxLength={11} value={b.ifsc} onChange={e => setB({ ...b, ifsc: e.target.value.toUpperCase() })} /></Field>
+        <Field label="IFSC" req><input maxLength={11} value={b.ifsc} onChange={e => { const x = e.target.value.toUpperCase(); setB({ ...b, ifsc: x }); lookBank(x); }} /></Field>
+        <Field label={<>Bank name <span className="hint">from IFSC</span></>}><input readOnly className="ro" value={bi?.bank ?? ''} /></Field>
+        <Field label={<>Branch <span className="hint">from IFSC</span></>}><input readOnly className="ro" value={bi?.branch ?? ''} /></Field>
+        {bi && <div className="f full hint">{bi.known ? <Pill k="ok">Found in the Oracle bank branch list</Pill> : bi.message ? <Pill k={bi.known === false ? 'bad' : ''}>{bi.message}</Pill> : null}</div>}
         <Field label="Name on bank account" req><input value={b.holderName} onChange={e => setB({ ...b, holderName: e.target.value })} /></Field>
         <Field label="Account type"><Select value={b.acctType} placeholder={null} onChange={x => setB({ ...b, acctType: x })} options={v.lists.acctTypes} /></Field>
         <Field label="Reason for the change" req><input value={b.reason} onChange={e => setB({ ...b, reason: e.target.value })} /></Field>

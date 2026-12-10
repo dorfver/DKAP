@@ -10,7 +10,22 @@ import { pool } from '../src/db.js';
 import { setOracleSource } from '../src/lib/oracle.js';
 import { freshApp, makeUser, signIn } from './helpers.js';
 
-setOracleSource({ async select() { return []; }, async call() { throw new Error('no Oracle in the smoke run'); } });
+// v48: one PO with three approved revisions, so the PO page and its Revisions tab are drawn too
+const recent = new Date(Date.now() - 20 * 86400_000).toISOString().slice(0, 10);
+const PO = { po_header_id: 777, org_id: 722, po_number: '11599999', revision_num: 2, po_date: recent, approved_date: recent, authorization_status: 'APPROVED', closed_code: 'OPEN',
+  vendor_id: 5119000, vendor_name: 'SMOKE TEST PVT LTD', line_num: 1, shipment_num: 1, line_location_id: 1, quantity: 10, unit_price: 5, item_description: 'Smoke item', currency_code: 'INR' };
+setOracleSource({
+  async select(sql: string) {
+    if (/po_hdr_v/.test(sql)) return [PO];
+    if (/xxdk_ap_portal_po_v\b/.test(sql)) return [PO];
+    if (/po_rev_hdr_v/.test(sql)) return [0, 1, 2].map(n => ({ org_id: 722, po_header_id: 777, revision_num: n, approved_date: recent, revised_date: n ? recent : null, terms_name: n > 1 ? '45 days' : '30 days' }));
+    if (/po_rev_line_v/.test(sql)) return [{ po_line_id: 1, revision_num: 0, line_num: 1, item_description: 'Smoke item', unit_meas_lookup_code: 'KG', unit_price: 5, quantity: 10, cancel_flag: 'N' }];
+    if (/po_rev_ship_v/.test(sql)) return [{ line_location_id: 1, po_line_id: 1, revision_num: 0, shipment_num: 1, quantity: 10, cancel_flag: 'N' },
+      { line_location_id: 1, po_line_id: 1, revision_num: 1, shipment_num: 1, quantity: 12, cancel_flag: 'N' }];
+    return [];
+  },
+  async call() { throw new Error('no Oracle in the smoke run'); },
+});
 const ROLES = ['REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'INDEXER', 'CFO', 'DIRECT_TAX', 'AP_MANAGER', 'AVP_FINANCE', 'GST_TAX', 'ADMIN'];
 const PORT = Number(process.env.SMOKE_PORT ?? 8099);
 
@@ -59,9 +74,25 @@ async function main() {
   await page.getByText('EMSMOKE01').first().click({ force: true }); await page.waitForTimeout(2500);
   const inv = await page.locator('#main').innerText().catch(() => '');
   if (!/Invoice|Supplier/.test(inv)) bad.push('indexer item: invoice screen not shown');
+  // v48: Purchase orders → the PO page → Revisions tab (3 approved revisions, the newest opened)
+  where = 'PO revisions'; await page.goto(`http://127.0.0.1:${PORT}/#polook`); await page.waitForTimeout(1500);
+  await page.getByText('11599999').first().click({ force: true }); await page.waitForTimeout(1500);
+  await page.getByRole('tab', { name: /Revisions/ }).click(); await page.waitForTimeout(1500);
+  const rev = await page.locator('#main').innerText().catch(() => '');
+  if (!/Approved revisions/.test(rev) || !/Original PO/.test(rev) || !/45 days/.test(rev)) bad.push('PO page: Revisions tab not shown as expected');
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/po-revisions.png`, fullPage: true });
+  // v48a: Users and roles › View (read-only Access form); Supplier pre-load › Pre-loaded suppliers tab
+  where = 'Users View'; await page.goto(`http://127.0.0.1:${PORT}/#users`); await page.waitForTimeout(1500);
+  await page.getByRole('button', { name: 'View', exact: true }).first().click(); await page.waitForTimeout(800);
+  const view = await page.locator('body').innerText().catch(() => '');
+  if (!/View access/.test(view) || !/View only/.test(view) || !/Roles by OU/.test(view)) bad.push('Users and roles: View did not open the read-only Access form');
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/users-view.png`, fullPage: true });
+  where = 'Pre-loaded suppliers'; await page.goto(`http://127.0.0.1:${PORT}/#preload`); await page.waitForTimeout(1200);
+  await page.getByText('Pre-loaded suppliers', { exact: true }).first().click(); await page.waitForTimeout(1200);
+  if (!/added by pre-loads/.test(await page.locator('#main').innerText().catch(() => ''))) bad.push('Supplier pre-load: Pre-loaded suppliers tab not shown');
   await browser.close(); await app.close(); await pool.end();
   const fails = [...errors, ...bad];
-  console.log(`UI smoke: ${ids.length} menu pages + Indexer invoice screen; ${fails.length ? `${fails.length} problem(s)` : 'no problems'}`);
+  console.log(`UI smoke: ${ids.length} menu pages + Indexer invoice screen + PO Revisions tab + Users View + Pre-loaded suppliers; ${fails.length ? `${fails.length} problem(s)` : 'no problems'}`);
   for (const f of fails) console.log('  FAIL ' + f);
   process.exit(fails.length ? 1 : 0);
 }

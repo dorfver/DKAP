@@ -42,3 +42,13 @@ export const ouName = (id: unknown) => OU_NAMES[String(id ?? '')] ?? (id == null
 let currentMe: Me | null = null;
 export const setCurrentMe = (m: Me | null) => { currentMe = m; };
 export const showIds = () => has(currentMe, 'ADMIN', 'MASTER_DATA');
+/** v48a (Decision Log 3.97 - 4.02): id of the signed-in user, for what the browser keeps per user */
+export const meId = () => currentMe?.id ?? 0;
+/** v48a points 6 - 8: a new sign-in (or a sign-out) starts clean - list filters, sort, date range, advanced filter,
+ *  the menu search and other page state kept for the session are dropped. Columns and saved views stay (per user). */
+export function clearSessionState() {
+  try { for (const k of Object.keys(sessionStorage)) if (k.startsWith('dkap')) sessionStorage.removeItem(k); } catch { /* private window */ }
+}
+/** v48a point 5 (Decision Log 3.96 / 3.97): today and day counts on the India calendar (not UTC) */
+export const todayIst = (plusDays = 0) => new Date(Date.now() + 19_800_000 + plusDays * 86_400_000).toISOString().slice(0, 10);
+export const daysFromToday = (d?: string | null) => d ? Math.round((Date.parse(String(d).slice(0, 10)) - Date.parse(todayIst())) / 86_400_000) : null;

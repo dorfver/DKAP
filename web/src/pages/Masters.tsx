@@ -46,7 +46,9 @@ export const MASTERS: M[] = [
       { k: 'department', label: 'Department', type: 'lov', lov: 'department' },
       { k: 'business_line', label: 'Business line', type: 'lov', lov: 'emp_business_line' },
       // company always follows the unit and cannot be picked by hand (Mitesh 20-Nov); the server checks it too
-      ...SEG.map(f => f.k === 'seg_company' ? { ...f, ro: true, hint: 'Set by the unit; change the unit to change it' } : f),
+      ...SEG.map(f => f.k === 'seg_company' ? { ...f, ro: true, hint: 'Set by the unit; change the unit to change it' }
+        // v48a point 12: only the cost centres of the department (Masters › Department ↔ cost centre); all while the department is not mapped
+        : f.k === 'seg_cost_centre' ? { ...f, lov: 'dept_cost_centre', parent: (v: V) => v.department ? String(v.department) : null, hint: 'Cost centres of the department (Masters › Department ↔ cost centre)' } : f),
       { k: 'reporting_manager', label: 'Reporting manager', type: 'lov', lov: 'employee_name', showCode: false },
       { k: 'reporting_manager_code', label: 'Reporting manager (employee code)', type: 'lov', lov: 'employee_code', hint: 'Escalations go to this person' },
       { k: 'email', label: 'E-mail', hint: 'Escalation e-mails go here, even if the person is not a portal user' }] },
@@ -113,6 +115,13 @@ export const MASTERS: M[] = [
       { k: 'location', label: 'Location', type: 'lov', lov: 'work_location', showCode: false, req: true },
       { k: 'owner1_login', label: '1st owner (portal user)', type: 'lov', lov: 'staff_user', showCode: false, req: true },
       { k: 'owner2_login', label: '2nd owner (portal user)', type: 'lov', lov: 'staff_user', showCode: false }, { k: 'note', label: 'Note' }] },
+  // v48a point 12 (Decision Log 4.05 / 4.06): which cost centres belong to which department; the employee master offers only these
+  { entity: 'department_cost_centre', table: 'department_cost_centre', title: 'Department ↔ cost centre', key: 'id', canEnd: true,
+    intro: 'The cost centres of each department. In the employee master the Cost centre list then shows only the cost centres of the employee\'s department, and a cost centre of another department is refused. A department with no rows here is not checked yet. Kept by AP Finance.',
+    cols: ['department', 'cost_centre', 'cost_centre_name', 'note', 'status', 'updated_at'], colLabels: { cost_centre_name: 'Cost centre name' },
+    head: r => `${r.department} · ${r.cost_centre}`,
+    fields: [{ k: 'department', label: 'Department', type: 'lov', lov: 'department', showCode: false, req: true },
+      { k: 'cost_centre', label: 'Cost centre', type: 'lov', lov: 'gl_cost_centre', req: true }, { k: 'note', label: 'Note' }] },
   // v46e (Mitesh 30-Nov point 4.3): MSME bills are never returned for a wrong requester, except for these suppliers
   { entity: 'supplier_return_flag', table: 'supplier_return_flag', title: 'MSME suppliers returned like non-MSME', key: 'id', canEnd: true,
     intro: 'When a supplier keeps naming the wrong Dorf Ketal person, AP may return the bill from the 3rd time in 90 days (Settings › wrong_requester). MSME suppliers are never returned – except the suppliers listed here, which are treated like non-MSME. Returning an MSME bill does not stop its 45-day clock (Sec 43B(h)).',
@@ -233,6 +242,23 @@ const fmtDay = (d?: string | null) => d ? new Date(String(d).slice(0, 10) + 'T00
 const inrN = (n: unknown) => Number(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const words = (k: string) => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
 /** Settings that hold a list of values are shown as readable lines, not raw JSON (Mitesh 20-Nov). */
+/** v48a point 12: employees whose cost centre is not one of their department's cost centres, and departments not mapped yet */
+function CostCentreCheck() {
+  const [d, setD] = useState<{ wrong: any[]; unmapped: any[] } | null>(null);
+  useEffect(() => { api<{ wrong: any[]; unmapped: any[] }>('/api/masters-check/department-cost-centre').then(setD).catch(() => setD(null)); }, []);
+  if (!d) return null;
+  return <div className="card" style={{ marginTop: 14 }}><h3>Employee master check</h3>
+    <p className="small">{d.wrong.length ? `${d.wrong.length} active employee(s) have a cost centre that is not one of their department's – correct them in the employee master.` : 'Every employee of a mapped department has one of its cost centres.'}
+      {d.unmapped.length ? ` ${d.unmapped.length} department(s) have no cost centres here yet and are not checked.` : ''}</p>
+    {d.wrong.length > 0 && <DataTable id="ccheck.wrong" title="Employees – cost centre not of the department" rows={d.wrong} rowKey={r => r.code}
+      cols={[{ key: 'code', label: 'Employee code' }, { key: 'name', label: 'Name' }, { key: 'unit', label: 'Unit' }, { key: 'department', label: 'Department' },
+        { key: 'seg_cost_centre', label: 'Cost centre now' }, { key: 'allowed', label: 'Cost centres of the department' }]} />}
+    {d.unmapped.length > 0 && <details style={{ marginTop: 8 }}><summary className="small">Departments not mapped yet ({d.unmapped.length})</summary>
+      <DataTable id="ccheck.unmapped" title="Departments not mapped" rows={d.unmapped} rowKey={r => r.department}
+        cols={[{ key: 'department', label: 'Department' }, { key: 'employees', label: 'Employees', num: true }, { key: 'cost_centres_used', label: 'Cost centres used today' }]} /></details>}
+  </div>;
+}
+
 function objCell(v: Record<string, unknown>): React.ReactNode {
   return <div className="small" style={{ color: 'var(--ink)' }}>{Object.entries(v).map(([k, x]) => <div key={k}>
     <b>{OUN[k] ?? (k === '*' ? 'Any other' : words(k))}</b>: {x && typeof x === 'object' ? Object.entries(x as object).map(([a, y]) => `${words(a)} ${y}`).join(' · ') : ({ H: 'Hidden', O: 'Optional', R: 'Required' } as Record<string, string>)[String(x)] ?? String(x)}</div>)}</div>;
@@ -283,6 +309,7 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
       <button className="btn ghost sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous 1000</button>
       <span className="small">Rows {page * 1000 + 1}–{Math.min((page + 1) * 1000, data.total)} of {data.total}</span>
       <button className="btn ghost sm" disabled={(page + 1) * 1000 >= data.total} onClick={() => setPage(page + 1)}>Next 1000</button></div>}
+    {m.entity === 'department_cost_centre' && <CostCentreCheck />}
     {hist && <History entity={m.table} keyValue={hist} title={`${m.title} ${hist}`} onClose={() => setHist(null)} />}
     {edit && <Edit m={m} {...edit} drafts={edit.action === 'CREATE' ? dr : undefined} onClose={() => setEdit(null)} onSaved={async s => { if (edit.action === 'CREATE') await dr.done(); setEdit(null); setMsg({ t: 'ok', s }); load(); }} />}
   </>;

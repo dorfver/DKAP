@@ -96,14 +96,15 @@ export function Sanctions({ me }: { me: Me }) {
   const rescreening = !!v?.run && !v.run.finished_at && Date.now() - new Date(v.run.started_at).getTime() < 3 * 3600_000;
   useEffect(() => { if (!rescreening) return; const t = setInterval(load, 10_000); return () => clearInterval(t); }, [rescreening, load]);   // until it ends
   if (!v) return msg ? <div className="msg err">{msg.s}</div> : null;
-  const fin = has(me, 'AP_FINANCE'), cfo = has(me, 'CFO');
+  const fin = has(me, 'AP_FINANCE'), cfo = has(me, 'CFO'); const cfoOnly = cfo && !fin;
   const SK: Record<string, [string, string]> = { POSSIBLE: ['warn', 'Possible match'], AWAITING_CFO: ['warn', 'Awaiting CFO'], TRUE_MATCH: ['bad', 'True match – blocked'], FALSE_POSITIVE: ['ok', 'False positive'] };
   return <>
     <div className="head"><div><h1>Sanction screening</h1><p className="sub">D34 option A: free official lists downloaded daily; every active supplier re-screened weekly; supplier entity only. A possible match stops the supplier until Finance clears it; a true match needs the CFO and puts the Oracle sites on payment hold through AP_VENDOR_PUB_PKG.</p></div></div>
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     {v.stale && <div className="note warn" style={{ marginBottom: 14 }}>{v.stale}</div>}
     {/* v47h (3.75 point 5): when the suppliers were last screened, at the top */}
-    {(() => { const r = v.run, dl = (v.runs ?? []).find((x: any) => x.kind === 'DOWNLOAD');
+    {/* v48a point 23 (Decision Log 4.05 / 4.06): the CFO sees only the possible matches (the tiles and lists repeat what is below) */}
+    {!cfoOnly && (() => { const r = v.run, dl = (v.runs ?? []).find((x: any) => x.kind === 'DOWNLOAD');
       const dt = (x: any) => x ? new Date(x).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
       return <div className="tiles" style={{ marginBottom: 14 }}>
         <div className="tile"><span>Last re-screen of all suppliers</span><b style={{ fontSize: 17 }}>{rescreening ? 'Running…' : r ? dt(r.finished_at ?? r.started_at) : 'Not yet'}</b><small>weekly, every {['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][v.rescreenDay ?? 1]}</small></div>
@@ -111,7 +112,7 @@ export function Sanctions({ me }: { me: Me }) {
         <div className="tile"><span>New possible matches</span><b>{r?.hits ?? '—'}</b><small>in the last re-screen</small></div>
         <div className="tile"><span>Next re-screen</span><b style={{ fontSize: 17 }}>{v.nextRescreen ?? '—'}</b><small>lists last downloaded {dt(dl?.finished_at ?? dl?.started_at)}</small></div>
       </div>; })()}
-    <p className="hint small" style={{ marginTop: -6 }}>A new supplier is also screened at once when its onboarding is submitted (and when Finance presses Re-check); its matches appear under Possible matches.</p>
+    {!cfoOnly && <><p className="hint small" style={{ marginTop: -6 }}>A new supplier is also screened at once when its onboarding is submitted (and when Finance presses Re-check); its matches appear under Possible matches.</p>
     <div className="card"><div className="sec-title"><h3>Lists</h3>{fin && <div className="prow">
       <button className="btn sm ghost" disabled={busy} onClick={() => run(() => api('/api/sanctions/download', {}), 'Download finished: see the status of each list')}>Download now</button>
       <button className="btn sm ghost" disabled={busy || rescreening} onClick={() => run(() => api('/api/sanctions/rescreen', {}), 'Re-screen started on the server: you can leave this page; the result shows here when it is done')}>
@@ -137,7 +138,7 @@ export function Sanctions({ me }: { me: Me }) {
           <div className="f" style={{ justifyContent: 'flex-end' }}><button className="btn" disabled={busy || mha.name.trim().length < 3} onClick={() => run(() => api('/api/sanctions/mha', { ...mha, program: mha.program || undefined }).then(() => setMha({ name: '', kind: 'Entity', program: '' })), 'Added to the MHA list')}>Add to the list</button></div></div>
         {v.mha.length > 0 && <div className="wrap" style={{ marginTop: 8 }}><table className="tbl"><thead><tr><th>Name</th><th>Type</th><th>Schedule</th><th>Added</th><th></th></tr></thead>
           <tbody>{v.mha.map((m: any) => <tr key={m.id}><td>{m.name}</td><td>{m.kind}</td><td>{m.program}</td><td className="small">{m.added_by} · {fmtD(m.added_at)}</td>
-            <td><button className="btn sm ghost" disabled={busy} onClick={() => run(() => api(`/api/sanctions/mha/${m.id}`, undefined, 'DELETE'), 'Removed')}>Remove</button></td></tr>)}</tbody></table></div>}</details>}</div>
+            <td><button className="btn sm ghost" disabled={busy} onClick={() => run(() => api(`/api/sanctions/mha/${m.id}`, undefined, 'DELETE'), 'Removed')}>Remove</button></td></tr>)}</tbody></table></div>}</details>}</div></>}
     <div className="card"><div className="sec-title"><h3>Possible matches</h3>
       <div className="vf">{[['OPEN', 'Open'], ['FALSE_POSITIVE', 'False positives'], ['ALL', 'All']].map(([k, l]) => <button key={k} aria-pressed={f === k} onClick={() => setF(k)}>{l}</button>)}</div></div>
       <div className="wrap"><table className="tbl"><thead><tr><th>Ref</th><th>Name screened</th><th>Context</th><th>List entry</th><th>Score</th><th>Status</th><th>Action</th></tr></thead>

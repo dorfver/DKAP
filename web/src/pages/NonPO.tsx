@@ -7,7 +7,7 @@ import { download, xlsxBlob } from '../lib/xlsx';
 //   Approver: Out of office, Questions to me · Supplier: Payments & status, Company documents, My advances
 //   Bill parts used on the review pages: documents (incl. added later), internal queries, payments, TDS / Sec 393, late-GST card.
 import { useCallback, useEffect, useState } from 'react';
-import { api, has, type Me, ouName } from '../api';
+import { api, has, type Me, ouName, daysFromToday } from '../api';
 import { Field, Pill, Select, fileToUpload, fmtD } from '../components/Ui';
 import { Combo } from '../components/Lov';
 import { AcctPick } from '../components/AcctPick';
@@ -16,7 +16,7 @@ const inr = (n: number) => '₹' + (Number(n) || 0).toLocaleString('en-IN', { mi
 type Msg = { t: 'ok' | 'err' | 'info'; s: string } | null;
 const M = ({ m }: { m: Msg }) => m ? <div className={`msg ${m.t}`}>{m.s}</div> : null;
 const today = () => new Date().toISOString().slice(0, 10);
-const daysTo = (d?: string | null) => d ? Math.ceil((new Date(d).getTime() - Date.now()) / 86_400_000) : null;
+const daysTo = (d?: string | null) => daysFromToday(d);   // v48a point 5: India calendar
 
 // ------------------------------------------------------------------ LD debit memo (point 9)
 /** LD debit memo form (Mitesh 23-Nov). Two ways: against an invoice / PO (supplier, site, OU, location, number, date, PO come

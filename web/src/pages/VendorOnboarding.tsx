@@ -37,10 +37,36 @@ export function VendorOnboarding({ me }: { me: Me }) {
       { key: 'supplier', label: 'Supplier', render: r => <>{r.supplier}{(r as any).internalEntry && <> <Pill k="info">foreign</Pill></>}
           {(r as any).internalEntry && (r as any).invitedById === me.id && ['DRAFT', 'RETURNED', 'INVITED'].includes(r.status) && <> <button className="btn sm" onClick={e => { e.stopPropagation(); setActingCase(r.id); setFill(r); }}>Fill in the form</button></>}
           {r.changeKind && <> <Pill k="info">{r.changeKind === 'ADD_SITE' ? 'new GST site' : 'new unit'}</Pill></>}</>, width: 200 },
-      { key: 'ous', label: 'OU', value: r => r.ous.join(', ') }, { key: 'invitedBy', label: 'Invited by' },
+      { key: 'ous', label: 'OU', value: r => r.ous.join(', ') },
+      // v48a points 17 / 18 (Decision Log 4.05 / 4.06): who has it now, and the Oracle supplier number once there is one
+      { key: 'withWhom', label: 'With', value: r => (r as any).withWhom ?? '' },
+      { key: 'supplierNumber', label: 'Supplier no.', render: r => <span className="mono">{(r as any).supplierNumber ?? ''}</span> },
+      { key: 'invitedBy', label: 'Invited by' },
       { key: 'checks', label: 'Checks', value: r => r.checks ? r.checks.toReview : '', render: r => r.checks ? <Pill k={pillKind(r.checks.worst)}>{r.checks.toReview} to review</Pill> : <span className="hint">Not submitted</span> },
     ]} />
   </>;
+}
+
+/** v48a point 21 (Decision Log 4.05 / 4.06): what an invitation asks for, shown before Approve invitation */
+function InviteAsked({ v }: { v: any }) {
+  const dk = v.dk ?? {}; const newOus: number[] = v.newOuIds ?? [];
+  const gst = (v.gst ?? []).filter((g: any) => g.gstin || g.regType);
+  const tds = [...(dk.tdsList ?? []), ...(dk.goods194q ? ['SEC. 194(Q) – goods'] : []), ...(dk.plainSite ? ['No TDS (plain site)'] : [])];
+  const ouN = (o: number) => ouName(o);
+  return <div className="card"><h3>What this invitation asks for</h3>
+    <dl className="kv kv3">
+      <div><dt>Kind</dt><dd>{v.changeKind === 'NEW_OU' ? 'Active supplier – new unit(s)' : v.kind === 'EXISTING' ? 'Existing Oracle supplier – portal access' : 'New supplier'}</dd></div>
+      <div><dt>Supplier e-mail</dt><dd className="mono">{v.email}</dd></div>
+      <div><dt>Units</dt><dd>{newOus.length ? <>New: <b>{newOus.map(ouN).join(', ')}</b>{(v.ouIds ?? []).filter((o: number) => !newOus.includes(o)).length ? <> · already: {(v.ouIds ?? []).filter((o: number) => !newOus.includes(o)).map(ouN).join(', ')}</> : null}</> : v.ous.join(', ')}</dd></div>
+      <div><dt>Purpose</dt><dd>{v.purpose}</dd></div><div><dt>Sponsor</dt><dd>{v.sponsor}</dd></div><div><dt>Justification</dt><dd>{v.justification}</dd></div>
+      {(v.bank?.masked || v.d?.oracleBank) && <div><dt>Bank account to assign</dt><dd className="mono">{v.bank?.masked || v.d?.oracleBank}</dd></div>}
+    </dl>
+    {newOus.length > 0 && gst.length > 0 && <><h4 style={{ marginTop: 10 }}>Oracle sites to be created</h4>
+      <div className="wrap"><table className="tbl compact"><thead><tr><th>New unit</th><th>GSTIN</th><th>City</th><th>TDS</th></tr></thead>
+        <tbody>{newOus.flatMap(o => gst.flatMap((g: any, i: number) => (tds.length ? tds : ['as decided by Finance at review']).map((t: string, j: number) =>
+          <tr key={`${o}-${i}-${j}`}><td>{ouN(o)}</td><td className="mono">{g.gstinMasked ?? g.regType}</td><td>{g.city ?? ''}</td><td>{t}</td></tr>)))}</tbody></table></div>
+      <p className="hint small">One site per GST registration, unit and TDS choice. The TDS choice and bank assignment are confirmed at the Finance review after this approval.</p></>}
+  </div>;
 }
 
 function Review({ id, me, back }: { id: number; me: Me; back: () => void }) {
@@ -138,7 +164,7 @@ function Review({ id, me, back }: { id: number; me: Me; back: () => void }) {
   return <>
     <div className="prow"><button className="btn sm ghost" onClick={back}>← Vendor onboarding</button><span className="hint">Vendor onboarding review › {d.legalName || v.legalName || v.email}</span></div>
     <div className="head" style={{ marginTop: 10 }}><div><h1>{d.legalName || v.legalName || v.email}</h1>
-      <p className="sub"><StatusPill s={v.status} label={v.statusLabel} /> {v.ref} · invited by {v.invitedBy} on {fmtD(v.invitedAt)} · {v.ous.map((o: any) => ouName(o)).join(', ')}{v.supplierNumber ? ` · supplier ${v.supplierNumber}` : ''}
+      <p className="sub"><StatusPill s={v.status} label={v.statusLabel} /> {v.ref} · invited by {v.invitedBy} on {fmtD(v.invitedAt)} · {v.ous.join(', ')}{v.supplierNumber ? ` · supplier ${v.supplierNumber}` : ''}
         {v.changeKind && <> · <Pill k="info">{v.changeKind === 'ADD_SITE' ? 'new GST site' : 'new unit'}</Pill></>}</p></div></div>
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     {v.sanctionStale && <div className="note warn" style={{ marginBottom: 12 }}><b>Approval on hold – sanction lists are out of date.</b> {v.sanctionStale} Retry the failed list in Vendors › Sanction screening.</div>}
@@ -146,13 +172,22 @@ function Review({ id, me, back }: { id: number; me: Me; back: () => void }) {
       {submitted && <div className="card"><div className="stepper">{SECS.map(([k, l], n) => <button key={k} className={`st ${n < ti ? 'done' : n === ti ? 'cur' : ''}`} onClick={() => setT(k)}><b>{n < ti ? '✓' : n + 1}</b>{l}</button>)}</div></div>}
       {body}{nav}
       {v.reviewNote && <div className="note warn"><b>Last note:</b> {v.reviewNote}</div>}
+      {v.status === 'PENDING_INVITE' && <InviteAsked v={v} />}
       <HistoryCard rows={v.history} /></div>
-      <aside className="rrail"><div className="card"><h3>Review decision</h3><p className="hint">Approve to send the details to Master Data for the Oracle duplicate check and load, or reject with feedback for the supplier to fix.</p>
+      <aside className="rrail">
+        {v.whereNow && <div className="card"><div className="cap">Where it is now</div>
+          <div><b>{v.whereNow.stage}</b>{v.whereNow.step ? <span className="small"> · step {v.whereNow.step}</span> : null}</div>
+          <div className="small" style={{ marginTop: 4 }}>With: {v.whereNow.with}{v.whereNow.people?.length ? <> – {v.whereNow.people.join(', ')}</> : null}</div>
+          {v.whereNow.since && <div className="small">Since {fmtD(v.whereNow.since)}</div>}</div>}
+        <div className="card"><h3>Review decision</h3><p className="hint">Approve to send the details to Master Data for the Oracle duplicate check and load; Return for changes sends it back to the supplier; Reject closes it.</p>
         {can ? <>
-          <Field label="Rejection reason (needed if rejecting)"><textarea rows={3} value={why} onChange={e => setWhy(e.target.value)} placeholder="Explain what the supplier needs to update…" /></Field>
+          <Field label="Note to the supplier (needed to return or reject)"><textarea rows={3} value={why} onChange={e => setWhy(e.target.value)} placeholder="Explain what the supplier needs to update…" /></Field>
           <button className="btn wide" disabled={!!block || busy} onClick={() => act('approve')}>✓ Approve vendor</button>
           {block && <p className="small" style={{ color: 'var(--fail)' }}>{block}</p>}
-          {v.changeKind !== 'NEW_OU' && <button className="btn danger ghost wide" disabled={busy} onClick={() => why.trim().length < 3 ? setMsg({ t: 'err', s: 'Write the rejection reason first' }) : act('return', { note: why })}>Reject & request changes</button>}
+          {/* v48a point 16 (Decision Log 4.05 / 4.06): Return for changes (back to the supplier) and a final Reject */}
+          {v.changeKind !== 'NEW_OU' && <button className="btn ghost wide" disabled={busy} onClick={() => why.trim().length < 3 ? setMsg({ t: 'err', s: 'Write what the supplier must change first' }) : act('return', { note: why })}>↩ Return for changes</button>}
+          {!v.changeKind && <button className="btn danger ghost wide" disabled={busy} onClick={() => why.trim().length < 3 ? setMsg({ t: 'err', s: 'Write the rejection reason first' })
+            : confirm('Reject this supplier? The request is closed, the supplier is told and its login is closed. This cannot be undone.') && act('reject', { note: why })}>✕ Reject</button>}
           {v.changeKind && <button className="btn danger ghost wide" disabled={busy} onClick={() => why.trim().length < 3 ? setMsg({ t: 'err', s: 'Write the reason first' }) : act('reject', { note: why })}>Turn down this {v.changeKind === 'ADD_SITE' ? 'site' : 'unit'} request</button>}
         </> : v.status === 'PENDING_INVITE' && has(me, 'AP_FINANCE') ? <>
           {v.invitedById === me.id ? <p className="small" style={{ color: 'var(--fail)' }}>You raised this invitation: a second Finance user approves it.</p>

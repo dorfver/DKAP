@@ -11,6 +11,7 @@ import { hasRole, requireUser } from '../lib/auth.js';
 import { sendMail } from '../lib/mail.js';
 import { oracle, oracleConfigured, type OracleSource, type Row } from '../lib/oracle.js';
 import { OPEN_BILL, poMonths, tooOld } from '../lib/poAge.js';
+import { archiveRows, buildRevisions } from '../lib/poRevisions.js';
 import { approvedRows, asApproved, revisionChanges, underRevision, candidatesFor, defaultTeam, evaluate, gateEntries, gateOf, grnLines, ldAmount, ldMentioned, openFixTask, parseLd, poMatch, poShipments, runChecks, supplierPoShipments,
   syncErs, unclaimedErs, processPoCopies } from '../lib/po.js';
 
@@ -376,6 +377,41 @@ export default async function poRoutes(app: FastifyInstance) {
     const d = await poDetail(ora, orgId, poId, aud);
     if (!d) return reply.code(404).send({ error: 'PO not found' });
     return d;
+  });
+  // ------------------------------------------------------------ v48 (3.83 - 3.90): Revisions tab - every approved revision and what changed
+  // Same rules as the PO page: suppliers only their own POs and approved revisions; nothing of a revision in progress.
+  app.get('/api/po/:poHeaderId/revisions', { preHandler: requireUser('SUPPLIER', 'REQUESTER', ...STAFF) }, async (req, reply) => {
+    const aud = await audienceOf(req);
+    const poId = Number((req.params as any).poHeaderId);
+    const orgId = Number((req.query as any).orgId);
+    if (!orgId) throw err(400, 'Give the unit (orgId)');
+    if (aud.kind === 'STAFF' && !allowed(req, orgId)) return reply.code(404).send({ error: 'Not found' });
+    const ora = await needOracle();
+    const ship = await poShipments(ora, orgId, poId);
+    if (!ship.length) return reply.code(404).send({ error: 'PO not found' });
+    if (aud.kind === 'SUPPLIER' && Number(ship[0].vendor_id) !== aud.vendorId) return reply.code(404).send({ error: 'PO not found' });
+    if (tooOld(ship[0].po_date ?? ship[0].approved_date, await poMonths(pool))) {
+      const bill = (await pool.query(`SELECT 1 FROM invoice WHERE po_header_id=$1 AND status IN ${OPEN_BILL} ${aud.kind === 'SUPPLIER' ? 'AND case_id=$2' : ''} LIMIT 1`,
+        aud.kind === 'SUPPLIER' ? [poId, aud.caseId] : [poId])).rowCount;
+      if (!bill) return reply.code(404).send({ error: 'PO not found' });
+    }
+    if (aud.kind === 'REQUESTER' && !(await requesterPos(ora, aud.employeeCode, orgId)).includes(poId)) return reply.code(404).send({ error: 'PO not found' });
+    let approvedRev: number | null = null;
+    if (underRevision(ship[0].authorization_status)) {
+      const appr = (await approvedRows(ora, orgId, [poId])).get(poId) ?? [];
+      approvedRev = appr.length ? num(appr[0].approved_revision) : null;
+    } else if (ship[0].authorization_status === 'APPROVED') approvedRev = num(ship[0].revision_num);
+    if (approvedRev == null) {
+      if (aud.kind === 'SUPPLIER') return reply.code(404).send({ error: 'PO not found' });
+      return { approvedRevision: null, revisions: [] };
+    }
+    let arch;
+    try { arch = await archiveRows(ora, orgId, poId, approvedRev); }
+    catch (e: any) { if (e.statusCode === 503) return reply.code(503).send({ error: e.message }); throw e; }
+    const revisions = buildRevisions(arch, approvedRev);
+    const copies = new Map((await pool.query(`SELECT DISTINCT ON (revision_num) revision_num, id FROM po_copy WHERE po_header_id=$1 AND status='DONE' AND revision_num <= $2
+                                              ORDER BY revision_num, id DESC`, [poId, approvedRev])).rows.map(r => [num(r.revision_num), Number(r.id)]));
+    return { approvedRevision: approvedRev, revisions: revisions.map(r => ({ ...r, copyId: copies.get(r.revision) ?? null })) };
   });
   // ------------------------------------------------------------ PO copy (PDF)
   app.get('/api/po-copy/:id', { preHandler: requireUser('SUPPLIER', 'REQUESTER', ...STAFF) }, async (req, reply) => {

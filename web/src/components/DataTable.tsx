@@ -4,6 +4,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { PAGE } from './Paged';
 import { download, xlsxBlob } from '../lib/xlsx';
+import { meId } from '../api';
 
 export type Col<T> = {
   key: string; label: string;
@@ -17,9 +18,15 @@ export type Col<T> = {
 type Adv = { col: string; op: 'contains' | 'is' | 'not' | 'gt' | 'lt' | 'empty' | 'notempty'; val: string };
 type View = { sort: [string, 1 | -1] | null; filters: Record<string, string>; adv: Adv[]; hide: string[]; range: { col: string; from: string; to: string } | null };
 const EMPTY: View = { sort: null, filters: {}, adv: [], hide: [], range: null };
+// v48a (Decision Log 4.01 / 4.02, point 8): filters, sort, date range and advanced filter are kept for the session only
+// (cleared at every sign-in and sign-out); the Columns choice and the saved views are kept per user in this browser.
 const store = {
   get: (k: string) => { try { return JSON.parse(localStorage.getItem(k) ?? 'null'); } catch { return null; } },
   set: (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } },
+};
+const session = {
+  get: (k: string) => { try { return JSON.parse(sessionStorage.getItem(k) ?? 'null'); } catch { return null; } },
+  set: (k: string, v: unknown) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } },
 };
 
 const asDate = (v: unknown): Date | null => {
@@ -89,15 +96,15 @@ export function DataTable<T>({ id, rows, cols, sticky = 1, rowKey, onRow, rowCla
   expand?: (r: T) => React.ReactNode | null;
   empty?: string; /** file name of the Excel download */ title?: string; tools?: React.ReactNode; pageSize?: number;
 }) {
-  const sk = `dkap.table.${id}`;
-  const [v, setV] = useState<View>(() => ({ ...EMPTY, ...(store.get(`${sk}.last`) ?? {}) }));
+  const sk = `dkap.u${meId()}.table.${id}`;
+  const [v, setV] = useState<View>(() => ({ ...EMPTY, ...(session.get(`${sk}.last`) ?? {}), hide: store.get(`${sk}.cols`) ?? [] }));
   const [views, setViews] = useState<Record<string, View>>(() => store.get(`${sk}.views`) ?? {});
   const [panel, setPanel] = useState<'' | 'adv' | 'cols' | 'views' | 'range'>('');
   const [page, setPage] = useState(0);
   const [open, setOpen] = useState<Set<string | number>>(new Set());
   const [lefts, setLefts] = useState<number[]>([]);
   const headRef = useRef<HTMLTableRowElement>(null);
-  useEffect(() => { store.set(`${sk}.last`, v); setPage(0); }, [v, sk]);
+  useEffect(() => { const { hide, ...rest } = v; session.set(`${sk}.last`, rest); store.set(`${sk}.cols`, hide); setPage(0); }, [v, sk]);
 
   const val = (c: Col<T>, r: T) => c.value ? c.value(r) : (r as any)[c.key];
   const shown = cols.filter(c => !v.hide.includes(c.key) && !(c.hidden && !v.hide.includes(`+${c.key}`)));

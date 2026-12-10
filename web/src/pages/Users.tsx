@@ -35,12 +35,12 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
 
 export function Users({ me }: { me: Me }) {
   const [rows, setRows] = useState<U[]>([]); const [q, setQ] = useState('');
-  const [modal, setModal] = useState<null | { kind: 'new' } | { kind: 'end' | 'details' | 'history'; u: U }>(null);
+  const [modal, setModal] = useState<null | { kind: 'new' } | { kind: 'end' | 'details' | 'view' | 'history'; u: U }>(null);
   const [msg, setMsg] = useState<{ t: 'ok' | 'err'; s: string } | null>(null);
   const load = () => api<U[]>(`/api/users?q=${encodeURIComponent(q)}`).then(setRows).catch(e => setMsg({ t: 'err', s: e.message }));
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [q]);
   const act = async (f: () => Promise<unknown>, ok: string) => { try { await f(); setMsg({ t: 'ok', s: ok }); setModal(null); load(); } catch (e) { setMsg({ t: 'err', s: (e as Error).message }); } };
-  const admin = has(me, 'ADMIN'); const [, setLast] = useState<any>(null);
+  const admin = has(me, 'ADMIN'); const readOnly = !!me.readOnly; const [, setLast] = useState<any>(null);
   // v47h (3.75 / 3.76 point 6): Dorf Ketal users and supplier users on two tabs (Administration only)
   const [tab, setTab] = useState<'DK' | 'SUP'>('DK');
   const dk = rows.filter(u => u.user_type !== 'SUPPLIER'), sup = rows.filter(u => u.user_type === 'SUPPLIER');
@@ -67,11 +67,14 @@ export function Users({ me }: { me: Me }) {
       { key: 'valid_until', label: 'Valid until', date: true },
       { key: 'roles', label: 'Roles', hidden: true, value: u => u.roles.map(r => `${roleName(r.role)} ${r.status}`).join(' '), render: u => <>{u.roles.map(r => <span key={r.id} className={`tag ${r.status}`} title={r.status}>{roleName(r.role)} · {r.orgId ? ouShort(r.orgId) : 'all OUs'}{r.status === 'PENDING' ? ' (pending)' : ''}
           {r.status === 'ACTIVE' && <button className="btn ghost sm" style={{ border: 0, padding: '0 0 0 4px' }} title="Remove role"
-            onClick={() => confirm(`Remove ${roleName(r.role)} from ${u.full_name}?`) && act(() => api(`/api/role-grants/${r.id}/revoke`, {}), 'Role removed')}>×</button>}</span>)}</>, width: 220 },
+            onClick={() => confirm(`Remove ${roleName(r.role)} from ${u.full_name}?`) && act(() => api(`/api/role-grants/${r.id}/revoke`, {}), r.status === 'PENDING' ? 'Role request withdrawn' : 'Removal sent to a second Admin; the role stays until approved')}>×</button>}</span>)}</>, width: 220 },
       { key: 'last_login_at', label: 'Last sign-in', date: true, render: u => <span className="small">{fmt(u.last_login_at)}</span> },
       { key: 'created_at', label: 'Added', date: true, render: u => <span className="small">{fmt(u.created_at)}<div>{u.created_by_name ?? 'install'}</div></span> },
       ...(tab === 'DK' ? [{ key: 'request_ref', label: 'Request reference' }] as Col<U>[] : []),
-      { key: 'act', label: 'Actions', noFilter: true, value: () => '', render: u => <span className="nw">{!['ENDED', 'DISABLED'].includes(u.status) && <>
+      { key: 'act', label: 'Actions', noFilter: true, value: () => '', render: u => <span className="nw">
+          {/* v48a point 9 (Decision Log 4.03 / 4.04): View opens the same Access form, read-only, on both tabs and for ended users */}
+          <button className="btn ghost sm" onClick={() => setModal({ kind: 'view', u })}>View</button>{' '}
+          {!readOnly && !['ENDED', 'DISABLED'].includes(u.status) && <>
           <button className="btn ghost sm" onClick={() => setModal({ kind: 'details', u })}>Change access</button>{' '}
           {u.status === 'LOCKED' && <button className="btn ghost sm" onClick={() => act(() => api(`/api/users/${u.id}/unlock`, {}), 'Unlocked')}>Unlock</button>}{' '}
           <button className="btn ghost sm" onClick={() => act(() => api(`/api/users/${u.id}/resend-invite`, {}), 'Set-password link sent')}>Send link</button>{' '}
@@ -79,8 +82,9 @@ export function Users({ me }: { me: Me }) {
           <button className="btn ghost sm" onClick={() => setModal({ kind: 'history', u })}>History</button></span> },
     ]} />
     {modal?.kind === 'new' && <NewUser onClose={() => setModal(null)} onSave={b => act(() => api('/api/users', b), `User created; a set-password link has been e-mailed to ${b.loginId}${b.roles?.length ? `; ${b.roles.length} role(s) wait for a second Admin` : ''}`)} />}
+    {modal?.kind === 'view' && <Details view u={modal.u} onClose={() => setModal(null)} onSave={() => setModal(null)} />}
     {modal?.kind === 'details' && <Details u={modal.u} onClose={() => setModal(null)} onSave={b => act(async () => { const r = await api<any>(`/api/users/${modal.u.id}/access`, b); setLast(r); },
-      `Saved${b.add.length ? `; ${b.add.length} role(s) sent to a second Admin as one request` : ''}${b.remove.length ? `; ${b.remove.length} role(s) removed` : ''}`)} />}
+      `Saved${b.add.length ? `; ${b.add.length} role(s) sent to a second Admin as one request` : ''}${b.remove.length ? `; ${b.remove.length} role removal(s) wait for a second Admin` : ''}`)} />}
         {modal?.kind === 'history' && <History entity="app_user" keyValue={modal.u.login_id} title={modal.u.full_name} onClose={() => setModal(null)} />}
     {modal?.kind === 'end' && <EndUser u={modal.u} onClose={() => setModal(null)} onSave={b => act(() => api(`/api/users/${modal.u.id}/end`, b), 'User ended; sessions closed and roles removed')} />}
   </>;
@@ -92,9 +96,9 @@ function OuPick({ value, onChange }: { value: number[]; onChange: (v: number[]) 
     <button type="button" className="chip" onClick={() => onChange(OUS.map(o => o[0]))}>All</button></div>;
 }
 
-type Cell = { grantId?: number; status?: 'ACTIVE' | 'PENDING'; all?: boolean };
+type Cell = { grantId?: number; status?: 'ACTIVE' | 'PENDING' | 'PENDING_REMOVE'; all?: boolean };
 /** Roles × OUs (Mitesh 24-Nov): shows what the user holds (ticked), what waits for approval, and lets the Admin tick roles to add or untick to remove. */
-function RoleMatrix({ ous, roles, held, add, remove, onChange }: { ous: number[]; roles: string[][];
+function RoleMatrix({ ous, roles, held, add, remove, onChange, view }: { ous: number[]; roles: string[][]; view?: boolean;
   held: { id: number; role: string; orgId: number | null; status: string }[]; add: { role: string; orgId: number }[]; remove: number[];
   onChange: (add: { role: string; orgId: number }[], remove: number[]) => void }) {
   const cell = (role: string, o: number): Cell => {
@@ -104,7 +108,7 @@ function RoleMatrix({ ous, roles, held, add, remove, onChange }: { ous: number[]
   const isAdd = (role: string, o: number) => add.some(a => a.role === role && a.orgId === o);
   const toggle = (role: string, o: number) => {
     const c = cell(role, o);
-    if (c.grantId && c.status === 'PENDING') return;
+    if (view || (c.grantId && ['PENDING', 'PENDING_REMOVE'].includes(c.status ?? ''))) return;
     if (c.grantId) {
       if (remove.includes(c.grantId)) {   // undo the removal (and the OUs added to replace an all-OU grant)
         onChange(c.all ? add.filter(a => !(a.role === role && ous.includes(a.orgId))) : add, remove.filter(x => x !== c.grantId));
@@ -114,17 +118,17 @@ function RoleMatrix({ ous, roles, held, add, remove, onChange }: { ous: number[]
     } else onChange(isAdd(role, o) ? add.filter(a => !(a.role === role && a.orgId === o)) : [...add, { role, orgId: o }], remove);
   };
   if (!ous.length) return <p className="small">Pick the OU access first.</p>;
-  return <div className="wrap"><table className="tbl compact rolemx"><thead><tr><th>Role</th>{ous.map(o => <th key={o} className="c">{ouName(o)}</th>)}<th className="c">All</th></tr></thead>
+  return <div className="wrap"><table className="tbl compact rolemx"><thead><tr><th>Role</th>{ous.map(o => <th key={o} className="c">{ouName(o)}</th>)}{!view && <th className="c">All</th>}</tr></thead>
     <tbody>{roles.map(([code, name]) => <tr key={code}><td>{name}</td>{ous.map(o => {
       const c = cell(code, o); const rm = !!c.grantId && remove.includes(c.grantId); const ad = isAdd(code, o);
       const on = (!!c.grantId && !rm) || ad;
-      return <td key={o} className={`c ${c.status === 'PENDING' ? 'pend' : rm ? 'rm' : ad ? 'add' : on ? 'has' : ''}`}>
-        <label className="mx"><input type="checkbox" checked={on} disabled={c.status === 'PENDING'} onChange={() => toggle(code, o)} />
-          <span>{c.status === 'PENDING' ? 'waiting' : rm ? 'remove' : ad ? 'add' : on ? (c.all ? 'has (all)' : 'has') : ''}</span></label></td>; })}
-      <td className="c"><button type="button" className="btn sm ghost" onClick={() => {
+      return <td key={o} className={`c ${c.status === 'PENDING' ? 'pend' : c.status === 'PENDING_REMOVE' ? 'pend rm' : rm ? 'rm' : ad ? 'add' : on ? 'has' : ''}`}>
+        <label className="mx"><input type="checkbox" checked={on} disabled={view || c.status === 'PENDING' || c.status === 'PENDING_REMOVE'} onChange={() => toggle(code, o)} />
+          <span>{c.status === 'PENDING' ? 'waiting' : c.status === 'PENDING_REMOVE' ? 'to remove – waiting' : rm ? 'remove' : ad ? 'add' : on ? (c.all ? 'has (all)' : 'has') : ''}</span></label></td>; })}
+      {!view && <td className="c"><button type="button" className="btn sm ghost" onClick={() => {
         const free = ous.filter(o => !cell(code, o).grantId && !isAdd(code, o));
         onChange([...add, ...free.map(o => ({ role: code, orgId: o }))], remove);
-      }}>All</button></td></tr>)}</tbody></table>
+      }}>All</button></td>}</tr>)}</tbody></table>
     <p className="small">Ticked = held now. Tick to add (waits for a second Admin, as one request); untick to remove (at once). Waiting = already sent for approval.</p></div>;
 }
 
@@ -165,14 +169,15 @@ function NewUser({ onClose, onSave }: { onClose: () => void; onSave: (b: any) =>
   </Modal>;
 }
 
-function Details({ u, onClose, onSave }: { u: U; onClose: () => void; onSave: (b: any) => void }) {
+function Details({ u, onClose, onSave, view }: { u: U; onClose: () => void; onSave: (b: any) => void; view?: boolean }) {
   // one form for details, OU access and roles (Mitesh 24-Nov); name, unit, department and location come from the employee master
   const [b, setB] = useState({ mobile: u.mobile ?? '', ouAccess: u.ou_access, validUntil: u.valid_until ? String(u.valid_until).slice(0, 10) : '', reason: '', employeeCode: '' });
   const [add, setAdd] = useState<{ role: string; orgId: number }[]>([]); const [remove, setRemove] = useState<number[]>([]);
-  const link = !u.employee_code && u.user_type === 'STAFF';
+  const link = !view && !u.employee_code && u.user_type === 'STAFF';
   const opts = ROLES.filter(r => (u.user_type === 'SUPPLIER') === (r[0] === 'SUPPLIER'));
   const lost = u.roles.filter(r => r.orgId != null && !b.ouAccess.includes(r.orgId) && !remove.includes(r.id));
-  return <Modal title={`Access – ${u.full_name}`} onClose={onClose}>
+  return <Modal title={`${view ? 'View access' : 'Access'} – ${u.full_name}`} onClose={onClose}>
+    {view && <div className="msg info">View only – {u.status}. Nothing can be changed here{u.status === 'ENDED' || u.status === 'DISABLED' ? '' : '; use Change access to ask for a change'}.</div>}
     <div className="form4">
       <div className="span2"><Field label={`Employee${link ? ' (link once)' : ''}`} hint={link ? 'Created at install without an employee code: link the employee master row once.' : undefined}>{link
         ? <Lov set="employee" value={b.employeeCode || null} onPick={c => setB({ ...b, employeeCode: c ?? '' })} placeholder="Type the employee code or name" />
@@ -181,20 +186,20 @@ function Details({ u, onClose, onSave }: { u: U; onClose: () => void; onSave: (b
       <Field label="Department"><input className="ro" disabled value={u.department ?? ''} /></Field>
       <Field label="User ID (DK e-mail)"><input className="ro" disabled value={u.login_id} /></Field>
       <Field label="Location"><input className="ro" disabled value={u.location ?? ''} /></Field>
-      <Field label="Mobile"><input value={b.mobile} onChange={e => setB({ ...b, mobile: e.target.value })} placeholder="Optional" /></Field>
-      <Field label="Valid until"><input type="date" value={b.validUntil} onChange={e => setB({ ...b, validUntil: e.target.value })} /></Field>
-      <div className="span4"><Field label="OU access (operating units this user may work in)" req><OuPick value={b.ouAccess} onChange={ouAccess => setB({ ...b, ouAccess })} /></Field></div>
+      <Field label="Mobile"><input value={b.mobile} disabled={view} className={view ? 'ro' : undefined} onChange={e => setB({ ...b, mobile: e.target.value })} placeholder={view ? '' : 'Optional'} /></Field>
+      <Field label="Valid until"><input type="date" value={b.validUntil} disabled={view} className={view ? 'ro' : undefined} onChange={e => setB({ ...b, validUntil: e.target.value })} /></Field>
+      <div className="span4"><Field label="OU access (operating units this user may work in)" req>{view ? <input className="ro" disabled value={b.ouAccess.map(o => ouName(o)).join(', ') || 'None'} /> : <OuPick value={b.ouAccess} onChange={ouAccess => setB({ ...b, ouAccess })} />}</Field></div>
     </div>
     <h3 style={{ marginTop: 16 }}>Roles by OU</h3>
-    <RoleMatrix ous={OUS.map(o => o[0] as number).filter(o => b.ouAccess.includes(o))} roles={opts} held={u.roles} add={add.filter(a => b.ouAccess.includes(a.orgId))} remove={remove}
+    <RoleMatrix ous={OUS.map(o => o[0] as number).filter(o => b.ouAccess.includes(o) || (view && u.roles.some(r => r.orgId === o || r.orgId == null)))} roles={opts} held={u.roles} add={add.filter(a => b.ouAccess.includes(a.orgId))} remove={remove} view={view}
       onChange={(a, r) => { setAdd(a); setRemove(r); }} />
     {lost.length > 0 && <div className="msg warn">Taking away the OU also removes: {lost.map(r => `${roleName(r.role)} · ${ouShort(r.orgId!)}`).join(', ')}.</div>}
-    <div className="form4" style={{ marginTop: 10 }}><div className="span4"><Field label="Request reference for this change" req>
-      <input value={b.reason} onChange={e => setB({ ...b, reason: e.target.value })} placeholder="Who asked, e-mail or ticket no." /></Field></div></div>
+    {!view && <div className="form4" style={{ marginTop: 10 }}><div className="span4"><Field label="Request reference for this change" req>
+      <input value={b.reason} onChange={e => setB({ ...b, reason: e.target.value })} placeholder="Who asked, e-mail or ticket no." /></Field></div></div>}
     <p className="small">Added {fmt(u.created_at)} by {u.created_by_name ?? 'install'}{u.request_ref ? ` · original request: ${u.request_ref}` : ''}. The user ID cannot be changed; end the user and add a new one if needed. Admin cannot be held together with Approver or Master Data.</p>
-    <div className="row"><button className="btn ghost" onClick={onClose}>Cancel</button>
+    {view ? <div className="row"><button className="btn" onClick={onClose}>Close</button></div> : <div className="row"><button className="btn ghost" onClick={onClose}>Cancel</button>
       <button className="btn" disabled={!b.ouAccess.length || b.reason.trim().length < 3} onClick={() => onSave({ ...b, add: add.filter(a => b.ouAccess.includes(a.orgId)), remove })}>
-        {add.length ? 'Save and send for approval' : 'Save'}</button></div>
+        {add.length || remove.length ? 'Save and send for approval' : 'Save'}</button></div>}
   </Modal>;
 }
 

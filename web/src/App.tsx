@@ -5,7 +5,7 @@ import { MyWork } from './pages/MyWork';
 import { ErsUnclaimed, PurchaseOrders, SupplierPos } from './pages/Po';
 import { installDirtyTracking, isDirty, setDirty, LeaveDialog } from './components/Dirty';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, has, type Me, setCurrentMe } from './api';
+import { api, has, type Me, setCurrentMe, clearSessionState } from './api';
 import { ChangePassword, Login, SetPassword } from './pages/Auth';
 import { DevMail } from './pages/DevMail';
 import { Users } from './pages/Users';
@@ -82,7 +82,7 @@ const PAGES: Page[] = [
   { id: 'prov', label: 'Month-end provision', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'approvals', label: 'Waiting for approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN'] },
   { id: 'users', label: 'Users and roles', group: 'Administration', roles: ['ADMIN'] },
-  ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
+  ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact', 'department_cost_centre'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
   { id: 'audit', label: 'Audit trail', group: 'Administration', roles: ['ADMIN'] },
   { id: 'oracle', label: 'Oracle connection', group: 'Administration', roles: ['ADMIN', 'AP_FINANCE'] },
   { id: 'recon', label: 'Portal ↔ Oracle reconciliation', group: 'Administration', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'ADMIN'] },   // v47 ITGC A5
@@ -118,8 +118,17 @@ export function App() {
   const setPin = (v: boolean) => { setPinned(v); setOpenMenu(false); try { localStorage.setItem('dkap.menu.pinned', v ? '1' : '0'); } catch { /* private window */ } };
   const [openMenu, setOpenMenu] = useState(false);
   const closeT = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // v48a (3.97 - 3.99, points 6 / 7): the open menu group is remembered only during the session; every sign-in starts with Home
   const menuKey = () => `dkap-menu-${me?.id ?? 0}`;
-  const saveMenu = (m: { all: boolean; last: string | null }) => { setMenu(m); try { localStorage.setItem(menuKey(), JSON.stringify(m)); } catch { /* memory only */ } };
+  const saveMenu = (m: { all: boolean; last: string | null }) => { setMenu(m); try { sessionStorage.setItem(menuKey(), JSON.stringify(m)); } catch { /* memory only */ } };
+  /** v48a points 6 - 8: sign-in, sign-out and session time-out start clean - Home, Home highlighted, menu groups closed,
+   *  empty menu search, list filters dropped (Columns and saved views stay per user) */
+  const freshStart = () => {
+    clearSessionState();
+    try { for (const k of Object.keys(localStorage)) if (k.startsWith('dkap.table.') || k.startsWith('dkap-menu-')) localStorage.removeItem(k); } catch { /* private window */ }
+    setFind(''); setMenu({ all: false, last: null }); setBill(null);
+    history.replaceState(null, '', location.pathname + '#home'); setPage('home');
+  };
   const refresh = useCallback(() => api<Me>('/api/auth/me').then(setMe).catch(() => setMe(null)), []);
   useEffect(() => { setCurrentMe(me ?? null); }, [me]);   // v46i: ids only for Admin / Master Data
   // v44a: the user's colours (default green; the sign-in page is always green)
@@ -147,9 +156,9 @@ export function App() {
   }, [me]);
 
   useEffect(() => { refresh(); }, [refresh]);
-  useEffect(() => { if (me) try { const m = JSON.parse(localStorage.getItem(menuKey()) ?? 'null'); if (m) setMenu(m); } catch { /* ignore */ } }, [me?.id]);
+  useEffect(() => { if (me) try { const m = JSON.parse(sessionStorage.getItem(menuKey()) ?? 'null'); setMenu(m ?? { all: false, last: null }); } catch { /* ignore */ } }, [me?.id]);
   useEffect(() => {
-    const out = () => setMe(null), pw = () => setMe(m => m ? { ...m, mustChangePassword: true } : m);
+    const out = () => { freshStart(); setMe(null); }, pw = () => setMe(m => m ? { ...m, mustChangePassword: true } : m);
     // browser Back / Forward with unsaved changes: stay on the page and ask (Mitesh 23-Nov)
     const h = () => {
       const next = location.hash.slice(1) || 'home';
@@ -175,7 +184,7 @@ export function App() {
   if (location.pathname.startsWith('/set-password')) return <SetPassword />;
   if (location.pathname.startsWith('/dev/mail')) return <DevMail />;
   if (me === undefined) return null;
-  if (!me) return <><Login onDone={refresh} /><VersionLine a={about} /></>;
+  if (!me) return <><Login onDone={() => { freshStart(); refresh(); }} /><VersionLine a={about} /></>;
   if (me.mustChangePassword) return <ChangePassword forced onDone={refresh} />;
 
   const sup = has(me, 'SUPPLIER');
@@ -186,7 +195,7 @@ export function App() {
   const groups = [...new Set(listed.map(p => p.group))];
   const go = (id: string) => { if (id === 'about') { setAboutOpen(true); return; } if (id !== page && isDirty()) { setLeaveTo(id); return; } location.hash = id; };
   // v46d (Mitesh 30-Nov): signing out clears the screen; the next person starts on Home (an e-mail link still opens its page)
-  const signOut = async () => { await api('/api/auth/logout', {}).catch(() => {}); history.replaceState(null, '', location.pathname); setPage('home'); setBill(null); setMe(null); };
+  const signOut = async () => { await api('/api/auth/logout', {}).catch(() => {}); freshStart(); setMe(null); };
   const logout = async () => { if (isDirty()) { setLeaveTo('__logout'); return; } await signOut(); };
   const leave = async () => {
     const to = leaveTo; setLeaveTo(null); setDirty(false);

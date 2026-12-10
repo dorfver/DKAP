@@ -88,14 +88,21 @@ describe('v47g GSTR-6A of the ISD GSTIN (Mitesh 08-Dec)', () => {
     expect(p.rows).toHaveLength(2);
     expect(p.rows.find(r => r.docNum === 'ISD/001')).toMatchObject({ taxable: 10000, cgst: 900, sgst: 900, period: '2026-11', supplierName: 'V47G TEST, PVT LTD' });
     const b = await bill({ num: 'ISD/001', loc: isdLoc });
-    const r = await inj(tax, 'POST', '/api/gstr2b/upload', { dkGstin: 'ALL', file: { fileName: 'Consolidated_GSTR_6A_test.csv', base64: Buffer.from(csv).toString('base64') } });
+    // v48a point 1: the ISD GSTIN is its own choice; "All" takes only the GSTR-2B report
+    const setup = (await inj(tax, 'GET', '/api/gstr2b/setup')).json();
+    expect(setup.isd.map((x: any) => x.gstin)).toContain(isd);
+    expect(setup.gstins.map((x: any) => x.gstin)).not.toContain(isd);
+    const viaAll = await inj(tax, 'POST', '/api/gstr2b/upload', { dkGstin: 'ALL', file: { fileName: 'Consolidated_GSTR_6A_test.csv', base64: Buffer.from(csv).toString('base64') } });
+    expect(viaAll.statusCode).toBe(400); expect(viaAll.json().error).toMatch(/pick the ISD GSTIN/);
+    expect((await inj(tax, 'POST', '/api/gstr2b/upload', { dkGstin: isd, file: { fileName: 'x.xlsx', base64: Buffer.from('PK').toString('base64') } })).json().error).toMatch(/ISD GSTIN: upload its consolidated GSTR-6A/);
+    const r = await inj(tax, 'POST', '/api/gstr2b/upload', { dkGstin: isd, file: { fileName: 'Consolidated_GSTR_6A_test.csv', base64: Buffer.from(csv).toString('base64') } });
     expect(r.statusCode).toBe(200);
     expect(r.json().upload).toMatchObject({ layout: 'GSTR6A', new: 1, skipped: 1 });
     expect((await pool.query(`SELECT return_type FROM gstr2b_row WHERE doc_num='ISD/001'`)).rows[0].return_type).toBe('6A');
     expect((await pool.query(`SELECT status FROM gst_match WHERE invoice_id=$1`, [b])).rows[0].status).toBe('MATCHED');
     const ups = (await inj(tax, 'GET', '/api/gstr2b/uploads')).json();
     expect(ups[0]).toMatchObject({ layout: 'GSTR6A', return_type: '6A' });
-    expect((await inj(tax, 'POST', '/api/gstr2b/upload', { dkGstin: 'ALL', file: { fileName: 'other.csv', base64: Buffer.from('a,b\n1,2').toString('base64') } })).statusCode).toBe(400);
+    expect((await inj(tax, 'POST', '/api/gstr2b/upload', { dkGstin: isd, file: { fileName: 'other.csv', base64: Buffer.from('a,b\n1,2').toString('base64') } })).statusCode).toBe(400);
   });
   it('shows voucher number, GL date and the two differences; the Tax team opens the bill read-only', async () => {
     const m = (await inj(tax, 'GET', '/api/gstr2b/match')).json().find((x: any) => x.invoiceNum === 'ISD/001');

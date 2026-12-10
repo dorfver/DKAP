@@ -86,8 +86,18 @@ async function supplierSignIn(email: string) {
   expect(r.statusCode).toBe(200);
   return signIn(app, email);
 }
-const invite = (over: object = {}) => post('/api/suppliers/invite', fin1, { kind: 'NEW', legalName: 'Acme Chemicals Pvt Ltd', email: 'ravi@acmechem.example',
+// v48a point 15: a new supplier's invitation waits for a second Finance user; the helper approves it (fin3) so the link goes out
+const inviteOnly = (over: object = {}) => post('/api/suppliers/invite', fin1, { kind: 'NEW', legalName: 'Acme Chemicals Pvt Ltd', email: 'ravi@acmechem.example',
   ouIds: [722, 1193], purpose: 'PURCHASE & PAYMENT', sponsor: 'Priya Finance', justification: 'New solvent supplier', ...over });
+async function invite(over: Record<string, unknown> = {}) {
+  const r = await inviteOnly(over);
+  if (r.statusCode === 200 && (over.kind ?? 'NEW') === 'NEW' && !over.internalEntry) {
+    expect(r.json().status).toBe('PENDING_INVITE');
+    const a = await post(`/api/suppliers/cases/${r.json().id}/approve-invite`, fin3, {});
+    expect(a.statusCode).toBe(200);
+  }
+  return r;
+}
 const doc = (s: string, kind: string, refId?: number) => post('/api/supplier/docs', s, { kind, refId, fileName: `${kind}.pdf`, mime: 'application/pdf', base64: PDF });
 
 /** Fills the 7 steps the way the wizard does (save on Next) and returns the supplier cookie. */

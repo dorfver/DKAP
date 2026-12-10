@@ -137,6 +137,7 @@ export function Gstr2b({ me, openBill }: { me: Me; openBill?: (id: number) => vo
       setF({ ...f, file: null }); api<any[]>('/api/gstr2b/uploads').then(setUps); }
     catch (e: any) { setMsg({ t: 'err', s: e.message }); } finally { setBusy(false); }
   };
+  const isdPick = !!setup?.isd?.some((g: any) => g.gstin === f.dkGstin);
   const shown = (rows ?? []).filter(r => !stat || r.status === stat || (stat === 'HOLD' && r.holdState !== 'NONE'));
   const cnt = (s: string) => (rows ?? []).filter(r => r.status === s).length;
   // v47f (3.69 point 2): three header bands – Result, Portal bill, GSTR-2B – so it is clear which side each column is from
@@ -184,14 +185,17 @@ export function Gstr2b({ me, openBill }: { me: Me; openBill?: (id: number) => vo
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     <div className="chips" style={{ marginBottom: 10 }}>{([...(tax ? [['upload', 'Upload']] : []), ['match', 'Match results'], ['nobill', 'In 2B, no portal bill'], ['uploads', 'Uploads']] as [typeof tab, string][]).map(([k, l]) =>
       <span key={k} className={`chip ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</span>)}</div>
-    {!linking && tab === 'upload' && setup && <div className="card"><h3>Upload GSTR-2B</h3>
+    {!linking && tab === 'upload' && setup && <div className="card"><h3>Upload GSTR-2B / GSTR-6A</h3>
       <div className="form">
-        <Field label="Dorf Ketal GSTIN" req hint="All: the consolidated GSTR-2B report of the whole entity (every GSTIN and month on its rows). For the ISD GSTIN pick All and upload its consolidated GSTR-6A (.csv)."><Select value={f.dkGstin} onChange={v => setF({ ...f, dkGstin: v })} options={[{ value: 'ALL', label: 'All Dorf Ketal GSTINs – consolidated report' }, ...setup.gstins.map((g: any) => ({ value: g.gstin, label: `${g.gstin} · ${g.locations}` }))]} /></Field>
-        {f.dkGstin === 'ALL' ? <Field label="Month (return period)" hint="Read from the Return Period of each row"><input value="From the file" disabled /></Field>
+        {/* v48a point 1 (Decision Log 3.96 / 3.97): the ISD GSTIN is listed on its own, for its consolidated GSTR-6A (.csv) */}
+        <Field label="Dorf Ketal GSTIN" req hint="All: the consolidated GSTR-2B report of the whole entity (every GSTIN and month on its rows). The ISD GSTIN: its consolidated GSTR-6A (.csv)."><Select value={f.dkGstin} onChange={v => setF({ ...f, dkGstin: v, file: null })} options={[{ value: 'ALL', label: 'All Dorf Ketal GSTINs – consolidated GSTR-2B report' },
+          ...(setup.isd ?? []).map((g: any) => ({ value: g.gstin, label: `${g.gstin} · ${g.locations ?? 'ISD'} (ISD) – GSTR-6A` })),
+          ...setup.gstins.map((g: any) => ({ value: g.gstin, label: `${g.gstin} · ${g.locations}` }))]} /></Field>
+        {f.dkGstin === 'ALL' || isdPick ? <Field label="Month (return period)" hint={isdPick ? 'Read from each row of the GSTR-6A' : 'Read from the Return Period of each row'}><input value="From the file" disabled /></Field>
           : <Field label="Month (return period)" req hint="The GST portal file: its Read me must say the same month and GSTIN"><input type="month" value={f.period} onChange={e => setF({ ...f, period: e.target.value })} /></Field>}
-        <Field label="GSTR-2B Excel (.xlsx) as downloaded, or the ISD GSTIN's GSTR-6A (.csv)" req full><input type="file" accept=".xlsx,.csv" onChange={async e => { const x = e.target.files?.[0]; if (x) setF({ ...f, file: await fileToUpload(x) }); }} /></Field>
+        <Field label={isdPick ? 'Consolidated GSTR-6A of the ISD GSTIN (.csv)' : 'GSTR-2B Excel (.xlsx) as downloaded'} req full><input key={isdPick ? 'csv' : 'xlsx'} type="file" accept={isdPick ? '.csv' : '.xlsx'} onChange={async e => { const x = e.target.files?.[0]; if (x) setF({ ...f, file: await fileToUpload(x) }); }} /></Field>
       </div>
-      <button className="btn" style={{ marginTop: 10 }} disabled={busy || !f.dkGstin || (f.dkGstin !== 'ALL' && !f.period) || !f.file} onClick={upload}>{busy ? 'Reading…' : 'Upload and match'}</button>
+      <button className="btn" style={{ marginTop: 10 }} disabled={busy || !f.dkGstin || (f.dkGstin !== 'ALL' && !isdPick && !f.period) || !f.file} onClick={upload}>{busy ? 'Reading…' : 'Upload and match'}</button>
       {ups && <p className="hint small" style={{ marginTop: 8 }}>Months uploaded{f.dkGstin && f.dkGstin !== 'ALL' ? ` for ${f.dkGstin}` : ''}: {[...new Set(ups.filter(u => !f.dkGstin || f.dkGstin === 'ALL' || (u.gstins ?? []).includes(f.dkGstin)).flatMap(u => u.periods ?? []))].sort().join(', ') || 'none yet'}</p>}
       <p className="hint small">A document is kept once (Invoice Key): uploading a later report again adds only what is new or changed; an amendment replaces the document it amends.</p></div>}
     {!linking && tab === 'match' && (rows === null ? <p className="small">Loading…</p> : <>
