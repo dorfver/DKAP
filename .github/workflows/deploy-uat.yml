@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# v48c: never two deployments at the same time (a second push waits for the first)
+concurrency:
+  group: dkap-uat-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy to UAT Server
@@ -29,19 +34,25 @@ jobs:
         run: |
           docker compose -f /opt/dkap/deploy/docker-compose.yml config --quiet
 
-      - name: Build application
+      # v48c: build every image (portal app and customs reader), not only the app
+      - name: Build images
         run: |
-          docker compose -f /opt/dkap/deploy/docker-compose.yml build app
+          grep '"version"' /opt/dkap/repo/release.json
+          docker compose -f /opt/dkap/deploy/docker-compose.yml build
 
+      # v48c: whole stack - the database step (migrate) runs first and the app starts only if it succeeded;
+      # containers no longer in the compose file are removed
       - name: Deploy application
         run: |
-          docker compose -f /opt/dkap/deploy/docker-compose.yml up -d --no-deps app
+          docker compose -f /opt/dkap/deploy/docker-compose.yml up -d --remove-orphans
+          docker compose -f /opt/dkap/deploy/docker-compose.yml logs --tail 3 migrate
 
+      # v48c: /api/health must answer "ok":true (/health always answers 200 with the login page)
       - name: Health check
         run: |
-          for i in {1..12}; do
-            if curl -fsS http://127.0.0.1:8080/health; then
-              echo "Deployment successful!"
+          for i in {1..24}; do
+            if curl -fsS http://127.0.0.1:8080/api/health | grep -q '"ok":true'; then
+              echo "Portal healthy - deployment successful!"
               exit 0
             fi
             echo "Waiting for application..."
@@ -49,4 +60,6 @@ jobs:
           done
 
           echo "Deployment health check failed!"
+          docker compose -f /opt/dkap/deploy/docker-compose.yml ps
+          docker compose -f /opt/dkap/deploy/docker-compose.yml logs --tail 50 app migrate
           exit 1
