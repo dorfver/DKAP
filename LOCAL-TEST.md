@@ -626,6 +626,32 @@ Oracle first (EBS_TEST): **views v1.38** (`Queries\DK_AP_Portal_Oracle_Views_v1.
 7. Setting `oracle_all_ou_resp` (Masters › Settings, maker-checker): `{"enabled": true, "respKey": "DKCIPL_PAYABLES_MANAGER"}`. Switched off, or package older than 3.9, or the responsibility not assigned (Oracle answers ALL_OU_RESP_MISSING): the portal submits one request per OU as before. Invoice imports and validation always keep the per-OU responsibilities.
 
 
+## v48c – portal e-mail through Microsoft Graph; replies and bounces kept out of the Indexer (Mitesh 12-Dec 12:18 "finalized"; Decision Log 4.16)
+No Oracle change (package v3.9, views v1.38). Migration 059 runs by itself. Your PC keeps the test mailbox (`MAIL_LOG_ONLY=true`): nothing real is sent from the PC.
+1. Administration › Oracle connection › Invoice mailbox: the line "Portal e-mail: test mailbox only (MAIL_LOG_ONLY=true)". On UAT: "sent through Microsoft Graph as aptestho@dorfketal.com, a copy kept in its Sent Items".
+2. UAT server: `docker compose exec app node dist/src/mailCheck.js` → OK sign-in, OK Mail.Send present, OK sender mailbox reachable; with your address added → the test mail arrives, and its copy is in aptestho@'s Sent Items.
+3. UAT: bootstrap (first users) → `mail_outbox` shows both set-password mails **SENT**; the links work.
+4. UAT: sign in – the login code arrives from aptestho@dorfketal.com.
+5. UAT: reply to one portal mail from your Outlook (e.g. "RE: Your AP Portal login code") with any PDF attached; get a bounce with `docker compose exec app node dist/src/mailCheck.js nobody.test.12345@dorfketal.com` (a made-up address – the "Undeliverable" answer comes back to aptestho@); Invoice mailbox › Read now → both moved to Outlook folder **Portal replies**, shown as `To "Portal replies" – Reply to a portal mail` / `– Bounce …`; nothing new in the Indexer queue.
+6. UAT: a new mail with an invoice PDF (subject e.g. "Invoice 123") → Indexer queue as before (the "UAT intake test" mail of 12-Dec is the first one).
+7. A PO copy larger than 3 MB mailed to a supplier contact on mail_allow_to arrives with the PDF (upload session).
+8. Masters › Settings › mail_intake: `portalRepliesFolder` = "Portal replies"; set `secretExpires` to the secret's real expiry date.
+
+## v48b – Customs master: BOE and shipping bills (Mitesh 11-Dec 20:55 / 20:58; Decision Log 4.11 / 4.12)
+start-local.cmd builds and starts the new `customs-reader` service by itself (first time about 1 minute more).
+1. Admin › Invoices › Customs master › **Intake and backlog**: Reader **Running**.
+2. **Upload PDFs**: pick a few files from `EY_ITC_Reco\BOE_Inbox` and `Process Documents\EY_ITC_Reco_Handover\Shipping Bills` (up to 100). Within a minute they show under **Bills of entry** / **Shipping bills**; a file uploaded twice is counted under "already there".
+3. **Bills of entry**: search `EGSU2147682` (a container of BOE 3037693) → the BOE; open it: IGM 1205925, master BL EGLV091600396112, 15 containers, IGST ₹64,61,743, the PDF on the right. Search `IN95/2607005001` (supplier invoice) → the same BOE.
+4. Open BOE **8556345**: 21 licence / scrip debits (code RD), debit duty ₹462.40.
+5. **Shipping bills**: SB 9045538 (LEO 44/189, FOB ₹57,80,915.45, drawback ₹69,371, RoDTEP ₹40,466); SB 9413016 shows **First copy only** until its LEO copy is uploaded, then **Final** (both files listed under Copies received).
+6. Upload any other PDF (an invoice) → **Not readable** with the reason; Read again (Admin).
+7. **Download Excel** on each list.
+8. A clearing bill as a supplier with **Container no.** `EGSU2147682` on the line → as AP Finance open the bill: **Customs master** card with BOE 3037693 and checks A, B, D, E OK.
+9. Same supplier, second bill, same SAC, BE no. 3037693 → check **D Stop**; **Send to Oracle** asks for the reason; with a reason it goes (Audit trail INVOICE_CUSTOMS_CONFIRMED).
+10. A bill quoting BE no. `1234567` → check **A Warning**; upload that BOE later → the warning turns OK when the bill is opened again.
+11. As the supplier, open the bill: no customs rows.
+12. (With the Graph mailbox values in deploy\.env) send a test ICEGATE mail to the mailbox from noreply@icegate.gov.in – or let Mitesh's redirect rule do it on UAT: it does not reach the Indexer queue, it appears in the Customs master and the mail moves to `Customs processed`.
+
 ## v48a – sign-in, Users, masters, vendor onboarding, pre-loaded suppliers (Mitesh 09-Dec 23:07 "Finalized"; Decision Log 3.96 – 4.08)
 
 No Oracle change (package v3.9, views v1.38). Migration 057 runs by itself. Full test list: `Claude outputs\DK_AP_Portal_R1_Test_Cases_v2.xlsx`.

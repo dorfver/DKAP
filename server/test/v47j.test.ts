@@ -26,7 +26,7 @@ describe('v47j UAT mail list for the bootstrap users (3.82)', () => {
     await pool.query(`DELETE FROM mail_outbox`); await pool.query(`UPDATE setting SET value='[]' WHERE key='mail_allow_to'`);
     expect((await pool.query(`SELECT count(*)::int n FROM app_user`)).rows[0].n).toBe(0);   // a new server
     const out = execFileSync('npx', ['tsx', 'src/bootstrap.ts', 'first.admin@dorfketal.com', 'First Admin', 'second.admin@dorfketal.com', 'Second Admin'],
-      { env: { ...process.env, APP_ENV: 'uat', ADMIN_WITH_FINANCE: 'true', MAIL_LOG_ONLY: 'false', SMTP_HOST: '' }, encoding: 'utf8' });
+      { env: { ...process.env, APP_ENV: 'uat', ADMIN_WITH_FINANCE: 'true', MAIL_LOG_ONLY: 'false', GRAPH_CLIENT_SECRET: '' }, encoding: 'utf8' });
     expect(out).toMatch(/Added to the UAT mail list \(mail_allow_to\): first\.admin@dorfketal\.com, second\.admin@dorfketal\.com/);
     expect((await pool.query(`SELECT value FROM setting WHERE key='mail_allow_to'`)).rows[0].value).toEqual(['first.admin@dorfketal.com', 'second.admin@dorfketal.com']);
     const mails = (await pool.query(`SELECT to_address, status FROM mail_outbox ORDER BY id`)).rows;

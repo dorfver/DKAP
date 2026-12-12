@@ -124,7 +124,7 @@ describe('3.41: UAT mail allow-list and the invoice mailbox', () => {
       throw new Error('unexpected ' + url);
     }) as any;
     const r1 = await intakeRun(pool, f);
-    expect(r1).toEqual({ mails: 2, items: 1, skipped: 0 });
+    expect(r1).toEqual({ mails: 2, items: 1, skipped: 0, customs: 0, replies: 0 });   // v48b: customs counter, v48c: replies counter
     expect(moved).toEqual(['m1>F-Processed', 'm2>F-Not an invoice']);
     const item = (await pool.query(`SELECT i.ref, i.source, i.mail_from, i.created_by, r.file_name FROM index_item i JOIN doc_reading r ON r.id=i.reading_id WHERE i.intake_id IS NOT NULL ORDER BY i.id DESC LIMIT 1`)).rows[0];
     expect(item).toMatchObject({ source: 'EMAIL', mail_from: 'bills@wowtruck.example', created_by: null, file_name: 'WT1.pdf' });

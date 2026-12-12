@@ -12,6 +12,7 @@ import { chargeAccount, lineChecks, versionIds } from '../lib/agreements.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { pool, settingNum, tx, type Q } from '../db.js';
+import { customsForInvoice, customsSendGate } from '../lib/customs.js';
 import { audit } from '../lib/audit.js';
 import { sendMail } from '../lib/mail.js';
 import { hasRole, requireUser } from '../lib/auth.js';
@@ -123,7 +124,7 @@ async function canSee(req: FastifyRequest, inv: any) {
 /** v47i (3.79 point 6): suppliers see nothing internal - no lane rates, no routing (approvers), no agreement note, no TDS review.
  *  PO match rows stay: the supplier sees its own PO / GRN match. */
 export const supplierChecks = (cs: Check[]) => cs.filter(x => !/lane rate$/.test(String(x.check)) && x.area !== 'Routing'
-  && x.check !== 'Agreement / rate card' && !(x.area === 'TDS' && x.owner === 'Finance'));
+  && x.check !== 'Agreement / rate card' && !(x.area === 'TDS' && x.owner === 'Finance') && x.area !== 'Customs');   // v48b: customs checks are internal
 
 async function invoiceView(db: Q, id: number, forSupplier = false) {
   const i = (await db.query(`SELECT i.*, c.legal_name, c.supplier_number, c.vendor_id, c.pan AS sup_pan, to_char(i.invoice_date, 'YYYY-MM-DD') AS inv_date_s, r.full_name AS requester, s.gstin AS sup_gstin, s.state_code AS sup_state, s.reg_type,
@@ -213,6 +214,13 @@ async function invoiceView(db: Q, id: number, forSupplier = false) {
   const ldAgainst = i.kind === 'LD' ? { mode: i.ld_mode, invoiceId: i.against_invoice_id ? Number(i.against_invoice_id) : null, oracleInvoiceId: i.against_oracle_invoice_id ? Number(i.against_oracle_invoice_id) : null,
     invoiceNum: i.orig_invoice_num, invoiceDate: i.orig_invoice_date } : null;
   Object.assign(base, { ldMemos, ldAgainst, pendingWith: pendingNow });
+  // v48b (Decision Log 4.12, checks A-E): the BOE / shipping bills this bill's references point to, Dorf Ketal users only
+  if (i.kind === 'NONPO') {
+    const cu = await customsForInvoice(db, id).catch((e: any) => ({ applies: true, docs: [], links: [], unmatched: [], stops: [],
+      checks: [{ area: 'Customs', check: 'Customs master', result: 'WARN', owner: 'Finance', message: `Not checked now: ${String(e.message).slice(0, 120)}` } as Check] }));
+    Object.assign(base, { customs: cu.applies ? cu : null });
+    if (cu.checks.length) (base as any).checks = [...((base as any).checks ?? []), ...cu.checks];
+  }
   const sites = (await db.query(`SELECT o.vendor_site_id, o.site_code, o.tds_section, o.tds_name FROM supplier_oracle_site o
                                   WHERE o.case_id=$1 AND o.org_id=$2 AND o.vendor_site_id IS NOT NULL ORDER BY (o.gst_site_id = $3) DESC, o.id`, [i.case_id, i.org_id, i.sup_gst_site_id])).rows;
   const emp = i.requester_id ? (await db.query(`SELECT e.* FROM app_user u JOIN employee e ON e.code=u.employee_code WHERE u.id=$1`, [i.requester_id])).rows[0] : null;
@@ -1152,6 +1160,11 @@ export default async function invoiceRoutes(app: FastifyInstance) {
         if (note.length < 5) return reply.code(400).send({ error: `TDS: the service looks like ${hint.join(' / ')}, the Oracle site carries ${site.tds_section}. Pick the right site, or confirm the site's section with a reason (Accounting & tax › TDS)`, tdsConfirmNeeded: true });
         await audit(pool, { actorId: me(req), action: 'INVOICE_TDS_CONFIRMED', entity: 'invoice', entityKey: String(id), newValue: { siteSection: site.tds_section, looksLike: hint, reason: note }, ip: req.ip });
       }
+    }
+    // v48b (Decision Log 4.12): a customs Stop (B other company's document, D possible duplicate) needs AP's reason (logged)
+    if (inv.kind === 'NONPO') {
+      const stop = await customsSendGate(pool, id, (req.body as any)?.customsConfirm, me(req), req.ip);
+      if (stop) return reply.code(400).send({ error: stop, customsConfirmNeeded: true });
     }
     const issues = await readiness(pool, { ...inv, reviewed_by: me(req) });
     if (issues.length) return reply.code(400).send({ error: `Not ready for Oracle: ${issues.join('; ')}` });

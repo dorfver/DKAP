@@ -8,6 +8,7 @@ import { DataTable, type Col } from '../components/DataTable';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, has, type Me, ouName, showIds, todayIst, daysFromToday } from '../api';
 import { V47BillCards } from './V47';
+import { CustomsCard } from './Customs';
 import { type Check, CheckTable, Field, HistoryCard, Pill, RefreshButton, SearchPanel, Select, fileToUpload, fmtD, pillKind, worst } from '../components/Ui';
 import { Combo, loadLov } from '../components/Lov';
 import { BillFacts, DocsCard, LateGstCard, LdOnBill, PaymentsCard, QueriesCard, TdsCard } from './NonPO';
@@ -836,7 +837,8 @@ function BillReview({ id, me, mode, back, from, nextUp, openNext, onDecided }: {
   nextUp?: (curId: number) => { id: number; left: number; label: string } | null; openNext?: (id: number) => void; onDecided?: (id: number) => void }) {
   // v47i (3.78 / 3.79 point 4): after an approver's decision, "Next for approval" - opened with a click, never by itself
   const [decided, setDecided] = useState(false);
-  const [tdsConfirm, setTdsConfirm] = useState('');   // v47i (3.79 point 9): AP's reason when the site's TDS section does not fit the service
+  const [tdsConfirm, setTdsConfirm] = useState('');
+  const [customsConfirm, setCustomsConfirm] = useState('');   // v48b (4.12): AP's reason to send a bill with a customs Stop (B / D)   // v47i (3.79 point 9): AP's reason when the site's TDS section does not fit the service
   const [v, setV] = useState<any>(null);
   // v47i (3.78 point 8): a status that changed on Refresh is highlighted for a moment
   const prevStatus = useRef<string | null>(null); const [flash, setFlash] = useState(false);
@@ -889,7 +891,7 @@ function BillReview({ id, me, mode, back, from, nextUp, openNext, onDecided }: {
   else if (t === 'match') body = <PoMatchTab id={id} v={v} me={me} onChanged={load} />;
   else if (t === 'acct' && isPo) body = <PoAccounting v={v} />;
   else if (t === 'det') body = <><ChainCard v={v} me={me} canReassign={mode === 'finance' && has(me, 'AP_FINANCE') && v.status === 'PENDING_APPROVAL' && v.kind !== 'LD'} onDone={load} /><LinesCard v={v} laneEdit={mode === 'finance' && has(me, 'AP_FINANCE') && !!v.agreementId && !['IN_ORACLE', 'PAID', 'PART_PAID', 'REJECTED', 'CANCELLED'].includes(v.status)} onSaved={load} />
-    <PaymentsCard v={v} />{mode === 'finance' && <V47BillCards id={id} v={v} me={me} onChanged={load} />}<QueriesCard v={v} me={me} onDone={() => load()} />{mode === 'finance' && <LdOnBill v={v} me={me} onDone={() => load()} />}
+    <PaymentsCard v={v} />{mode === 'finance' && <V47BillCards id={id} v={v} me={me} onChanged={load} />}{mode === 'finance' && <CustomsCard v={v} confirm={v.status === 'AP_REVIEW' ? { value: customsConfirm, set: setCustomsConfirm } : undefined} />}<QueriesCard v={v} me={me} onDone={() => load()} />{mode === 'finance' && <LdOnBill v={v} me={me} onDone={() => load()} />}
     {v.irn && <div className="card"><h3>E-invoice</h3><p className="mono small">{v.irn}</p><p className="hint">QR signature check follows with the IRP service (Decision Log 2.83); the GSTR-2B result is in the GSTR-2B card above.</p></div>}</>;
   else if (t === 'doc') body = <><DocsCard v={v} url={`/api/invoices/${id}/docs`} onAdded={() => load()} required={v.requiredDocs} />
     {v.docs?.length ? <Viewer src={`/api/invoices/docs/${v.docs[0].id}`} mime={v.docs[0].mime} name={v.docs[0].file_name} /> : <div className="card empty">No invoice copy (raised by Dorf Ketal).</div>}</>;
@@ -961,9 +963,9 @@ function BillReview({ id, me, mode, back, from, nextUp, openNext, onDecided }: {
         {isPo && <PoDecision v={v} can={poDecide} busy={busy} note={note} setNote={setNote} act={act} />}
         {ap && v.status === 'ROUTING_FIX' && <RoutingFix v={v} onDone={(r, m) => { if (r) setV(r); setMsg({ t: 'ok', s: m }); load(); }} onErr={e => setMsg({ t: 'err', s: e })} />}
         {canCode && <>
-          {v.status === 'AP_REVIEW' && <button className="btn wide" disabled={busy || v.chain?.some((c: any) => c.status === 'APPROVED' && c.userId === me.id)} onClick={async () => { if (await saveCoding()) act('send', { tdsConfirm: tdsConfirm || undefined }, v.kind === 'ADVANCE' ? 'Sent to Oracle: the import and validation run now; this page shows the result.' : 'Queued for Oracle: it goes with the next batch of this OU (one import and one validation every 15 minutes).'); }}>Send to Oracle</button>}
+          {v.status === 'AP_REVIEW' && <button className="btn wide" disabled={busy || v.chain?.some((c: any) => c.status === 'APPROVED' && c.userId === me.id)} onClick={async () => { if (await saveCoding()) act('send', { tdsConfirm: tdsConfirm || undefined, customsConfirm: customsConfirm || undefined }, v.kind === 'ADVANCE' ? 'Sent to Oracle: the import and validation run now; this page shows the result.' : 'Queued for Oracle: it goes with the next batch of this OU (one import and one validation every 15 minutes).'); }}>Send to Oracle</button>}
           {/* v46e point 18: urgent bills skip the batch */}
-          {v.status === 'AP_REVIEW' && v.kind !== 'ADVANCE' && <button className="btn ghost wide" disabled={busy || v.chain?.some((c: any) => c.status === 'APPROVED' && c.userId === me.id)} title="Urgent: import and validate this bill on its own now, without waiting for the batch" onClick={async () => { if (await saveCoding()) act('send', { now: true, tdsConfirm: tdsConfirm || undefined }, 'Sent to Oracle now: the import and validation run now; this page shows the result.'); }}>Send now (urgent)</button>}
+          {v.status === 'AP_REVIEW' && v.kind !== 'ADVANCE' && <button className="btn ghost wide" disabled={busy || v.chain?.some((c: any) => c.status === 'APPROVED' && c.userId === me.id)} title="Urgent: import and validate this bill on its own now, without waiting for the batch" onClick={async () => { if (await saveCoding()) act('send', { now: true, tdsConfirm: tdsConfirm || undefined, customsConfirm: customsConfirm || undefined }, 'Sent to Oracle now: the import and validation run now; this page shows the result.'); }}>Send now (urgent)</button>}
           {v.status === 'ORACLE_ERROR' && <button className="btn wide" disabled={busy} onClick={async () => { if (await saveCoding()) act('retry', {}, 'Retry started'); }}>Save and retry</button>}
           <button className="btn ghost wide" disabled={busy} onClick={saveCoding}>Save accounting</button>
           {v.chain?.some((c: any) => c.status === 'APPROVED' && c.userId === me.id) && <p className="small" style={{ color: 'var(--fail)' }}>You approved this invoice: another AP Finance user sends it to Oracle.</p>}

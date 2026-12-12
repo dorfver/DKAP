@@ -12,22 +12,19 @@ export const config = {
   baseUrl: env('BASE_URL', 'http://localhost:8080'), // used in e-mailed links
   databaseUrl: env('DATABASE_URL', 'postgres://postgres@localhost:5432/dkap'),
   cookieSecure: env('COOKIE_SECURE', 'false') === 'true',
-  smtp: {
-    host: process.env.SMTP_HOST ?? '',
-    port: Number(process.env.SMTP_PORT ?? '25'),
-    user: process.env.SMTP_USER ?? '',
-    pass: process.env.SMTP_PASS ?? '',
-    from: process.env.SMTP_FROM ?? 'ap.portal@dorfketal.com',
-    // v46i (3.41 pt 1): encryption with the relay - off (plain, port 25 relay without TLS), try (STARTTLS when offered,
-    // certificate not checked: internal relays often have an internal certificate), verify (STARTTLS required, certificate checked)
-    tls: (['off', 'try', 'verify'].includes(String(process.env.SMTP_TLS ?? 'try').toLowerCase()) ? String(process.env.SMTP_TLS ?? 'try').toLowerCase() : 'try') as 'off' | 'try' | 'verify',
+  // v48c (Decision Log 4.16, Mitesh 12-Dec-2026 12:18 "finalized"): every portal e-mail is sent through Microsoft Graph
+  // (sendMail) as MAIL_FROM with the same app registration as the invoice mailbox (GRAPH_*). SMTP is gone: IT ends the
+  // relay in Jan-2027. Empty MAIL_FROM = the invoice mailbox (UAT: aptestho@dorfketal.com). A copy stays in its Sent Items.
+  mail: {
+    from: (process.env.MAIL_FROM || process.env.INTAKE_MAILBOX || '').trim(),
   },
-  // v46i (3.41 pt 4): invoice mailbox read through Microsoft Graph (app registration with Mail.ReadWrite on that mailbox only)
+  // v46i (3.41 pt 4): invoice mailbox read through Microsoft Graph (app registration with Mail.ReadWrite on that mailbox);
+  // v48c (4.16): the same app also sends the portal's e-mail (Mail.Send, limited by IT to that mailbox)
   graph: {
     tenantId: process.env.GRAPH_TENANT_ID ?? '',
     clientId: process.env.GRAPH_CLIENT_ID ?? '',
     clientSecret: process.env.GRAPH_CLIENT_SECRET ?? '',
-    mailbox: process.env.INTAKE_MAILBOX ?? '',
+    mailbox: (process.env.INTAKE_MAILBOX ?? '').trim(),
   },
   // requests per minute per IP on login, code, set-password and forgot-password
   authRateMax: Number(env('AUTH_RATE_MAX', '10')),

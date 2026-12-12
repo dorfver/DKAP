@@ -172,6 +172,25 @@ const intakeJob = async () => {
 };
 setInterval(intakeJob, 60_000).unref();
 
+// v48b (Decision Log 4.12): customs master - ICEGATE PDFs waiting are sent to the customs reader (container customs-reader),
+// and a backlog run started by the Admin reads one page of the backlog folder each minute. One server at a time (advisory lock).
+let customsBusy = false;
+const customsJob = async () => {
+  if (customsBusy) return; customsBusy = true;
+  const c = await pool.connect();
+  try {
+    if (!(await c.query('SELECT pg_try_advisory_lock(7310150) AS ok')).rows[0].ok) return;
+    try {
+      const { customsReadTick } = await import('./lib/customs.js');
+      const { backlogTick } = await import('./lib/customsBacklog.js');
+      const b = await backlogTick(pool).catch(e => { app.log.error(e, 'customs backlog failed'); return 0; });
+      const n = await customsReadTick(pool, 40);
+      if (b || n) app.log.info(`customs master: ${b} backlog mail(s), ${n} BOE / shipping bill copies read`);
+    } finally { await c.query('SELECT pg_advisory_unlock(7310150)'); }
+  } catch (e) { app.log.error(e, 'customs master failed'); } finally { c.release(); customsBusy = false; }
+};
+setInterval(customsJob, 60_000).unref();
+
 // v45 ITGC A1: seal new audit rows onto the hash chain every 20 seconds (one server at a time inside the database)
 const sealJob = async () => { try { await pool.query('SELECT seal_audit()'); } catch (e) { app.log.error(e, 'audit sealing failed'); } };
 setInterval(sealJob, 20_000).unref();

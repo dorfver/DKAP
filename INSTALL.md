@@ -9,7 +9,7 @@ Release 1 contains sign-in (user ID + password + e-mailed code), users and roles
 |---|---|
 | Linux server (UAT) | Docker Engine 24+ with the compose plugin; outbound access to Docker Hub, or the two images loaded from file (section 6) |
 | Web address | `https://<uat address>` with a TLS certificate on a reverse proxy (nginx / Apache / load balancer) forwarding to `127.0.0.1:8080` |
-| SMTP relay | host and port; user and password only if the relay needs them; sender `ap.portal@dorfketal.com` allowed |
+| E-mail (v48c) | Microsoft Graph app registration (tenant ID, client ID, client secret + expiry) with **Mail.ReadWrite** and **Mail.Send** (application, admin consent), limited to the portal mailbox by an Exchange application access policy; the portal mailbox (UAT `aptestho@dorfketal.com`). No SMTP relay. Outbound HTTPS 443 to login.microsoftonline.com, graph.microsoft.com, outlook.office.com |
 | Backups | daily copy of the `dkap_pg` volume or a `pg_dump` (section 5) |
 
 The portal database is PostgreSQL 16, which runs in its own container on the same server (IT, 18-Nov). If IT prefers a separate database server, set `DATABASE_URL` to it and remove the `db` service.
@@ -17,7 +17,7 @@ The portal database is PostgreSQL 16, which runs in its own container on the sam
 ## 2. First install
 ```bash
 unzip DK_AP_Portal_R1.zip -d /opt/dkap && cd /opt/dkap/deploy
-cp .env.example .env && chmod 600 .env      # fill BASE_URL, DB_PASSWORD, SMTP_*; UAT keeps ADMIN_WITH_FINANCE=true (APP_DB_PASSWORD, PG_LOG_DIR: empty until go-live)
+cp .env.example .env && chmod 600 .env      # fill BASE_URL, DB_PASSWORD, GRAPH_*, MAIL_FROM; UAT keeps ADMIN_WITH_FINANCE=true (APP_DB_PASSWORD, PG_LOG_DIR: empty until go-live)
 docker compose build                         # builds dkap-portal:r1 and dkap-db:16-pgaudit
 docker compose up -d                         # db, then migrate (database changes), then app
 docker compose logs -f app                   # wait for "Server listening"
@@ -115,6 +115,7 @@ A failed run is shown on that page with the Oracle error and is retried at the n
 - v47i (Decision Log 3.78 / 3.79, Mitesh 08-Dec 18:09): Submit time limits and mail after the save, Pending with, Next for approval, Sending to Oracle card, Agreement row, TDS of the site with AP confirmation, Refresh feedback, update note since last seen, version line in the left menu. **No migration**, no .env change, **no package change** (npm ci stays cached), Oracle unchanged (package v3.8, views v1.37). The mail relay now times out after 15 s / 30 s instead of 2 / 10 minutes. Install v47i directly (it contains v47 – v47h).
 - v47j (Decision Log 3.82, Mitesh 08-Dec 20:39): outside PROD the bootstrap command adds the bootstrap users to `mail_allow_to` before it e-mails their set-password links (printed: "Added to the UAT mail list …"; audit MAIL_ALLOW_ADDED). In PROD the list is not used and nothing is added. No migration, no .env change, no package change. Install v47j directly (it contains v47 – v47i).
 - v48 (Decision Log 3.83 – 3.90, Mitesh 08-Dec 23:47): PO page **Revisions** tab (every approved revision and what changed) and **one** Supplier Sites / Contacts import for all OUs of a supplier. Migration **056_v48.sql** (runs by itself: table po_rev_cache, setting `oracle_all_ou_resp` = DKCIPL_PAYABLES_MANAGER). **Oracle:** views **v1.38** (`Queries\DK_AP_Portal_Oracle_Views_v1.38.sql`: V57 – V59 on the PO archive, READ-ONLY; VA64 – VA67 → V138_VALIDATION.xlsx) and package **v3.9** (`Queries\DK_AP_Portal_Supplier_Pkg_v3.9.sql`: PK14, PART 1, I0, PK15 → PKG39_VALIDATION.xlsx). Without them the Revisions tab shows a message and supplier imports run per OU as before. No .env change, no new outbound address, no package.json change. Install v48 directly (it contains v47 – v47j).
+- v48b (Decision Log 4.11 / 4.12, Mitesh 11-Dec 20:55 / 20:58): Customs master – ICEGATE Bill of Entry and Shipping Bill copies read from the invoice mailbox, checks A–E on clearing / freight / transport / CFS bills. Migration **058_v48b.sql** (runs by itself: tables customs_doc, customs_file, customs_ref, invoice_customs_link, customs_backlog_run; settings customs_master and customs_unit_ports; mail_intake status CUSTOMS). **One new service in the compose file: `customs-reader`** (folder customs-reader/ of the zip, Python 3.12 + pypdf 7.1.1; internal only – no port published; about 100–300 MB of memory; its image runs the reader's own test at build). The app gets `CUSTOMS_READER_URL: http://customs-reader:8090` in the compose file – **no .env change**. Oracle unchanged (package v3.9, views v1.38). See section 3f.
 - v48a (Decision Log 3.96 – 4.08, Mitesh 09-Dec 23:07 "Finalized"): sign-in starts on Home with clean lists, Users View and role removals approved by a second Admin, SoD warnings, Department ↔ cost centre master, every supplier invitation approved by a second Finance user, Where it is now, ISD GSTIN for GSTR-6A, Pre-loaded suppliers tab (hourly, last transaction date). Migration **057_v48a.sql** (runs by itself: role_grant removal columns, table department_cost_centre, supplier_case.preload_id, table preload_snapshot). **No .env change, no package change, Oracle unchanged** (package v3.9, views v1.38; the last transaction date reads view V01 XXDK_AP_PORTAL_INV_V, already granted). Install v48a directly (it contains v48). Local PCs: the new restore-local.cmd replaces the old one (it is in the zip).
 - v47 (Decision Log 3.46–3.56, 3.58): migration 051 runs by itself. **Oracle:** package **v3.6** (`Queries\DK_AP_Portal_Supplier_Pkg_v3.6.sql`: PK7 first, then spec + body as APPS; I0, PK8, PK9; then the EBS_TEST comparison AP1–AP4 – new `apply_prepay`) and views **v1.37** (`Queries\DK_AP_Portal_Oracle_Views_v1.37.sql`: V54 payment schedules, V55 prepayment applications, V56 open prepayments; VA60–VA63 as XXDK_PORTAL). Without v3.6 an advance becomes an "Apply in Oracle" task; without v1.37 the GST hold read-back, the advance list on a bill and the application read-back stay empty. No new .env setting. New settings (Masters › Settings): `advance_control`, `gstr2b`, `recon`. New roles to grant (two Admins): **Tax team (GST)** for the 2B upload, **AVP / VP Finance**, **Auditor** (only with Valid until). Masters › **Stores contacts** to fill per OU / location.
 - v46j: migration 050 (index_item.supplier_by); two npm packages for e-mail files (mailparser, @kenjiuno/msgreader) are fetched while building from registry.npmjs.org as before. No Oracle change (package v3.5, views v1.36a). No new .env setting.
@@ -123,6 +124,37 @@ A failed run is shown on that page with the Oracle error and is retried at the n
 - v46d: pre-check **DK_AP_v46d_PO_Address_PreCheck_v1.0.sql**, then views **v1.34** (PART v1.34: V48 PO_PARTY_V, V49 LOCATION_V; VA50–VA51 as XXDK_PORTAL). Migration 043 runs by itself. PO copies: a print already submitted is collected every minute; the bill read-back and the copies run separately.
 - v46b: views **v1.33** (PART v1.33 only, then VA45–VA49 as XXDK_PORTAL), package **v3.2** (REFERENCE_1 / 2 left empty), setting po_contacts.qc per OU. Migration 042 runs by itself.
 - v46a: views **v1.32** (Queries\DK_AP_Portal_Oracle_Views_v1.32.sql: PC37–PC40, PART v1.32 – V09 / V10 re-created, V40–V44 new – then VA40–VA44 as XXDK_PORTAL). Setting `po_attachment_supplier_categories` (default `["To Supplier"]`). Migration 041 runs by itself at start-up.
+
+## 3f. Customs master (v48b, Decision Log 4.11 / 4.12)
+1. **Compose file.** The release's `deploy/docker-compose.yml` already has the `customs-reader` service and the app's `CUSTOMS_READER_URL`. On a server that uses its own compose file (UAT: `/opt/dkap/deploy/docker-compose.yml`, build context `../repo`), add the same block before `app:` and the line under the app's `environment:`:
+   ```yaml
+     customs-reader:
+       image: dkap-customs-reader:${RELEASE:-r1}
+       build: { context: ../repo/customs-reader }      # release file: ../customs-reader
+       restart: unless-stopped
+       mem_limit: 768m
+   ```
+   ```yaml
+         CUSTOMS_READER_URL: http://customs-reader:8090
+   ```
+   and add `customs-reader: { condition: service_started }` to the app's `depends_on`.
+2. **Start everything** – not only the app: `docker compose up -d --build` (a deployment that runs `up -d --no-deps app` does not start the reader).
+3. **Check:** `docker compose ps` shows `customs-reader` running (healthy after about 30 s); `docker compose logs customs-reader` shows `customs-reader 1.0 (v48b, pypdf 7.1.1) listening on 8090`. In the portal: Invoices › Customs master › Intake and backlog (Admin) → Reader **Running**.
+4. **Memory:** `free -h` on the server – the reader needs about 300–500 MB free (limit 768 MB).
+5. **Mailbox:** nothing new. ICEGATE mails in the invoice mailbox (INTAKE_MAILBOX) are recognised by sender and subject (Masters › Settings › customs_master) and moved to the folder `Customs processed`. UAT: Mitesh's Outlook rule redirects them to aptestho@dorfketal.com – switch it on after this step.
+6. **Past copies (once):** copy the past ICEGATE mails into a folder `ICEGATE backlog` of the same mailbox (not the Inbox), then Admin › Customs master › Intake and backlog › Start reading the folder. PDFs on disk can be uploaded there instead (100 at a time).
+7. **Ports per unit (check E, optional):** Masters › Settings › customs_unit_ports, e.g. `{"722": ["INNSA1","INBOM4"], "1801": ["INAJM6","INMUN1"]}`. Empty = only the dates are checked.
+
+## 3g. Portal e-mail through Microsoft Graph (v48c, Decision Log 4.16)
+From v48c every portal e-mail (login codes, set-password links, notices) is sent through Microsoft Graph as `MAIL_FROM` with the same
+app registration as the invoice mailbox. There is no SMTP setting any more (IT ends the relay in Jan-2027).
+1. **`.env`:** remove the `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `SMTP_TLS` lines; add `MAIL_FROM=aptestho@dorfketal.com` (UAT; PROD: the PROD portal mailbox). `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET`, `INTAKE_MAILBOX` stay as they are. `MAIL_LOG_ONLY=false`.
+2. **Compose file:** in the app's `environment:` remove the six `SMTP_*` lines and add `MAIL_FROM: ${MAIL_FROM:-}` (the release file already has it).
+3. **Check (sends nothing):** `docker compose exec app node dist/src/mailCheck.js` → `OK Microsoft sign-in`, `OK Mail.Send present`, `OK sender mailbox reachable`.
+4. **Test mail:** `docker compose exec app node dist/src/mailCheck.js <your e-mail>` → arrives in your Inbox; the copy is in Sent Items of the portal mailbox.
+5. **Replies and bounces:** the portal mailbox now also receives replies to portal mails, out-of-office answers and bounces. The intake moves them to the folder `Portal replies` (created by itself) – they never reach the Indexer. A new mail with an invoice is read as before.
+6. **One reader per mailbox:** only one portal (UAT *or* a local PC) may read the same mailbox; on a PC keep `INTAKE_MAILBOX` empty in `deploy\.env` while UAT reads it.
+7. **Secret expiry:** Masters › Settings › `mail_intake` › `secretExpires` = the secret's expiry date, even when intake is off: the same secret sends every portal e-mail; Admin is warned 30 days before (Administration › Oracle connection › Invoice mailbox).
 
 ## 4. Reverse proxy (example, nginx)
 ```nginx
@@ -150,7 +182,7 @@ RELEASE=r<n> docker compose build && RELEASE=r<n> docker compose up -d
 Database changes are applied once at start (table `schema_migration`). To roll back, start the previous image tag and restore the backup taken before the upgrade.
 
 Without internet on the server (no access to Docker Hub and the npm registry), build on a machine that has it – Mitesh's PC already has Docker Desktop – then copy the images across:
-`docker save dkap-portal:r1 dkap-db:16-pgaudit | gzip > dkap_r1_images.tar.gz`, then on the server run `docker load < dkap_r1_images.tar.gz`.
+`docker save dkap-portal:r1 dkap-db:16-pgaudit dkap-customs-reader:r1 | gzip > dkap_r1_images.tar.gz` (v48b: the reader image too), then on the server run `docker load < dkap_r1_images.tar.gz`.
 
 ## 7. Security settings in this release (TSD s.4, D36)
 - Password: at least 12 characters, three character kinds, not the user ID, not one of the last 5; changed every 90 days.
@@ -162,6 +194,7 @@ Without internet on the server (no access to Docker Hub and the npm registry), b
 - Every record carries one reference: two letters + 8 digits (IN bills and notes, SP supplier registrations, BC bank changes, DC documents, …). Older numbers stay searchable as the former reference and are what Oracle already holds.
 - The values are settings in the portal (Masters › Settings), changed with second-user approval.
 - Login codes and links are never stored in the mail log when real e-mail is on (`MAIL_LOG_ONLY=false`).
+- v48c: e-mail leaves through Microsoft Graph over HTTPS (TLS) with the app's client secret; the app is limited by IT to the portal mailbox. A copy of every portal mail stays in that mailbox's Sent Items.
 
 ## 8. For developers
 ```bash

@@ -25,6 +25,7 @@ import { AiService, IndexerQueue } from './pages/Indexer';
 import { AboutModal, EnvLabel, UpdateNote, VersionLine, useAbout } from './components/About';
 import { AdvanceAgeing, Colours, Gstr2b, Recon } from './pages/V47';
 import { ApprovalSetup, SupplierPreload } from './pages/V47g';
+import { CustomsMaster } from './pages/Customs';
 import { AgreementChase, Agreements } from './pages/Agreements';
 import { AdvanceLedger, AdvanceRequests, CompanyDocuments, LdMemos, MyAdvances, NewAdvance, OutOfOffice, Provision, QuestionsToMe, SupplierAdvances, SupplierPayments } from './pages/NonPO';
 
@@ -80,6 +81,7 @@ const PAGES: Page[] = [
   { id: 'msme', label: 'MSME 45-day tracking', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'gstr2b', label: 'GSTR-2B match', group: 'Invoices', roles: ['GST_TAX', 'AP_FINANCE', 'AP_MANAGER', 'CFO'] },   // v47 (D19)
   { id: 'prov', label: 'Month-end provision', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
+  { id: 'customs', label: 'Customs master', group: 'Invoices', roles: ['AP_FINANCE', 'AP_MANAGER', 'GST_TAX', 'ADMIN', 'AUDITOR'] },   // v48b (Decision Log 4.12)
   { id: 'approvals', label: 'Waiting for approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN'] },
   { id: 'users', label: 'Users and roles', group: 'Administration', roles: ['ADMIN'] },
   ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact', 'department_cost_centre'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
@@ -256,6 +258,7 @@ export function App() {
       {cur.id === 'colours' && <Colours me={me} onChange={setTheme} />}
       {cur.id === 'apsetup' && <ApprovalSetup />}
       {cur.id === 'preload' && <SupplierPreload meId={me.id} />}
+      {cur.id === 'customs' && <CustomsMaster me={me} />}
       {cur.id === 'recon' && <Recon canExplain={!me.readOnly && me.roles.some(r => r.role === 'AP_MANAGER' || r.role === 'ADMIN')} />}
       {cur.id === 'advage' && <AdvanceAgeing me={me} />}
       {cur.id === 'home' && (sup ? <SupplierHome go={go} /> : <Home me={me} pending={pending} go={go} />)}

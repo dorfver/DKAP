@@ -163,20 +163,23 @@ function MailIntakeCard({ admin }: { admin: boolean }) {
   useEffect(() => { load(); }, []);
   if (!m) return msg ? <div className="msg err">{msg}</div> : null;
   const t = (x: string | null) => x ? new Date(x).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
-  const ST: Record<string, string> = { DONE: 'To the Indexer queue', NOT_INVOICE: 'No invoice attached', FAILED: 'Could not be read' };
+  const ST: Record<string, string> = { DONE: 'To the Indexer queue', NOT_INVOICE: 'No invoice attached', FAILED: 'Could not be read', CUSTOMS: 'Customs master',
+    PORTAL_REPLY: `To "${m.portalRepliesFolder ?? 'Portal replies'}"` };   // v48c (4.16 point 9)
   return <div className={`card${m.secretWarning ? ' warnbox' : ''}`} style={{ marginBottom: 12 }}>
     <div className="sec-title"><h3>Invoice mailbox</h3>
       {admin && m.configured && <button className="btn sm ghost" disabled={busy} onClick={async () => { setBusy(true); setMsg('');
-        try { const r = await api<any>('/api/mail-intake/run', {}); setMsg(`${r.mails} mail(s) read, ${r.items} invoice file(s) added to the Indexer queue.`); load(); }
+        try { const r = await api<any>('/api/mail-intake/run', {}); setMsg(`${r.mails} mail(s) read, ${r.items} invoice file(s) added to the Indexer queue${r.replies ? `, ${r.replies} reply / bounce mail(s) moved to "${m.portalRepliesFolder ?? 'Portal replies'}"` : ''}.`); load(); }
         catch (e) { setMsg((e as Error).message); } finally { setBusy(false); } }}>{busy ? 'Reading…' : 'Read now'}</button>}</div>
     {msg && <div className="msg info">{msg}</div>}
     {!m.configured ? <p className="hint small">Not set up on this server: IT puts GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_SECRET and INTAKE_MAILBOX in the settings file.</p>
       : <p className="hint small"><b>{m.mailbox}</b> · {m.enabled ? `read every ${m.everyMinutes} minutes` : 'switched off (Masters › Settings › mail_intake, enabled)'}.
-        Each PDF / image attachment goes to the Indexer queue; the mail is moved to "Processed" or "Not an invoice".</p>}
-    {m.secretWarning && <div className="msg warn">The mailbox access key (client secret) expires on {m.secretExpires} ({m.secretDaysLeft} days). Ask IT for a new one and put it in the settings file.</div>}
+        Each PDF / image attachment goes to the Indexer queue; the mail is moved to "Processed" or "Not an invoice". Replies to portal mails, automatic answers and bounces go to "{m.portalRepliesFolder ?? 'Portal replies'}" (not to the Indexer).</p>}
+    {m.sending && <p className="hint small">{/* v48c (Decision Log 4.16) */}Portal e-mail: {m.sending.logOnly ? 'test mailbox only (MAIL_LOG_ONLY=true) – nothing is sent'
+      : m.sending.configured ? <>sent through Microsoft Graph as <b>{m.sending.from}</b>, a copy kept in its Sent Items.</> : 'not set up – IT puts GRAPH_* and MAIL_FROM in the settings file; until then nothing is sent.'}</p>}
+    {m.secretWarning && <div className="msg warn">The mailbox access key (client secret) expires on {m.secretExpires} ({m.secretDaysLeft} days). It is also used to send all portal e-mail (login codes too): ask IT for a new one and put it in the settings file before that date.</div>}
     {m.mails.length > 0 && <div className="wrap"><table className="tbl compact"><thead><tr><th>Received</th><th>From</th><th>Subject</th><th className="num">Files</th><th>Result</th></tr></thead>
       <tbody>{m.mails.slice(0, 20).map((x: any) => <tr key={x.id}><td>{t(x.received_at)}</td><td className="small">{x.mail_from ?? '—'}</td><td className="small">{x.subject}</td>
-        <td className="num">{x.items}</td><td className="small">{x.error ?? ST[x.status] ?? x.status}</td></tr>)}</tbody></table></div>}
+        <td className="num">{x.items}</td><td className="small">{x.error ?? ST[x.status] ?? x.status}{x.reason ? ` – ${x.reason}` : ''}</td></tr>)}</tbody></table></div>}
     {m.runs[0]?.status === 'FAILED' && <div className="msg err small">Last run {t(m.runs[0].started_at)}: {m.runs[0].error}</div>}
   </div>;
 }

@@ -26,6 +26,7 @@ import workRoutes from './routes/work.js';
 import poRoutes from './routes/po.js';
 import v47Routes from './routes/v47.js';
 import v47gRoutes from './routes/v47g.js';
+import customsRoutes from './routes/customs.js';
 import { loadCvr } from './lib/gl.js';
 
 export async function buildApp(opts: { logger?: boolean } = {}) {
@@ -83,6 +84,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(poRoutes);
   await app.register(v47Routes);   // v47
   await app.register(v47gRoutes);  // v47g
+  await app.register(customsRoutes);  // v48b customs master (Decision Log 4.12)
 
   const web = resolve(config.webDir);
   if (existsSync(web)) {

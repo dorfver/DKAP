@@ -59,7 +59,7 @@ export function Login({ onDone }: { onDone: () => void }) {
         <button className="btn" disabled={busy || !loginId || !pw}>Continue</button></div>
     </form>
     <DevMailLink />
-    <p className="small" style={{ marginTop: 16 }}>Suppliers and Dorf Ketal staff use the user ID and password set up for this portal. A login code is e-mailed every time you sign in. (Version 2)</p>
+    <p className="small" style={{ marginTop: 16 }}>Suppliers and Dorf Ketal staff use the user ID and password set up for this portal. A login code is e-mailed every time you sign in.</p>
   </Shell>;
 }
 

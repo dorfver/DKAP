@@ -1,22 +1,8 @@
-import nodemailer, { type Transporter } from 'nodemailer';
+// v48c (Decision Log 4.16): sent through Microsoft Graph as MAIL_FROM (lib/graphMail.ts); the SMTP relay is no longer used.
 import { audit } from './audit.js';
 import { config } from '../config.js';
 import type { Q } from '../db.js';
-
-let transport: Transporter | null = null;
-function getTransport() {
-  if (!transport && config.smtp.host) {
-    const tls = config.smtp.tls;
-    transport = nodemailer.createTransport({
-      host: config.smtp.host, port: config.smtp.port,
-      // v47i (3.78 point 3): a slow or blocked relay must not hold a screen for minutes (nodemailer waits up to 2 / 10 minutes by default)
-      connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 30000,
-      auth: config.smtp.user ? { user: config.smtp.user, pass: config.smtp.pass } : undefined,
-      ...(tls === 'off' ? { ignoreTLS: true } : tls === 'verify' ? { requireTLS: true } : { tls: { rejectUnauthorized: false } }),
-    });
-  }
-  return transport;
-}
+import { graphSend, mailSendConfigured } from './graphMail.js';
 
 /** v46i: the UAT / TEST allow-list (lower case; an entry "@dorfketal.com" would allow a whole domain, not used today). */
 export async function allowed(db: Q, to: string): Promise<boolean> {
@@ -49,7 +35,7 @@ export async function sendMail(db: Q, to: string, subject: string, body: string,
   const r = await db.query(
     'INSERT INTO mail_outbox(to_address, subject, body) VALUES ($1,$2,$3) RETURNING id', [to, subject, stored]);
   const id = r.rows[0].id;
-  const t = getTransport();
+  const t = mailSendConfigured();
   // v46i (3.41 pt 3): outside PROD real mail goes only to the addresses in setting mail_allow_to (empty = none)
   if (config.env !== 'prod' && !config.logMailInsteadOfSend && t && !(await allowed(db, to))) {
     await db.query(`UPDATE mail_outbox SET status='BLOCKED', error='not on the UAT list (setting mail_allow_to)' WHERE id=$1`, [id]);
@@ -61,7 +47,7 @@ export async function sendMail(db: Q, to: string, subject: string, body: string,
     return;
   }
   try {
-    await t.sendMail({ from: config.smtp.from, to, subject, text: body, attachments });
+    await graphSend(to, subject, body, attachments, id);
     await db.query(`UPDATE mail_outbox SET status='SENT', sent_at=now() WHERE id=$1`, [id]);
   } catch (e) {
     await db.query(`UPDATE mail_outbox SET status='FAILED', error=$2 WHERE id=$1`, [id, (e as Error).message]);

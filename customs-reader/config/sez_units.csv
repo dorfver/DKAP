@@ -1,0 +1,4 @@
+sez_iec,sez_port_code,sez_gstin,sez_unit_name,note
+0392032937,INAJM6,24AAACD3819P3ZF,DKCIL Mundra SEZ,
+0392032937,INBHD6,24AAACD3819P2ZG,DKCIL Dahej SEZ,
+,INAJM6,24AADCD3088K1ZJ,DKCIL Mundra SEZ (old GSTIN on Oracle supplier sites),Not on BOEs - kept only to recognise our own SEZ invoices in the books

@@ -7,23 +7,26 @@ services:
     environment: { POSTGRES_DB: dkap, POSTGRES_USER: dkap, POSTGRES_PASSWORD: localtest }
     volumes: [ "dkap_local_pg:/var/lib/postgresql/data" ]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U dkap -d dkap"], interval: 5s, retries: 20 }
+  # v48b (Decision Log 4.12): customs reader - ICEGATE Bill of Entry / Shipping Bill PDFs -> data for the Customs master.
+  # Internal only: the app calls http://customs-reader:8090 on this compose network; no port is published. About 100-300 MB of memory.
+  customs-reader:
+    image: dkap-customs-reader:local
+    build: { context: ../customs-reader }
+    mem_limit: 768m
   app:
     image: dkap-portal:local
     build: { context: .., dockerfile: Dockerfile }
-    depends_on: { db: { condition: service_healthy } }
+    depends_on: { db: { condition: service_healthy }, customs-reader: { condition: service_started } }
     environment:
       APP_ENV: dev
+      CUSTOMS_READER_URL: http://customs-reader:8090   # v48b
       BASE_URL: http://localhost:8080
       DATABASE_URL: postgres://dkap:localtest@db:5432/dkap
       COOKIE_SECURE: "false"
-      # v46i (3.41): mail stays in the test mailbox unless deploy\.env sets MAIL_LOG_ONLY=false and the SMTP relay (UAT server only today)
+      # mail stays in the test mailbox (http://localhost:8080/dev/mail). v48c: with MAIL_LOG_ONLY=false in deploy\.env real mail goes
+      # out through Microsoft Graph (the GRAPH_* values below) as MAIL_FROM - only if the UAT portal is not reading the same mailbox.
       MAIL_LOG_ONLY: ${MAIL_LOG_ONLY:-true}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-25}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASS: ${SMTP_PASS:-}
-      SMTP_FROM: ${SMTP_FROM:-aptest.portal@dorfketal.com}
-      SMTP_TLS: ${SMTP_TLS:-try}
+      MAIL_FROM: ${MAIL_FROM:-}
       # v46i (3.41): invoice mailbox through Microsoft Graph - the four values in deploy\.env (never send that file)
       GRAPH_TENANT_ID: ${GRAPH_TENANT_ID:-}
       GRAPH_CLIENT_ID: ${GRAPH_CLIENT_ID:-}

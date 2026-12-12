@@ -9,6 +9,7 @@ import { chromium } from 'playwright-core';
 import { pool } from '../src/db.js';
 import { setOracleSource } from '../src/lib/oracle.js';
 import { freshApp, makeUser, signIn } from './helpers.js';
+import { readFile as readCustoms, setCustomsReader, storeFile } from '../src/lib/customs.js';
 
 // v48: one PO with three approved revisions, so the PO page and its Revisions tab are drawn too
 const recent = new Date(Date.now() - 20 * 86400_000).toISOString().slice(0, 10);
@@ -45,6 +46,17 @@ async function main() {
      VALUES ('INVOICE',$1,'smoke.pdf','application/pdf',$2,'smoke',$3,'DONE',$4) RETURNING id`,
     [uid, pdf.length, pdf, JSON.stringify({ seller_gstin: '27ZZZSM4747K1Z5', invoice_number: 'SMOKE/1', invoice_date: '2026-11-10', taxable_total: 1000, invoice_total: 1180 })])).rows[0].id);
   await pool.query(`INSERT INTO index_item(ref, reading_id, source, mail_from, status, created_by, case_id) VALUES ('EMSMOKE01',$1,'EMAIL','bills@example.com','TO_INDEX',$2,$3)`, [rd, uid, caseId]);
+  // v48b: two customs copies (real reader output) and a clearing bill quoting a container of the BOE, in AP review
+  setCustomsReader(async (b: Buffer) => ({ ok: true, doc: JSON.parse(b.toString('utf8').slice(9)), reader: 'smoke reader' }));
+  for (const n of ['303769310082026INAJM6BE1110920261324', '904553827112026INNSA1SB22281120261057']) {
+    const doc = readFileSync(join(process.cwd(), 'test/fixtures/customs', `${n}.json`), 'utf8');
+    const f = await storeFile(pool, { name: `${n}.pdf`, bytes: Buffer.from('%PDF-1.4 ' + doc), source: 'UPLOAD' }); await readCustoms(pool, f.id);
+  }
+  const tal = Number((await pool.query(`SELECT id FROM ou_location WHERE org_id=722 AND inv_org_id=726`)).rows[0].id);
+  const gsite = Number((await pool.query(`SELECT id FROM supplier_site WHERE case_id=$1`, [caseId])).rows[0].id);
+  const cha = Number((await pool.query(`INSERT INTO invoice(case_id, submitted_by, kind, doc_type, invoice_num, invoice_date, sup_gst_site_id, ou_location_id, org_id, taxable_total, gst_total, invoice_total, status, portal_ref)
+     VALUES ($1,$2,'NONPO','Tax Invoice','CHA/SMOKE/1','2026-09-20',$3,$4,722,1000,0,1000,'AP_REVIEW','DKAP/26-27/999001') RETURNING id`, [caseId, uid, gsite, tal])).rows[0].id);
+  await pool.query(`INSERT INTO invoice_line(invoice_id, line_no, description, hsn_sac, qty, rate, taxable, gst_type, gst_rate, gst_amount, container_no) VALUES ($1,1,'Clearing charges','996713',1,1000,1000,'NONE',0,0,'EGSU2147682')`, [cha]);
   const cookie = await signIn(app, 'smoke@dorfketal.com');
   await app.listen({ port: PORT, host: '127.0.0.1' });
 
@@ -90,9 +102,24 @@ async function main() {
   where = 'Pre-loaded suppliers'; await page.goto(`http://127.0.0.1:${PORT}/#preload`); await page.waitForTimeout(1200);
   await page.getByText('Pre-loaded suppliers', { exact: true }).first().click(); await page.waitForTimeout(1200);
   if (!/added by pre-loads/.test(await page.locator('#main').innerText().catch(() => ''))) bad.push('Supplier pre-load: Pre-loaded suppliers tab not shown');
+  // v48b: Customs master list -> a BOE page (copy, containers, bills linked); the bill shows the Customs card with checks A-E
+  where = 'Customs master'; await page.goto(`http://127.0.0.1:${PORT}/#customs`); await page.waitForTimeout(1500);
+  await page.getByText('3037693').first().click({ force: true }); await page.waitForTimeout(1500);
+  const cm = await page.locator('#main').innerText().catch(() => '');
+  if (!/Bill of entry 3037693/.test(cm) || !/EGLV091600396112/.test(cm) || !/Containers \(15\)/.test(cm)) bad.push('Customs master: BOE page not shown as expected');
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/customs-boe.png`, fullPage: true });
+  await page.getByRole('button', { name: '← Customs master' }).click(); await page.waitForTimeout(1200);
+  await page.getByText('Shipping bills', { exact: true }).first().click(); await page.waitForTimeout(1200);
+  if (!/9045538/.test(await page.locator('#main').innerText().catch(() => ''))) bad.push('Customs master: shipping bill list empty');
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/customs-sb.png`, fullPage: true });
+  where = 'bill customs card'; await page.goto(`http://127.0.0.1:${PORT}/#apq`); await page.waitForTimeout(1500);
+  await page.getByText('CHA/SMOKE/1').first().click({ force: true }); await page.waitForTimeout(2000);
+  const bc = await page.locator('#main').innerText().catch(() => '');
+  if (!/Customs master/.test(bc) || !/A · BOE \/ shipping bill found/.test(bc)) bad.push('Bill: Customs card not shown');
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/bill-customs.png`, fullPage: true });
   await browser.close(); await app.close(); await pool.end();
   const fails = [...errors, ...bad];
-  console.log(`UI smoke: ${ids.length} menu pages + Indexer invoice screen + PO Revisions tab + Users View + Pre-loaded suppliers; ${fails.length ? `${fails.length} problem(s)` : 'no problems'}`);
+  console.log(`UI smoke: ${ids.length} menu pages + Indexer invoice screen + PO Revisions tab + Users View + Pre-loaded suppliers + Customs master and bill card; ${fails.length ? `${fails.length} problem(s)` : 'no problems'}`);
   for (const f of fails) console.log('  FAIL ' + f);
   process.exit(fails.length ? 1 : 0);
 }
