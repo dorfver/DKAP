@@ -110,7 +110,7 @@ describe('v47i Sending to Oracle card (3.78 point 7)', () => {
     await bill({ num: 'SO-3', status: 'IN_ORACLE' });
     const r = (await app.inject({ method: 'GET', url: '/api/home/oracle-sending', headers: { cookie: fin } })).json();
     expect(r).toMatchObject({ queued: 1, running: 1, errors: 1, today: 1 });
-    expect(r.units[0]).toMatchObject({ orgId: 722, ou: 'Taloja' });
+    expect(r.units[0]).toMatchObject({ orgId: 722, ou: 'Taloja / Mumbai' });
   });
 });
 

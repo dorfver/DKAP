@@ -10,6 +10,7 @@ import { ouName, ouNames } from '../lib/ou.js';
 import { pool, type Q } from '../db.js';
 import { audit } from './audit.js';
 import { sendMail } from './mail.js';
+import { billTable } from './mailText.js';
 import { oracle, oracleConfigured, type OracleSource } from './oracle.js';
 import { GSTIN_RE, STATES, gstinCheckDigit, type Check } from './kyc.js';
 import { matchesLcm, refChecks } from './dkRefs.js';
@@ -556,7 +557,7 @@ async function oracleFail(inv: any, step: string, msg: string) {
   await pool.query(`UPDATE invoice SET status='ORACLE_ERROR', updated_at=now() WHERE id=$1`, [id]);
   await audit(pool, { actorId: null, action: 'INVOICE_ORACLE_ERROR', entity: 'invoice', entityKey: String(id), newValue: { step, message: msg.slice(0, 500) } });
   const by = (await pool.query('SELECT login_id FROM app_user WHERE id=$1', [inv.reviewed_by])).rows[0];
-  if (by) await sendMail(pool, by.login_id, `Invoice ${inv.portal_ref}: Oracle posting stopped`, `${inv.portal_ref} (${inv.invoice_num}) stopped at step ${step}:\n${msg}\n\nCorrect it on the bill and click Retry.`);
+  if (by) await sendMail(pool, by.login_id, `Invoice ${inv.portal_ref}: Oracle posting stopped`, `The invoice below stopped at step ${step} while being sent to Oracle:\n${msg}\n\n${await billTable(pool, [Number(inv.id)])}\n\nCorrect it on the bill and click Retry.`   /* v48d (4.19 E43: invoice details) */);
   return 'ORACLE_ERROR';
 }
 

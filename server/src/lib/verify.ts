@@ -57,7 +57,10 @@ async function callOne(db: Q, caseId: number, s: Subject, trigger: string, by: n
 
 /** At submission (SUBMIT) or re-submission after a return (RESUBMIT): only items never verified with this value are checked. */
 export async function verifySubmission(db: Q, caseId: number, trigger: 'SUBMIT' | 'RESUBMIT' | 'BANK_CHANGE', by: number | null) {
-  const done = new Set((await db.query(`SELECT DISTINCT subject_hash FROM kyc_verification WHERE case_id=$1 AND status <> 'NOT_RUN'`, [caseId])).rows.map(r => r.subject_hash));
+  // v48d (4.21 point 4): a result the supplier already got from "Validate my details" for the same value is reused (no second paid
+  // check); a validation that could not run online (MANUAL / ERROR) is not a result, so it is checked now
+  const done = new Set((await db.query(`SELECT DISTINCT subject_hash FROM kyc_verification WHERE case_id=$1 AND status <> 'NOT_RUN'
+                                         AND NOT (trigger = 'SUPPLIER_VALIDATE' AND status IN ('MANUAL','ERROR'))`, [caseId])).rows.map(r => r.subject_hash));
   let n = 0;
   for (const s of await subjectsOf(db, caseId)) {
     if (trigger === 'BANK_CHANGE' && s.type !== 'BANK') continue;
@@ -91,4 +94,45 @@ export async function verifications(db: Q, caseId: number) {
   return [...latest.values()].map(r => ({ ref: r.ref, type: r.check_type, subject: r.subject, hash: r.subject_hash, status: r.status, message: r.message, reference: r.reference,
     provider: r.provider, trigger: r.trigger, at: r.requested_at, by: r.by_name, current: current.has(r.subject_hash),
     history: rows.filter(x => x.subject_hash === r.subject_hash).map(x => ({ status: x.status, message: x.message, at: x.requested_at, by: x.by_name, trigger: x.trigger, reference: x.reference })) }));
+}
+
+// ------------------------------------------------------------------ v48d (Decision Log 4.21 point 4, Mitesh 14-Dec "yes")
+// "Validate my details": before submitting, the supplier may run the online checks (GSTIN, PAN, MSME / Udyam, bank penny-drop)
+// on what it has saved, see what the services return, and correct it – at most supplier_validate.maxTries (2) times per
+// submission round; then only Submit is left. A value already validated is not checked again (its last result is shown and
+// reused at submission). Until the KYC service is connected (kyc_provider.enabled, cutover item 22) nothing runs and no try is used.
+const LABEL: Record<VerifyType, string> = { PAN: 'PAN', GSTIN: 'GSTIN', UDYAM: 'MSME (Udyam)', BANK: 'Bank account (penny-drop)' };
+export async function validateCfg(db: Q) {
+  const v = (await db.query(`SELECT value FROM setting WHERE key='supplier_validate'`)).rows[0]?.value ?? {};
+  const max = Number(v.maxTries ?? 2); return { maxTries: Number.isFinite(max) && max >= 0 ? Math.floor(max) : 2 };
+}
+/** What the supplier sees: per item the latest result for the value now on the form (no service names, no Oracle). */
+export async function supplierValidation(db: Q, caseId: number) {
+  const cfg = await settingObj(db); const { maxTries } = await validateCfg(db);
+  const used = Number((await db.query('SELECT validate_count FROM supplier_case WHERE id=$1', [caseId])).rows[0]?.validate_count ?? 0);
+  const subs = await subjectsOf(db, caseId);
+  const rows = subs.length ? (await db.query(`SELECT DISTINCT ON (subject_hash) subject_hash, status, message, result, requested_at FROM kyc_verification
+                                               WHERE case_id=$1 AND subject_hash = ANY($2) AND status IN ('PASS','FAIL','ERROR') ORDER BY subject_hash, requested_at DESC, id DESC`,
+    [caseId, subs.map(s => s.hash)])).rows : [];
+  const plain = (x: unknown) => x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.entries(x as Record<string, unknown>).filter(([, v]) => v == null || ['string', 'number', 'boolean'].includes(typeof v)).slice(0, 12)) : null;
+  return {
+    connected: !!(cfg.enabled && provider), maxTries, used, left: Math.max(0, maxTries - used),
+    items: subs.map(s => { const r = rows.find(x => x.subject_hash === s.hash);
+      return { type: s.type, label: LABEL[s.type], subject: s.masked, status: r?.status ?? 'NOT_CHECKED', message: r ? String(r.message ?? '').replace(/\boracle\b/gi, 'Dorf Ketal') : null,
+               details: r ? plain(r.result) : null, at: r?.requested_at ?? null }; }),
+  };
+}
+/** Runs one validation for the supplier: items not yet checked with their current value. Throws when no try is left. */
+export async function supplierValidate(db: Q, caseId: number, by: number) {
+  const cfg = await settingObj(db); const { maxTries } = await validateCfg(db);
+  if (!cfg.enabled || !provider) throw Object.assign(new Error('Online validation is not connected yet: Dorf Ketal checks these details after you submit'), { statusCode: 400 });
+  const used = Number((await db.query('SELECT validate_count FROM supplier_case WHERE id=$1', [caseId])).rows[0]?.validate_count ?? 0);
+  if (used >= maxTries) throw Object.assign(new Error(`You have used ${maxTries === 1 ? 'the validation' : `all ${maxTries} validations`}: please submit; Dorf Ketal checks the details again`), { statusCode: 400 });
+  const done = new Set((await db.query(`SELECT DISTINCT subject_hash FROM kyc_verification WHERE case_id=$1 AND status IN ('PASS','FAIL')`, [caseId])).rows.map(r => r.subject_hash));
+  const subs = (await subjectsOf(db, caseId)).filter(s => !done.has(s.hash));
+  if (!subs.length) throw Object.assign(new Error('Nothing changed since the last validation: the results below still apply'), { statusCode: 400 });
+  for (const s of subs) await callOne(db, caseId, s, 'SUPPLIER_VALIDATE', by);
+  await db.query('UPDATE supplier_case SET validate_count = validate_count + 1, validated_at = now() WHERE id=$1', [caseId]);
+  return supplierValidation(db, caseId);
 }

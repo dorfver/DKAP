@@ -885,12 +885,21 @@ function BillReview({ id, me, mode, back, from, nextUp, openNext, onDecided }: {
   };
   const setLine = (n: number, patch: object) => setCoding((c: any) => ({ ...c, lines: c.lines.map((l: any, i: number) => i === n ? { ...l, ...patch } : l) }));
 
+  // v48d (4.21 point 2, Mitesh 14-Dec): the approver sees the checks that failed or warned (e.g. no agreement) at the top of Details
+  const flagged = cs.filter(c => c.result !== 'PASS');
+  const APPROVER_CHECKS = mode === 'approver' && flagged.length > 0 ? <div className="card" role="region" aria-label="Checks to note">
+    <div className="sec-title"><h3>Checks to note before you decide</h3><Pill k={pillKind(worst(cs))}>{flagged.filter(c => c.result === 'FAIL').length} failed · {flagged.filter(c => c.result === 'WARN').length} warning(s)</Pill></div>
+    <table className="tbl compact" style={{ marginTop: 6 }}><thead><tr><th>Result</th><th>Check</th><th>What it means</th><th>Who acts</th></tr></thead>
+      <tbody>{flagged.map((c, i) => <tr key={i}><td><Pill k={pillKind(c.result)}>{c.result === 'FAIL' ? 'Failed' : c.result === 'WARN' ? 'Warning' : c.result}</Pill></td>
+        <td>{c.area} – {c.check}</td><td>{c.message}</td><td>{c.owner === 'Finance' ? 'AP / Finance' : c.owner}</td></tr>)}</tbody></table>
+    <p className="small hint" style={{ marginTop: 6 }}>For information: AP handles these before the bill goes to Oracle. All checks are on the <button type="button" className="btn xs ghost" onClick={() => setT('chk')}>Checks</button> tab.</p></div> : null;
+
   let body: React.ReactNode = null;
-  if (t === 'det' && isPo) body = <><PoOracleCard id={id} v={v} /><LinesCard v={v} /><PaymentsCard v={v} />{mode === 'finance' && <V47BillCards id={id} v={v} me={me} onChanged={load} />}<QueriesCard v={v} me={me} onDone={() => load()} />
+  if (t === 'det' && isPo) body = <>{APPROVER_CHECKS}<PoOracleCard id={id} v={v} /><LinesCard v={v} /><PaymentsCard v={v} />{mode === 'finance' && <V47BillCards id={id} v={v} me={me} onChanged={load} />}<QueriesCard v={v} me={me} onDone={() => load()} />
     {v.irn && <div className="card"><h3>E-invoice</h3><p className="mono small">{v.irn}</p></div>}</>;
   else if (t === 'match') body = <PoMatchTab id={id} v={v} me={me} onChanged={load} />;
   else if (t === 'acct' && isPo) body = <PoAccounting v={v} />;
-  else if (t === 'det') body = <><ChainCard v={v} me={me} canReassign={mode === 'finance' && has(me, 'AP_FINANCE') && v.status === 'PENDING_APPROVAL' && v.kind !== 'LD'} onDone={load} /><LinesCard v={v} laneEdit={mode === 'finance' && has(me, 'AP_FINANCE') && !!v.agreementId && !['IN_ORACLE', 'PAID', 'PART_PAID', 'REJECTED', 'CANCELLED'].includes(v.status)} onSaved={load} />
+  else if (t === 'det') body = <>{APPROVER_CHECKS}<ChainCard v={v} me={me} canReassign={mode === 'finance' && has(me, 'AP_FINANCE') && v.status === 'PENDING_APPROVAL' && v.kind !== 'LD'} onDone={load} /><LinesCard v={v} laneEdit={mode === 'finance' && has(me, 'AP_FINANCE') && !!v.agreementId && !['IN_ORACLE', 'PAID', 'PART_PAID', 'REJECTED', 'CANCELLED'].includes(v.status)} onSaved={load} />
     <PaymentsCard v={v} />{mode === 'finance' && <V47BillCards id={id} v={v} me={me} onChanged={load} />}{mode === 'finance' && <CustomsCard v={v} confirm={v.status === 'AP_REVIEW' ? { value: customsConfirm, set: setCustomsConfirm } : undefined} />}<QueriesCard v={v} me={me} onDone={() => load()} />{mode === 'finance' && <LdOnBill v={v} me={me} onDone={() => load()} />}
     {v.irn && <div className="card"><h3>E-invoice</h3><p className="mono small">{v.irn}</p><p className="hint">QR signature check follows with the IRP service (Decision Log 2.83); the GSTR-2B result is in the GSTR-2B card above.</p></div>}</>;
   else if (t === 'doc') body = <><DocsCard v={v} url={`/api/invoices/${id}/docs`} onAdded={() => load()} required={v.requiredDocs} />

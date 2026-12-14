@@ -28,3 +28,14 @@ export async function openBillPos(db: Q, poIds?: number[]): Promise<Set<number>>
                             ${poIds ? 'AND po_header_id = ANY($1)' : ''}`, poIds ? [poIds] : []);
   return new Set(r.rows.map(x => Number(x.po_header_id)));
 }
+
+/** v48d (Decision Log 4.21 points 5 / 6, Mitesh 14-Dec): suppliers see nothing from Oracle dated before supplier_visible_from
+ *  (2026-04-01) – invoices, advances, POs – even when still open. A payment made on / after that day shows every invoice it
+ *  settled, also older ones (point 5a: "we can show the invoice details on payment screen only"). Dorf Ketal users see everything. */
+export async function supplierVisibleFrom(db: Q): Promise<string> {
+  const v = (await db.query(`SELECT value FROM setting WHERE key='supplier_visible_from'`)).rows[0]?.value;
+  const s = typeof v === 'string' ? v : '2026-04-01';
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '2026-04-01';
+}
+/** true when the date is before supplier_visible_from (no date = shown) */
+export const beforeVisible = (d: unknown, from: string) => !!d && new Date(d as string).toISOString().slice(0, 10) < from;

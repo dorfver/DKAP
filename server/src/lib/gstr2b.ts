@@ -13,6 +13,7 @@ import ExcelJS from 'exceljs';
 import type { Q } from '../db.js';
 import { audit } from './audit.js';
 import { sendMail } from './mail.js';
+import { MAX_ROWS_IN_BODY, REGARDS, billTable, dear, textTable, xlsxAttachment } from './mailText.js';
 import { reportingManager, roleUsers } from './work.js';
 import { oracleInvoicesOf, todayIst } from './advances.js';
 // v47e (Decision Log 3.68, Mitesh 07-Dec 18:29): the consolidated GSTR-2B report (all DK GSTINs and months in one sheet, Return
@@ -422,23 +423,23 @@ export async function gstHoldTick(db: Q, now = new Date()) {
       await set(`release_seen_at=now(), hold_state='RELEASED'`);
       await audit(db, { actorId: null, action: 'GST_RELEASE_SEEN_IN_ORACLE', entity: 'invoice', entityKey: String(r.inv_id) });
     }
-    // 4. paid in full while not in 2B: the AP user who handled the bill, the reporting manager and the AP Manager (Mitesh 03-Dec 19:02)
+    // 4. paid in full while not in 2B / 6A: recorded now; v48d (4.19 E72, Mitesh "Once a day with all the invoices paid during the day"):
+    //    paidNotIn2bDigest mails the AP user who handled the bill, the reporting manager and the AP Manager once a day with all of them
     if (notIn && paid && !r.paid_alert_at) {
-      const to: string[] = []; let ap: any = null;
-      if (r.reviewed_by) { ap = (await db.query(`SELECT login_id, full_name FROM app_user WHERE id=$1`, [r.reviewed_by])).rows[0]; if (ap) to.push(ap.login_id);
-        const rm = await reportingManager(db, Number(r.reviewed_by)); if (rm) to.push(rm.email); }
-      for (const m of await roleUsers(db, ['AP_MANAGER'], r.org_id)) to.push(m.login_id);
-      const body = `${r.portal_ref} – ${r.legal_name}, invoice ${r.invoice_num} of ${iso(r.invoice_date)}: paid in full in Oracle while it is not in Dorf Ketal's GSTR-2B. GST ${inr(gst)} of input credit is at risk until the supplier reports it.${ap ? ` The bill was handled by ${ap.full_name}.` : ''} Follow it up with the supplier; the bill is in My work until AP records the follow-up.`;
-      for (const e of [...new Set(to.map(x => x.toLowerCase()))]) await sendMail(db, e, `Paid while not in GSTR-2B: ${r.legal_name} ${r.invoice_num}`, body);
       await set(`paid_alert_at=now()`);
-      await audit(db, { actorId: null, action: 'GST_PAID_NOT_IN_2B_ALERT', entity: 'invoice', entityKey: String(r.inv_id), newValue: { to: [...new Set(to)], gst } });
+      await audit(db, { actorId: null, action: 'GST_PAID_NOT_IN_2B_ALERT', entity: 'invoice', entityKey: String(r.inv_id), newValue: { gst, mailed: 'daily list' } });
     }
     // 5. N months not in 2B: task for AP / Tax
     const months = (new Date(today).getUTCFullYear() - new Date(iso(r.invoice_date)!).getUTCFullYear()) * 12 + (new Date(today).getUTCMonth() - new Date(iso(r.invoice_date)!).getUTCMonth());
     if (notIn && !r.overdue_at && months >= cfg.notIn2bMonths) {
       await set(`overdue_at=now()`);
-      for (const t of await roleUsers(db, ['GST_TAX'], null)) await sendMail(db, t.login_id, `Not in GSTR-2B for ${cfg.notIn2bMonths} months: ${r.legal_name} ${r.invoice_num}`,
-        `${r.portal_ref} – ${r.legal_name}, invoice ${r.invoice_num} of ${iso(r.invoice_date)}, GST ${inr(gst)}: still not in GSTR-2B after ${cfg.notIn2bMonths} months. It is in My work for AP / Tax (GSTR-2B › Match results).`);
+      // v48d (4.19 E73, Mitesh 12-Dec 23:54 "both"): the Tax team, the AP user who sent the bill to Oracle and the AP review owner
+      const to73 = (await roleUsers(db, ['GST_TAX'], null)).map(t => t.login_id);
+      if (r.reviewed_by) { const ap = (await db.query(`SELECT login_id FROM app_user WHERE id=$1 AND status='ACTIVE'`, [r.reviewed_by])).rows[0]; if (ap) to73.push(ap.login_id); }
+      try { const { ownerFor } = await import('./work.js'); const o = await ownerFor(db, 'AP_REVIEW', { orgId: Number(r.org_id), location: r.dashboard_location ?? null });
+        const u = o?.userId ? (await db.query(`SELECT login_id FROM app_user WHERE id=$1 AND status='ACTIVE'`, [o.userId])).rows[0] : null; if (u) to73.push(u.login_id); } catch { /* no owner master row */ }
+      for (const e of [...new Set(to73.map(x => x.toLowerCase()))]) await sendMail(db, e, `Not in GSTR-2B / GSTR-6A for ${cfg.notIn2bMonths} months: ${r.legal_name} ${r.invoice_num} (${r.portal_ref})`,
+        `The invoice below is still not in GSTR-2B / GSTR-6A after ${cfg.notIn2bMonths} months (GST ${inr(gst)}). It is in My work for AP / Tax (GSTR-2B › Match results).\n\n${await billTable(db, [Number(r.inv_id)])}`);
     }
   }
   return n;
@@ -456,9 +457,12 @@ export async function gstNoticeTick(db: Q, now = new Date()) {
     const gstins = (await gstins2b(db)).map(g => g.gstin);
     const have = new Set((await db.query(`SELECT DISTINCT upper(g) g FROM gstr2b_upload u, unnest(u.gstins) g WHERE $1 = ANY(u.periods)`, [period])).rows.map(r => r.g));
     const missing = gstins.filter(g => !have.has(g));
-    if (missing.length && await once('2B_UPLOAD', today)) {
-      for (const t of await roleUsers(db, ['GST_TAX'], null)) await sendMail(db, t.login_id, `GSTR-2B ${period}: ${missing.length} GSTIN(s) not uploaded yet`,
-        `GSTR-2B for ${period} is not yet on the portal for: ${missing.join(', ')}. Download it from the GST portal and upload it (GSTR-2B › Upload). Bills due for payment are checked against it.`);
+    // v48d (4.19 E70 "And also for GSTR-6A"): the ISD GSTIN's GSTR-6A for the month too
+    const missing6a = (await isdGstins(db)).filter(g => /^\d{2}[A-Z0-9]{13}$/.test(g) && !have.has(g));
+    if ((missing.length || missing6a.length) && await once('2B_UPLOAD', today)) {
+      const what = [missing.length && `GSTR-2B for: ${missing.join(', ')}`, missing6a.length && `GSTR-6A (ISD) for: ${missing6a.join(', ')}`].filter(Boolean).join('\n');
+      for (const t of await roleUsers(db, ['GST_TAX'], null)) await sendMail(db, t.login_id, `GSTR-2B / GSTR-6A ${period}: ${missing.length + missing6a.length} GSTIN(s) not uploaded yet`,
+        `These returns for ${period} are not yet on the portal:\n${what}\n\nPlease download them from the GST portal and upload them (GSTR-2B › Upload). Bills due for payment are checked against them.`);
       n++;
     }
   }
@@ -468,7 +472,7 @@ export async function gstNoticeTick(db: Q, now = new Date()) {
        WHERE m.status='NOT_IN_2B' AND to_char(i.invoice_date,'YYYY-MM') <= $1 GROUP BY c.id, c.legal_name, c.contact_email, u.login_id`, [period])).rows;
     for (const s of sup) {
       const to = s.login_id ?? s.contact_email; if (!to || !(await once('SUPPLIER_2B', `${s.id}:${today.slice(0, 7)}`))) continue;
-      await sendMail(db, to, `Dorf Ketal: invoices not in our GSTR-2B`, `Dear ${s.legal_name},\n\nThese invoices of yours are not in Dorf Ketal's GSTR-2B yet:\n- ${s.bills.join('\n- ')}\n\nPlease report them in your GSTR-1 / IFF. Until they appear, the GST part of a payment may be held. The status shows on the supplier portal (Invoices › Payments).\n\nDorf Ketal AP`);
+      await sendMail(db, to, `Dorf Ketal: invoices not in our GSTR-2B/GSTR-6A`, `Dear ${s.legal_name},\n\nThese invoices of yours are not in Dorf Ketal's GSTR-2B/GSTR-6A yet:\n- ${s.bills.join('\n- ')}\n\nPlease report them in your GSTR-1 / IFF. Until they appear, the GST part of a payment may be held. The status shows on the supplier portal (Invoices › Payments).\n\nDorf Ketal AP`);
       await db.query(`UPDATE gst_match m SET supplier_told_at=now() FROM invoice i WHERE i.id=m.invoice_id AND i.case_id=$1 AND m.status='NOT_IN_2B'`, [s.id]);
       n++;
     }
@@ -480,3 +484,44 @@ export async function gstNoticeTick(db: Q, now = new Date()) {
 export const supplierGstText = (m: { status: string; hold_state: string } | null | undefined) => !m ? null
   : ['HELD', 'TO_RELEASE'].includes(m.hold_state) ? 'GST held: not in Dorf Ketal\'s GSTR-2B yet (report it in your GSTR-1)'
   : m.hold_state === 'RELEASED' ? 'GST released' : m.status === 'NOT_IN_2B' ? 'Not in Dorf Ketal\'s GSTR-2B yet' : null;
+
+/** v48d (4.19 E72, Mitesh "Once a day with all the invoices paid during the day"): one mail a day (setting gst_paid_digest.time, 19:00
+ *  IST) to each AP user who handled such a bill, their reporting manager and the AP Manager(s) of the unit, with every bill paid in full
+ *  in Oracle while not in GSTR-2B / GSTR-6A that was found since the last mail. */
+export async function paidNotIn2bDigest(db: Q, now = new Date()): Promise<number> {
+  const cfg = (await db.query(`SELECT value FROM setting WHERE key='gst_paid_digest'`)).rows[0]?.value ?? {};
+  const [hh, mm] = String(cfg.time ?? '19:00').split(':').map(Number);
+  const ist = new Date(now.getTime() + 330 * 60_000);
+  if (ist.getUTCHours() * 60 + ist.getUTCMinutes() < (hh || 19) * 60 + (mm || 0)) return 0;
+  const day = ist.toISOString().slice(0, 10);
+  const rows = (await db.query(`SELECT m.invoice_id, i.portal_ref, i.invoice_num, i.invoice_date, i.gst_total, i.org_id, i.reviewed_by, c.legal_name
+                                   FROM gst_match m JOIN invoice i ON i.id=m.invoice_id JOIN supplier_case c ON c.id=i.case_id
+                                  WHERE m.paid_alert_at IS NOT NULL AND m.paid_alert_mailed_at IS NULL ORDER BY i.org_id, i.invoice_date`)).rows;
+  if (!rows.length) return 0;
+  if (!(await db.query(`INSERT INTO gst_notice(kind, key) VALUES ('PAID_NOT_IN_2B', $1) ON CONFLICT DO NOTHING RETURNING 1`, [day])).rowCount) return 0;
+  const by = new Map<string, { name: string | null; ids: Set<number> }>();
+  const add = (e: string | null | undefined, name: string | null, id: number) => { if (!e) return; const k = e.toLowerCase(); if (!by.has(k)) by.set(k, { name, ids: new Set() }); by.get(k)!.ids.add(id); };
+  for (const r of rows) {
+    const id = Number(r.invoice_id);
+    if (r.reviewed_by) {
+      const ap = (await db.query(`SELECT login_id, full_name FROM app_user WHERE id=$1`, [r.reviewed_by])).rows[0]; add(ap?.login_id, ap?.full_name ?? null, id);
+      const rm = await reportingManager(db, Number(r.reviewed_by)); add(rm?.email, null, id);
+    }
+    for (const m of await roleUsers(db, ['AP_MANAGER'], r.org_id)) add(m.login_id, null, id);
+  }
+  let n = 0;
+  for (const [to, g] of by) {
+    const mine = rows.filter(r => g.ids.has(Number(r.invoice_id)));
+    const head = ['Portal reference number', 'Supplier', 'Invoice number', 'Invoice date', 'GST at risk'];
+    const lines = mine.map(r => [r.portal_ref, r.legal_name, r.invoice_num, dmyLocal(r.invoice_date), inr(r.gst_total)]);
+    const big = mine.length > MAX_ROWS_IN_BODY;
+    await sendMail(db, to, `Paid while not in GSTR-2B / GSTR-6A: ${mine.length} invoice(s)`,
+      `${dear(g.name)}\n\nThese invoices were paid in full in Oracle while they are not in Dorf Ketal's GSTR-2B / GSTR-6A. Their GST input credit is at risk until the supplier reports them.\n\n`
+      + (big ? `The ${mine.length} invoices are in the attached Excel file.` : textTable(head, lines)) + `\n\nGSTR-2B › Match results in the AP Portal.\n\n${REGARDS}`, false,
+      big ? [await xlsxAttachment(`Paid_not_in_GSTR2B_${day}.xlsx`, 'Paid not in 2B', head, lines)] : undefined);
+    n++;
+  }
+  await db.query(`UPDATE gst_match SET paid_alert_mailed_at=now() WHERE invoice_id = ANY($1)`, [rows.map(r => r.invoice_id)]);
+  return n;
+}
+const dmyLocal = (d: unknown) => { const x = iso(d); if (!x) return '—'; const [y, m, dd] = x.split('-'); return `${dd}-${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(m) - 1]}-${y}`; };

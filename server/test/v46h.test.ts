@@ -33,7 +33,7 @@ describe('v46h point 1: 2 years from the PO date', () => {
 });
 
 describe('v46h points 2 and 5: notices and reminders', () => {
-  it('notice 30 days and again 15 days before a PO leaves: one e-mail per buyer, one consolidated per supplier, AP summary per OU; each once', async () => {
+  it('notice 30 days and again 15 days before a PO leaves: one e-mail per buyer, AP summary per OU (v48d: none to suppliers); each once', async () => {
     const fin = await makeUser('ap.taloja@dorfketal.com', ['AP_FINANCE']);
     const sup = await makeUser('vend@example.com', ['SUPPLIER'], 'SUPPLIER');
     await pool.query(`INSERT INTO supplier_case(kind, status, legal_name, contact_email, ou_ids, purpose, sponsor, justification, invited_by, app_user_id, vendor_id, supplier_number)
@@ -44,11 +44,13 @@ describe('v46h points 2 and 5: notices and reminders', () => {
            { po_header_id: 2, org_id: 722, po_number: 'P-OLD-2', po_date: leaveIn(10), vendor_id: 7001, vendor_name: 'OLD PO VENDOR', agent_id: 61, buyer_name: 'Buyer', authorization_status: 'APPROVED' },
            { po_header_id: 3, org_id: 722, po_number: 'P-NEW', po_date: leaveIn(50), vendor_id: 7001, vendor_name: 'OLD PO VENDOR', agent_id: 61, buyer_name: 'Buyer', authorization_status: 'APPROVED' }];
     const cfg = await remCfg(pool);
-    expect(await ageNotices(pool, await (await import('../src/lib/oracle.js')).oracle(), cfg)).toBe(3);
-    const mails = (await pool.query(`SELECT to_address, subject, body FROM mail_outbox ORDER BY id DESC LIMIT 3`)).rows;
-    expect(mails.map(m => m.to_address).sort()).toEqual(['ap.taloja@dorfketal.com', 'buyer@dorfketal.com', 'vend@example.com']);
-    const toSup = mails.find(m => m.to_address === 'vend@example.com')!;
-    expect(toSup.body).toMatch(/P-OLD-1/); expect(toSup.body).toMatch(/P-OLD-2/); expect(toSup.body).not.toMatch(/P-NEW/);
+    // v48d (4.19 E56, Mitesh "do not send this notification to supplier"): buyer + AP summary only
+    expect(await ageNotices(pool, await (await import('../src/lib/oracle.js')).oracle(), cfg)).toBe(2);
+    const mails = (await pool.query(`SELECT to_address, subject, body FROM mail_outbox ORDER BY id DESC LIMIT 2`)).rows;
+    expect(mails.map(m => m.to_address).sort()).toEqual(['ap.taloja@dorfketal.com', 'buyer@dorfketal.com']);
+    const toBuyer = mails.find(m => m.to_address === 'buyer@dorfketal.com')!;
+    expect(toBuyer.body).toMatch(/P-OLD-1/); expect(toBuyer.body).toMatch(/P-OLD-2/); expect(toBuyer.body).not.toMatch(/P-NEW/);
+    expect((await pool.query(`SELECT count(*)::int n FROM mail_outbox WHERE to_address='vend@example.com'`)).rows[0].n).toBe(0);
     expect((await pool.query(`SELECT po_header_id, kind FROM po_notice ORDER BY 1`)).rows).toEqual([{ po_header_id: '1', kind: 'AGE1' }, { po_header_id: '2', kind: 'AGE2' }]);
     expect(await ageNotices(pool, await (await import('../src/lib/oracle.js')).oracle(), cfg)).toBe(0);              // once per stage
   });

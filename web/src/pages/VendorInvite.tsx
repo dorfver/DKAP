@@ -4,7 +4,7 @@ import { api, type Me } from '../api';
 import { Field, Pill, Select } from '../components/Ui';
 import { DraftList, useDrafts } from '../components/Drafts';
 
-export const OU_LIST = [{ id: 722, name: 'Taloja' }, { id: 102, name: 'Dadra' }, { id: 1193, name: 'Dahej' }, { id: 1499, name: 'Lote' }, { id: 1801, name: 'Mundra' }];
+export const OU_LIST = [{ id: 722, name: 'Taloja / Mumbai' }, { id: 102, name: 'Dadra' }, { id: 1193, name: 'Dahej' }, { id: 1499, name: 'Lote' }, { id: 1801, name: 'Mundra' }];
 type Found = { vendorId: number; supplierNumber: string; name: string; pan: string; gstins: string[]; bank: string; siteOus: number[]; portal: { portal_ref: string; status: string; email?: string | null } | null;
   sites?: { orgId: number; siteCode: string; gstin: string | null; city: string | null; state: string | null; tds: string | null }[]; issues?: string[] };
 

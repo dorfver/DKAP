@@ -66,8 +66,9 @@ describe('work owners', () => {
     await tickWork(pool, new Date('2026-11-25T08:00:00Z'));      // missed
     w = (await pool.query('SELECT * FROM work_item WHERE id=$1', [id])).rows[0];
     expect(w.esc1_to).toBe('amar.mgr@dorfketal.com'); expect(w.esc1_note).toContain('Amar Varma');
-    const mail = (await pool.query(`SELECT subject FROM mail_outbox WHERE to_address='amar.mgr@dorfketal.com' ORDER BY id DESC LIMIT 1`)).rows[0];
-    expect(mail.subject).toContain('Overdue: AP review');
+    // v48d (4.21 point 7): queued for the one 10:00 IST mail, not mailed per item
+    const q = (await pool.query(`SELECT kind, work_type FROM work_digest WHERE to_email='amar.mgr@dorfketal.com' AND work_item_id=$1`, [id])).rows;
+    expect(q).toEqual([{ kind: 'ESC1', work_type: 'AP_REVIEW' }]);
     await pool.query(`UPDATE work_item SET esc1_at='2026-11-25T08:00:00Z' WHERE id=$1`, [id]);
     await tickWork(pool, new Date('2026-11-26T09:00:00Z'));      // only 1 working day after level 1
     expect((await pool.query('SELECT esc2_at FROM work_item WHERE id=$1', [id])).rows[0].esc2_at).toBeNull();

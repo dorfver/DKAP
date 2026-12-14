@@ -118,7 +118,7 @@ describe('v47g approval set-up check (3.70 point 7)', () => {
     await pool.query(`INSERT INTO approval_matrix(org_id, supplier_number, supplier_name, expense_type, natural_account, approver1_email) VALUES (722,'47100','V47G TEST PVT LTD','Freight','624208','nobody47g@dorfketal.com')`);
     const r = (await inj(fin1, 'GET', '/api/admin/approval-setup')).json();
     expect(r.gaps.some((x: any) => x.area === 'Approval matrix' && /nobody47g/.test(x.detail) && x.severity === 'STOPS')).toBe(true);
-    expect(r.gaps.some((x: any) => x.item === 'AVP / VP Finance' && x.unit === 'Taloja')).toBe(true);
+    expect(r.gaps.some((x: any) => x.item === 'AVP / VP Finance' && x.unit === 'Taloja / Mumbai')).toBe(true);
     expect(r.gaps.some((x: any) => x.item === 'AP Manager')).toBe(false);                           // AP Manager granted for all units
     expect(r.stops).toBeGreaterThan(0);
   });

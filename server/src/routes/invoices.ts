@@ -15,6 +15,7 @@ import { pool, settingNum, tx, type Q } from '../db.js';
 import { customsForInvoice, customsSendGate } from '../lib/customs.js';
 import { audit } from '../lib/audit.js';
 import { sendMail } from '../lib/mail.js';
+import { apContact, billTable } from '../lib/mailText.js';
 import { hasRole, requireUser } from '../lib/auth.js';
 import { pendingWith } from '../lib/pending.js';
 import { tdsHintOf, tdsReview } from '../lib/tdsReview.js';
@@ -532,7 +533,7 @@ export default async function invoiceRoutes(app: FastifyInstance) {
       if (imp) {
         await db.query(`UPDATE invoice SET dt_status='PENDING', dt_review=NULL, dt_by=NULL, dt_at=NULL WHERE id=$1`, [id]);
         for (const u of (await db.query(`SELECT DISTINCT u.login_id FROM app_user u JOIN role_grant g ON g.app_user_id=u.id AND g.status='ACTIVE' AND g.role_code='DIRECT_TAX' WHERE u.status='ACTIVE'`)).rows)
-          later.push(() => sendMail(pool, u.login_id, `Direct Tax review: ${c.legal_name} ${d.invoiceNum}`, `A foreign-supplier invoice waits for your TDS review (section, rate, treaty / TRC / Form 10F): Invoices › Direct Tax review.`));
+          later.push(async () => sendMail(pool, u.login_id, `Direct Tax review: ${c.legal_name} ${d.invoiceNum}`, `A foreign-supplier invoice waits for your TDS review (section, rate, treaty / TRC / Form 10F):\n\n${await billTable(pool, [id], true)}\n\nPlease review it in the AP Portal › Invoices › Direct Tax review.`));   // v48d (4.19 E40: bill table with currency)
       }
       if (f.lateGst) {
         await audit(db, { actorId: null, action: 'INVOICE_LATE_GST_HELD', entity: 'invoice', entityKey: String(id), newValue: { due: days } });
@@ -541,8 +542,9 @@ export default async function invoiceRoutes(app: FastifyInstance) {
       await audit(db, { actorId: me(req), action: existing ? 'INVOICE_RESUBMITTED' : 'INVOICE_SUBMITTED', entity: 'invoice', entityKey: String(id),
         newValue: { invoiceNum: d.invoiceNum, total: t.total, warnings: checks.filter(x => x.result === 'WARN').length }, ip: req.ip });
       const r = (await db.query('SELECT login_id, full_name FROM app_user WHERE id=$1', [route.current])).rows[0];
-      if (r) later.push(() => sendMail(pool, r.login_id, `Invoice to approve: ${c.legal_name} ${d.invoiceNum}`,
-        `${c.legal_name} has submitted invoice ${d.invoiceNum} for ₹${t.total.toFixed(2)}. You are its approver (approval matrix).\nPlease approve it on the AP portal (Approvals › My approvals).`));
+      // v48d (4.19 E28: the bill table – Sr. No., portal reference number, invoice number, date, amount, supplier)
+      if (r) later.push(async () => sendMail(pool, r.login_id, `Invoice to approve: ${c.legal_name} ${d.invoiceNum}`,
+        `${c.legal_name} has submitted the invoice below. You are its approver (approval matrix).\n\n${await billTable(pool, [id])}\n\nPlease approve it in the AP Portal › Approvals › My approvals.`));
       return id;
     }).then(id => {
       lap('saved');
@@ -828,7 +830,11 @@ export default async function invoiceRoutes(app: FastifyInstance) {
         await audit(pool, { actorId: me(req), action: 'INVOICE_APPROVE', entity: 'invoice', entityKey: String(id), newValue: { note: p.data.note ?? null, level: chain.find(c => c.by === me(req))?.level, next: nxt?.name ?? 'AP review' }, ip: req.ip });
         if (nxt?.userId) {
           const u = (await pool.query('SELECT login_id FROM app_user WHERE id=$1', [nxt.userId])).rows[0];
-          if (u) await sendMail(pool, u.login_id, `Invoice to approve: ${inv.legal_name} ${inv.invoice_num}`, `Invoice ${inv.invoice_num} of ${inv.legal_name} (₹${Number(inv.invoice_total).toFixed(2)}) waits for your approval (level ${nxt.level}).\nAP portal › Approvals › My approvals.`);
+          if (u) await sendMail(pool, u.login_id, `Invoice to approve: ${inv.legal_name} ${inv.invoice_num}`, `The invoice below waits for your approval (level ${nxt.level}).
+
+${await billTable(pool, [id])}
+
+Please approve it in the AP Portal › Approvals › My approvals.`);   // v48d (4.19 E29)
         }
         return invoiceView(pool, id);
       }
@@ -843,7 +849,7 @@ export default async function invoiceRoutes(app: FastifyInstance) {
       }
       await audit(pool, { actorId: me(req), action: `INVOICE_${path.toUpperCase()}`, entity: 'invoice', entityKey: String(id), newValue: { note: p.data.note }, ip: req.ip });
       await sendMail(pool, inv.contact_email, `Dorf Ketal: invoice ${inv.invoice_num} ${path === 'query' ? 'has a query' : 'was rejected'}`,
-        `${path === 'query' ? 'Dorf Ketal has a query on' : 'Dorf Ketal has rejected'} your invoice ${inv.invoice_num} (${inv.portal_ref}):\n\n${p.data.note}\n\n${path === 'query' ? 'Open it under Invoices › My invoices, correct it and submit again.' : ''}`);
+        `${path === 'query' ? 'Dorf Ketal has a query on' : 'Dorf Ketal has rejected'} your invoice ${inv.invoice_num} (${inv.portal_ref}):\n\n${p.data.note}\n\n${path === 'query' ? 'Open it under Invoices › My invoices, correct it and submit again.' : `For any question on this, please contact ${await apContact(pool, [inv.org_id])} with the portal reference ${inv.portal_ref}.`}`)   /* v48d (4.19 E34: AP contact for queries) */;
       return invoiceView(pool, id);
     });
   }
@@ -913,7 +919,7 @@ export default async function invoiceRoutes(app: FastifyInstance) {
       await audit(db, { actorId: me(req), action: 'INVOICE_ROUTING_FIXED', entity: 'invoice', entityKey: String(id), newValue: { to: u.full_name, note: b.data.note ?? null }, ip: req.ip });
     });
     const cur = (await pool.query(`SELECT u.login_id FROM invoice i JOIN app_user u ON u.id=i.current_approver_id WHERE i.id=$1`, [id])).rows[0];
-    if (cur) await sendMail(pool, cur.login_id, `Invoice to approve: ${inv.invoice_num}`, `AP Finance has sent invoice ${inv.invoice_num} (${inv.portal_ref}) to you for approval: the supplier had named another person.\nAP portal › Approvals › My approvals.`);
+    if (cur) await sendMail(pool, cur.login_id, `Invoice to approve: ${inv.invoice_num}`, `AP Finance has sent the invoice below to you for approval: the supplier had named another person.\n\n${await billTable(pool, [id])}\n\nPlease approve it in the AP Portal › Approvals › My approvals.`   /* v48d (4.19 E30) */);
     return invoiceView(pool, id);
   });
 
@@ -954,7 +960,7 @@ export default async function invoiceRoutes(app: FastifyInstance) {
     const chain = (inv.approval_chain as ChainStep[]).map(c => { if (!done && c.status === 'PENDING') { done = true; return { ...c, userId: Number(u.id), name: u.full_name, email: u.login_id, note: `Reassigned: ${b.data.note}` }; } return c; });
     await pool.query('UPDATE invoice SET approval_chain=$2, current_approver_id=$3, updated_at=now() WHERE id=$1', [id, JSON.stringify(chain), u.id]);
     await audit(pool, { actorId: me(req), action: 'INVOICE_REASSIGNED', entity: 'invoice', entityKey: String(id), newValue: { to: u.full_name, note: b.data.note }, ip: req.ip });
-    await sendMail(pool, u.login_id, `Invoice to approve: ${inv.invoice_num}`, `AP Finance has passed invoice ${inv.invoice_num} (${inv.portal_ref}) to you for approval.\nReason: ${b.data.note}`);
+    await sendMail(pool, u.login_id, `Invoice to approve: ${inv.invoice_num}`, `AP Finance has passed the invoice below to you for approval.\nReason: ${b.data.note}\n\n${await billTable(pool, [id])}\n\nPlease approve it in the AP Portal › Approvals › My approvals.`   /* v48d (4.19 E31: reason and table) */);
     return invoiceView(pool, id);
   });
 
@@ -1213,7 +1219,7 @@ export default async function invoiceRoutes(app: FastifyInstance) {
       await db.query(`UPDATE invoice SET gst_total=0, invoice_total=taxable_total + round_off, status='PENDING_APPROVAL', confirm_due=NULL, updated_at=now() WHERE id=$1`, [id]);
       await audit(db, { actorId: me(req), action: 'INVOICE_LATE_GST_ACCEPTED', entity: 'invoice', entityKey: String(id), newValue: { note: 'Processed without GST, taxable value only' }, ip: req.ip });
       const r = (await db.query('SELECT login_id FROM app_user WHERE id=$1', [inv.current_approver_id])).rows[0];
-      if (r) await sendMail(db, r.login_id, `${inv.doc_type} to approve: ${c.legal_name} ${inv.invoice_num}`, `${inv.doc_type} ${inv.invoice_num} of ${c.legal_name} (processed without GST, late for its financial year) waits for your approval.`);
+      if (r) await sendMail(db, r.login_id, `${inv.doc_type} to approve: ${c.legal_name} ${inv.invoice_num}`, `The ${inv.doc_type} below (processed without GST, late for its financial year) waits for your approval.\n\n${await billTable(db, [id])}\n\nPlease approve it in the AP Portal › Approvals › My approvals.`   /* v48d (4.19 E32) */);
     });
     return invoiceView(pool, id, true);
   });
@@ -1299,7 +1305,7 @@ export default async function invoiceRoutes(app: FastifyInstance) {
     if (!to || Number(to.id) === me(req)) return reply.code(400).send({ error: 'Pick another Dorf Ketal user' });
     await pool.query('INSERT INTO invoice_query(invoice_id, asked_by, asked_to, question) VALUES ($1,$2,$3,$4)', [id, me(req), to.id, b.data.question]);
     await audit(pool, { actorId: me(req), action: 'INVOICE_INTERNAL_QUERY', entity: 'invoice', entityKey: String(id), newValue: { to: Number(to.id), note: b.data.question }, ip: req.ip });
-    await sendMail(pool, to.login_id, `Question on invoice ${inv.invoice_num} (${inv.portal_ref})`, `${req.user!.fullName ?? 'A colleague'} asks:\n${b.data.question}\n\nAnswer on the AP portal: Approvals › Questions to me.`);
+    await sendMail(pool, to.login_id, `Question on invoice ${inv.invoice_num} (${inv.portal_ref})`, `${req.user!.fullName ?? 'A colleague'} asks about the invoice below:\n${b.data.question}\n\n${await billTable(pool, [id])}\n\nPlease answer in the AP Portal › Approvals › Questions to me.`   /* v48d (4.19 E41) */);
     return invoiceView(pool, id);
   });
   app.get('/api/invoice-queries', { preHandler: requireUser() }, async (req) =>
@@ -1314,7 +1320,9 @@ export default async function invoiceRoutes(app: FastifyInstance) {
     await pool.query('UPDATE invoice_query SET answer=$2, answered_at=now() WHERE id=$1', [q.id, b.data.answer]);
     await audit(pool, { actorId: me(req), action: 'INVOICE_QUERY_ANSWERED', entity: 'invoice', entityKey: String(q.invoice_id), newValue: { note: b.data.answer }, ip: req.ip });
     const a = (await pool.query('SELECT login_id FROM app_user WHERE id=$1', [q.asked_by])).rows[0];
-    if (a) await sendMail(pool, a.login_id, 'Your question was answered', `Answer:\n${b.data.answer}`);
+    if (a) { const qi = (await pool.query('SELECT portal_ref, invoice_num FROM invoice WHERE id=$1', [q.invoice_id])).rows[0];
+      await sendMail(pool, a.login_id, `Your question on invoice ${qi?.invoice_num ?? ''} (${qi?.portal_ref ?? ''}) was answered`,
+        `Your question:\n${q.question}\n\nAnswer:\n${b.data.answer}\n\n${await billTable(pool, [Number(q.invoice_id)])}`); }   // v48d (4.19 E42: which bill)
     return { ok: true };
   });
 

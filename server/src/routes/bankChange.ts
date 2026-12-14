@@ -3,6 +3,7 @@
 // DK's bank → callback to a known contact (not the one in the request) → approval by a different Finance user
 // (checker) → Oracle: new account at priority 1, old site assignment end-dated, payment hold on every site
 // (XXDK_AP_PORTAL_PKG.change_site_bank / hold_site) → the first payment run is held until Finance releases it.
+import { apContact } from '../lib/mailText.js';
 import { ouName, ouNames } from '../lib/ou.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash } from 'node:crypto';
@@ -92,11 +93,12 @@ export default async function bankChangeRoutes(app: FastifyInstance) {
          old ? maskAcct(old.account_last4) : null, doc.rows[0].id, JSON.stringify(checks)]);
       const bid = Number(r.rows[0].id);
       await c.query(`UPDATE bank_change SET ref = next_ref('BC') WHERE id=$1 AND ref IS NULL`, [bid]);
+      const ref = (await c.query('SELECT ref FROM bank_change WHERE id=$1', [bid])).rows[0]?.ref ?? bid;
       await audit(c, { actorId: me(req), action: 'BANK_CHANGE_REQUESTED', entity: 'supplier_case', entityKey: String(k.id),
                        newValue: { request: bid, account: maskAcct(d.acct.slice(-4)), ifsc: d.ifsc, reason: d.reason }, ip: req.ip });
       for (const to of await supplierEmails(c, Number(k.id)))
         await sendMail(c, to, 'Dorf Ketal: bank account change requested',
-          `A change of your bank account with Dorf Ketal to ${maskAcct(d.acct.slice(-4))} (IFSC ${d.ifsc}) was requested on the supplier portal. Dorf Ketal will call a known contact to confirm it, and the first payment after the change is held until Finance releases it.\nIf you did not ask for this, tell ap.portal@dorfketal.com at once.`);
+          `A change of your bank account with Dorf Ketal to ${maskAcct(d.acct.slice(-4))} (IFSC ${d.ifsc}) was requested on the Supplier Portal (request ${ref}). The first payment after the change is held until Finance releases it.\nIf you did not ask for this, tell ${await apContact(c, (await c.query('SELECT DISTINCT org_id FROM supplier_oracle_site WHERE case_id=$1', [k.id])).rows.map(r => Number(r.org_id)))} at once.`);   // v48d (4.19 E25: call-back not announced; AP contact of the unit)
       return bid;
     });
     return { ok: true, id };
@@ -161,7 +163,7 @@ export default async function bankChangeRoutes(app: FastifyInstance) {
       await c.query(`UPDATE supplier_bank SET ifsc=$2, holder_name=$3, account_type=$4, account_last4=$5, account_hash=$6, account_enc=$7, bank_name=$8, branch_name=$9
                       WHERE case_id=$1`, [b.case_id, b.ifsc, b.holder_name, b.account_type, b.account_last4, b.account_hash, b.account_enc, b.bank_name, b.branch_name]);
       for (const to of await supplierEmails(c, Number(b.case_id)))
-        await sendMail(c, to, 'Dorf Ketal: bank account changed', `Your bank account with Dorf Ketal is now ${maskAcct(b.account_last4)} (IFSC ${b.ifsc}). The first payment after the change is released once Dorf Ketal Finance confirms it.`);
+        await sendMail(c, to, 'Dorf Ketal: bank account changed', `Your bank account with Dorf Ketal is now ${maskAcct(b.account_last4)} (IFSC ${b.ifsc}) approved (request ${b.ref}). The first payment after the change is released once Dorf Ketal Finance confirms it.`);
     }
   });
   act('oracle-retry', async (c, b) => {
@@ -185,6 +187,6 @@ export default async function bankChangeRoutes(app: FastifyInstance) {
     if (b.oracle_status === 'DONE') throw err(400, 'Oracle is already changed: release the hold instead');
     await c.query(`UPDATE bank_change SET status='REJECTED', reject_reason=$2 WHERE id=$1`, [b.id, n.note]);
     for (const to of await supplierEmails(c, Number(b.case_id)))
-      await sendMail(c, to, 'Dorf Ketal: bank account change not accepted', `The change of your bank account to ${maskAcct(b.account_last4)} was not accepted: ${n.note}`);
+      await sendMail(c, to, `Dorf Ketal: bank account change not accepted (${b.ref})`, `The change of your bank account to ${maskAcct(b.account_last4)} (request ${b.ref}) was not accepted: ${n.note}`);
   });
 }

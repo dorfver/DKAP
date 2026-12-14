@@ -156,6 +156,16 @@ app registration as the invoice mailbox. There is no SMTP setting any more (IT e
 6. **One reader per mailbox:** only one portal (UAT *or* a local PC) may read the same mailbox; on a PC keep `INTAKE_MAILBOX` empty in `deploy\.env` while UAT reads it.
 7. **Secret expiry:** Masters › Settings › `mail_intake` › `secretExpires` = the secret's expiry date, even when intake is off: the same secret sends every portal e-mail; Admin is warned 30 days before (Administration › Oracle connection › Invoice mailbox).
 
+## 3h. v48d settings and Oracle views v1.39 (Decision Log 4.18 / 4.19 / 4.21)
+- Migration 060 runs by itself: it renames the OU 722 display name to "Taloja / Mumbai" (ou_location, list of OUs, employee Unit "Taloja"), adds the settings below and the tables for the daily My work mail.
+- Oracle: run `Queries\DK_AP_Portal_Oracle_Views_v1.39.sql` as APPS (one CREATE OR REPLACE VIEW of V13, READ-ONLY; EBS_TEST first, then PROD), then VA68 – VA70 → V139_VALIDATION.xlsx. The portal's About page asks for views v1.39 until it is run.
+- Masters › Settings (AP Finance, maker-checker):
+  - `ap_unit_contacts` – the AP e-mail address of each unit (ORG_ID 722, 102, 1193, 1499, 1801), named in e-mails about that unit. Empty = "the Dorf Ketal AP team" with no address.
+  - `supplier_visible_from` – "2026-04-01": suppliers see no Oracle invoice, advance or PO dated before it.
+  - `supplier_validate` – `{"maxTries": 2}`: "Validate my details" before submitting (runs only once `kyc_provider` is enabled).
+  - `work_digest` – `{"time": "10:00"}`: the one daily My work mail (IST).
+  - `gst_paid_digest` – `{"time": "19:00"}`: the one daily "Paid while not in GSTR-2B / GSTR-6A" mail (IST).
+
 ## 4. Reverse proxy (example, nginx)
 ```nginx
 server {

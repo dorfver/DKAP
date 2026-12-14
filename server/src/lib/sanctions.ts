@@ -393,7 +393,7 @@ export async function weeklyRescreen(): Promise<{ screened: number; hits: number
   } else note = 'Oracle not connected: only portal suppliers screened';
   await pool.query(`UPDATE sanction_run SET finished_at=now(), screened=$2, hits=$3, detail=$4 WHERE id=$1`, [run, screened, hits, note || null]);
   if (hits > 0) await mailRole(pool, 'AP_FINANCE', `Sanction screening: ${hits} new possible match(es) in the weekly re-screen`,
-    `The weekly re-screen checked ${screened} suppliers against the OFAC, UN, EU, UK and India MHA lists and found ${hits} new possible match(es). ` +
+    `The weekly re-screen checked ${screened} suppliers against the OFAC, UN, EU and UK lists and found ${hits} new possible match(es). ` +
     `Nothing is held in Oracle for a possible match; a Finance user marks each one as a false positive or a true match, and only a true match confirmed by the CFO puts the supplier's sites on payment hold.`);
   return { screened, hits };
 }

@@ -282,7 +282,7 @@ export function App() {
       {cur.id === 'inbox' && <Bills key="inbox" me={me} scope="approvals" />}
       {cur.id === 'done' && <Bills key="done" me={me} scope="approved" />}
       {cur.id === 'apq' && <Bills key="apq" me={me} scope="ap" />}
-      {cur.id === 'indexq' && <IndexerQueue />}
+      {cur.id === 'indexq' && <IndexerQueue openBill={has(me, 'AP_FINANCE', 'CFO', 'AP_MANAGER') ? openBill : undefined} />}
       {cur.id === 'aisvc' && <AiService />}
       {cur.id === 'allinv' && <Bills key="all" me={me} scope="all" />}
       {cur.id === 'account' && <ChangePassword onDone={() => {}} />}
@@ -314,7 +314,7 @@ export function App() {
       {cur.id === 'm:doc_checklist' && <DocChecklist key={cur.id} me={me} />}
       {cur.id.startsWith('m:') && cur.id !== 'm:doc_checklist' && <Masters key={cur.id} me={me} entity={cur.id.slice(2)} />}
     </main>
-    <VersionLine a={about} onOpen={() => setAboutOpen(true)} />
+    {/* v48d (4.18 point 2, Mitesh 12-Dec 21:03 "it should have about under My Account"): no version line in the menu; version and build time are in My account › About the portal */}
   </div>;
 }
 

@@ -14,6 +14,7 @@ import type { Q } from '../db.js';
 import { pool, tx } from '../db.js';
 import { audit } from './audit.js';
 import { sendMail } from './mail.js';
+import { dmy, xlsxAttachment } from './mailText.js';
 import { reportingManager, roleUsers, isAway } from './work.js';
 import { ouName } from './ou.js';
 
@@ -202,7 +203,10 @@ export async function advanceReminderTick(db: Q, now = new Date()) {
   if (today.endsWith('-01') && (await db.query(`INSERT INTO advance_reminder(prepay_invoice_id, kind) VALUES (0, $1) ON CONFLICT DO NOTHING RETURNING 1`, [`MONTHLY:${month}`])).rowCount) {
     const ag = await ageing(db);
     const text = ag.buckets.map(b => `${b.label}: ${b.count} advance(s), ${inr(b.amount)}`).join('\n');
-    for (const m of await roleUsers(db, ['AP_MANAGER'], null)) await sendMail(db, m.login_id, `Open advances – ageing ${month}`, `Open advances by days past the expected invoice date:\n${text}\n\nAdvances › Advance ledger & ageing.`);
+    // v48d (4.19 E67: an Excel report with all the details)
+    const xl = await xlsxAttachment(`DK_open_advances_ageing_${month}.xlsx`, 'Open advances', ['Unit', 'Oracle supplier id', 'Prepayment', 'Prepayment GL date', 'Expected invoice date', 'Days past the date', 'Left to apply (INR)'],
+      ag.advances.map(a => [ouName(a.orgId), a.vendorId, a.prepayNum, dmy(a.glDate), dmy(a.expectedDate), a.daysOverdue, Number(a.left.toFixed(2))]));
+    for (const m of await roleUsers(db, ['AP_MANAGER'], null)) await sendMail(db, m.login_id, `Open advances – ageing ${month}`, `Open advances by days past the expected invoice date:\n${text}\n\nEvery advance is in the attached Excel file (Advances › Advance ledger & ageing).`, false, [xl]);
     n++;
   }
   return n;
@@ -220,7 +224,6 @@ export async function oldAdvanceDigest(db: Q, now = new Date()) {
   const nameOf = (v: number) => names.get(v) ?? oraNames.get(v) ?? `Oracle supplier ${v}`;
   const managers = (await db.query(`SELECT u.id, u.login_id, array_agg(g.org_id) AS orgs FROM app_user u JOIN role_grant g ON g.app_user_id=u.id AND g.status='ACTIVE' AND g.role_code='AP_MANAGER'
                                      WHERE u.status='ACTIVE' GROUP BY u.id, u.login_id ORDER BY u.id`)).rows;
-  const csvCell = (x: unknown) => { const t = String(x ?? ''); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
   let n = 0;
   for (const m of managers) {
     const orgs = (m.orgs as (number | null)[]).map(o => o == null ? null : Number(o));
@@ -232,14 +235,13 @@ export async function oldAdvanceDigest(db: Q, now = new Date()) {
     const bySup = new Map<string, { count: number; left: number; oldest: number }>();
     for (const a of mine) { const k = `${nameOf(a.vendorId)} (${ouName(a.orgId)})`; const e = bySup.get(k) ?? { count: 0, left: 0, oldest: 0 }; e.count++; e.left += a.left; e.oldest = Math.max(e.oldest, a.daysOverdue); bySup.set(k, e); }
     const top = [...bySup.entries()].sort((x, y) => y[1].left - x[1].left).slice(0, 25).map(([k, e]) => `${k}: ${e.count} advance(s), ${inr(e.left)}, oldest ${e.oldest} days past the date`);
-    const csv = ['Unit,Supplier,Oracle supplier id,Prepayment,Prepayment GL date,Expected invoice date,Days past the date,Left to apply (INR)',
-      ...mine.sort((x, y) => x.orgId - y.orgId || nameOf(x.vendorId).localeCompare(nameOf(y.vendorId)) || y.daysOverdue - x.daysOverdue)
-        .map(a => [ouName(a.orgId), nameOf(a.vendorId), a.vendorId, a.prepayNum, a.glDate, a.expectedDate, a.daysOverdue, a.left.toFixed(2)].map(csvCell).join(','))].join('\r\n');
     await sendMail(db, m.login_id, `Old advances past their date – ${mine.length} advance(s), ${inr(total)} (${today})`,
       `Advances paid before the portal, ${cfg.oldAdvanceDays} days after the prepayment date and still not covered by an invoice, in your units. `
-      + `These suppliers are not mailed one by one (Decision Log 3.64).\n\nBy unit:\n${perOu.join('\n')}\n\nLargest ${top.length} of ${bySup.size} supplier(s):\n${top.join('\n')}\n\n`
-      + `Every advance is in the attached CSV. Close them by an invoice, a refund, a write-off or a debit note (Advances › Advance ledger & ageing).`,
-      false, [{ filename: `DK_old_advances_${today}.csv`, content: Buffer.from('\uFEFF' + csv, 'utf8'), contentType: 'text/csv' }]);
+      + `These suppliers are not mailed one by one.\n\nBy unit:\n${perOu.join('\n')}\n\nLargest ${top.length} of ${bySup.size} supplier(s):\n${top.join('\n')}\n\n`
+      + `Every advance is in the attached Excel file. Close them by an invoice, a refund, a write-off or a debit note (Advances › Advance ledger & ageing).`,
+      false, [await xlsxAttachment(`DK_old_advances_${today}.xlsx`, 'Old advances', ['Unit', 'Supplier', 'Oracle supplier id', 'Prepayment', 'Prepayment GL date', 'Expected invoice date', 'Days past the date', 'Left to apply (INR)'],
+        mine.sort((x, y) => x.orgId - y.orgId || nameOf(x.vendorId).localeCompare(nameOf(y.vendorId)) || y.daysOverdue - x.daysOverdue)
+          .map(a => [ouName(a.orgId), nameOf(a.vendorId), a.vendorId, a.prepayNum, dmy(a.glDate), dmy(a.expectedDate), a.daysOverdue, Number(a.left.toFixed(2))]))]);   // v48d (4.19 E68: xlsx, not CSV)
     n++;
   }
   return n;

@@ -4,6 +4,7 @@
 // an Oracle invoice of the portal's source that no portal bill stands for. The AP Managers get the exceptions by e-mail once a day.
 import type { Q } from '../db.js';
 import { sendMail } from './mail.js';
+import { textTable, xlsxAttachment } from './mailText.js';
 import { roleUsers } from './work.js';
 import { ouName } from './ou.js';
 import { todayIst } from './advances.js';
@@ -86,8 +87,12 @@ export async function reconMailTick(db: Q, now = new Date()) {
     const orgs = (await db.query(`SELECT org_id FROM role_grant WHERE app_user_id=$1 AND role_code='AP_MANAGER' AND status='ACTIVE'`, [m.id])).rows.map(r => r.org_id == null ? null : Number(r.org_id));
     const mine = orgs.includes(null) ? ex : ex.filter(e => orgs.includes(e.orgId));
     if (!mine.length) continue;
+    // v48d (4.19 E77: an Excel report; the body names only the count per unit)
+    const units = [...new Set(mine.map(e => e.unit))].map(u => [u, mine.filter(e => e.unit === u).length] as [string, number]);
     await sendMail(db, m.login_id, `Portal ↔ Oracle reconciliation ${today}: ${mine.length} exception(s)`,
-      mine.slice(0, 60).map(e => `${e.unit} · ${e.ref ?? e.invoiceNum} · ${e.supplier ?? ''} · ${e.detail}`).join('\n') + (mine.length > 60 ? `\n… and ${mine.length - 60} more` : '') + '\n\nAdministration › Portal ↔ Oracle reconciliation.');
+      `The reconciliation of ${today} found these exceptions:\n\n${textTable(['Unit', 'Exceptions'], units)}\n\nEvery exception is in the attached Excel file (Administration › Portal ↔ Oracle reconciliation).`, false,
+      [await xlsxAttachment(`Portal_Oracle_reconciliation_${today}.xlsx`, 'Exceptions', ['Unit', 'Portal reference number', 'Invoice number', 'Supplier', 'Detail'],
+        mine.map(e => [e.unit, e.ref ?? '', e.invoiceNum ?? '', e.supplier ?? '', e.detail]))]);
     n++;
   }
   return n;

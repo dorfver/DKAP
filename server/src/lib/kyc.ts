@@ -37,6 +37,14 @@ export const STATES: Record<string, string> = {
   '35': 'Andaman & Nicobar', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh', '97': 'Other Territory',
 };
 
+/** v48d (4.18 point 4b, Mitesh 12-Dec "4b ok"): suppliers never see Oracle messages – Dorf Ketal's own rows (duplicates, sanctions,
+ *  Master Data) are left out and any sentence that talks about Oracle is taken out of the rest. Finance sees the full list. */
+export function supplierSafeChecks(checks: Check[]): Check[] {
+  const clean = (t: string) => t.split(/(?<=[.;])\s+/).filter(x => !/\boracle\b/i.test(x)).join(' ').replace(/;\s*$/, '.').trim();
+  return checks.filter(c => !['Duplicates', 'Sanctions'].includes(c.area) && c.owner !== 'Master Data' && !/\boracle\b/i.test(c.check))
+    .map(c => ({ ...c, message: /\boracle\b/i.test(c.message) ? clean(c.message) || (c.result === 'PASS' ? 'OK' : 'Dorf Ketal checks this') : c.message }));
+}
+
 const mk = (area: string, check: string, result: Result, message: string, owner: Owner): Check => ({ area, check, result, message, owner });
 
 export const maskPan = (p?: string | null) => p && p.length === 10 ? `XXXXX${p.slice(5, 9)}X` : p ? 'XXXXXXXXXX' : '';

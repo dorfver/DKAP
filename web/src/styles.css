@@ -51,7 +51,7 @@ main{padding:22px 28px;min-width:0}h1{font-size:22px;margin:0 0 4px}.sub{color:v
 .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}.diff td:first-child{color:var(--muted);width:30%}
 .chg{background:var(--warn-bg)}.small{font-size:13px;color:var(--muted)}
 @media (max-width:800px){.top .who span{display:none}.shell{grid-template-columns:1fr}.side{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line)}.side>div{display:flex}.grp,.ntools{display:none}.nav{white-space:nowrap;width:auto}.nav.hid{display:block}}
-.lov{position:relative}.lov-list{position:absolute;z-index:20;left:0;right:0;top:100%;margin-top:2px;max-height:260px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.lov{position:relative}.lov-list{position:absolute;z-index:40;left:0;right:0;top:100%;margin-top:2px;max-height:260px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 6px 18px rgba(0,0,0,.12)}
 .lov-opt{padding:6px 10px;cursor:pointer;font-size:14px}.lov-opt.hi{background:var(--accent-soft)}
 .modal .grid2{overflow:visible}.ro{background:var(--soft)}
 .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border:1px solid var(--line);border-radius:20px;padding:4px 10px;cursor:pointer;font-size:13px;background:var(--panel)}
@@ -420,3 +420,7 @@ body.wideview .review.beside{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
 /* v48a point 14 (Decision Log 4.05 / 4.06): the version block at the bottom of the menu never covers the last menu item */
 .menu,.mrail{padding-bottom:64px}
 .shell.pinned .menu{max-height:100vh;overflow:auto}
+
+/* v48d (4.18 point 3): a list near the bottom (or above the Back / Next bar) opens upwards and is drawn over the bar */
+.lov-list.up{top:auto;bottom:100%;margin-top:0;margin-bottom:2px}
+.lov:focus-within{z-index:41;position:relative}

@@ -34,7 +34,8 @@ function listWhere(p: z.infer<typeof ListQ>) {
   if (p.q) {
     const n = normRef(p.q);
     a.push(n); const i1 = a.length; a.push(`%${p.q}%`); const i2 = a.length;
-    w.push(`(EXISTS (SELECT 1 FROM customs_ref r WHERE r.doc_id=d.id AND r.norm LIKE $${i1} || '%') OR d.party_name ILIKE $${i2} OR d.counterparty ILIKE $${i2} OR d.cb_name ILIKE $${i2})`);
+    // v48d (4.18 point 10): any part of a number from 4 characters (2607005001 finds DKCIPL/EXP/2607005001); shorter = start of a number
+    w.push(`(EXISTS (SELECT 1 FROM customs_ref r WHERE r.doc_id=d.id AND r.norm LIKE ${n.length >= 4 ? `'%' || ` : ''}$${i1} || '%') OR d.party_name ILIKE $${i2} OR d.counterparty ILIKE $${i2} OR d.cb_name ILIKE $${i2})`);
   }
   return { where: w.length ? `WHERE ${w.join(' AND ')}` : '', args: a };
 }
@@ -86,7 +87,8 @@ export default async function customsRoutes(app: FastifyInstance) {
   app.get('/api/customs/files/:id', { preHandler: requireUser(...VIEW) }, async (req, reply) => {
     const f = (await pool.query(`SELECT file_name, content FROM customs_file WHERE id=$1`, [Number((req.params as any).id)])).rows[0];
     if (!f) return reply.code(404).send({ error: 'Not found' });
-    reply.header('content-type', 'application/pdf').header('content-disposition', `inline; filename="${String(f.file_name).replace(/[^\w.\-]/g, '_')}"`);
+    // v48d (4.18 points 6 / 8): the BOE / shipping bill PDF may be shown in the portal's own page (same origin), like invoices and PO copies
+    reply.header('X-Frame-Options', 'SAMEORIGIN').header('content-type', 'application/pdf').header('content-disposition', `inline; filename="${String(f.file_name).replace(/[^\w.\-]/g, '_')}"`);
     return reply.send(f.content);
   });
 

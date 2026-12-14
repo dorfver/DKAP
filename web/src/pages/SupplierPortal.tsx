@@ -32,7 +32,7 @@ export function SupplierHome({ go }: { go: (id: string) => void }) {
     <div className="tiles"><div className="tile" onClick={() => go('vupload')}><span className="small">Submit invoice</span><b>→</b></div>
       <div className="tile" onClick={() => go('vinv')}><span className="small">My invoices</span><b>→</b></div>
       <div className="tile" onClick={() => go('registration')}><span className="small">Registration and change requests</span><b>→</b></div></div>
-    <div className="card"><p>Non-PO invoices: submit them here; they go to the Dorf Ketal person who used the service, then to Accounts Payable and Oracle. Purchase orders, payments and advances open here with the next releases.</p></div></>;
+    <div className="card"><p>Non-PO invoices: submit them here; they go to the Dorf Ketal person who used the service, then to Accounts Payable. Purchase orders, payments and advances open here with the next releases.</p></div></>;
 }
 
 export function SupplierRegistration() {
@@ -154,7 +154,7 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
   if (step === 2) {
     const setG = (n: number, k: keyof Gst, val: string) => setGst(gst.map((g, i) => i === n ? { ...g, [k]: k === 'gstin' ? val.toUpperCase() : val } : g));
     const e = (n: number, k: string) => errors[`gst.${n}.${k}`];
-    body = <><p className="hint">One row per state registration. Each becomes a separate supplier site in Oracle.</p>
+    body = <><p className="hint">One row per state registration. Each becomes a separate supplier site at Dorf Ketal.</p>
       {errors.gst && <div className="msg err">{errors.gst}</div>}
       {gst.map((g, n) => <div className="card" key={g.id ?? `n${n}`} style={{ marginTop: 10 }}><div className="sec-title"><h3>Site {n + 1}{g.oracleKnown && <> <Pill k="ok">already with Dorf Ketal</Pill></>}</h3>
         {gst.length > 1 && !g.oracleKnown && <button className="btn sm ghost" type="button" onClick={() => setGst(gst.filter((_, i) => i !== n))}>Remove</button>}</div>
@@ -198,7 +198,7 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
         <Field label={<>Bank name <span className="hint">from IFSC</span></>}><input readOnly className="ro" value={ifsc?.bank ?? ''} /></Field>
         <Field label={<>Branch <span className="hint">from IFSC</span></>}><input readOnly className="ro" value={ifsc?.branch ?? ''} /></Field>
         <Field label={<>Bank address <span className="hint">from IFSC</span></>}><input readOnly className="ro" value={ifsc?.address ?? ''} /></Field>
-        {ifsc && <div className="f full hint">{ifsc.known ? <Pill k="ok">Found in the Oracle bank branch list</Pill> : ifsc.message ? <Pill k={ifsc.known === false ? 'bad' : ''}>{ifsc.message}</Pill> : null}</div>}</>}
+        {ifsc && <div className="f full hint">{ifsc.known ? <Pill k="ok">Bank branch found</Pill> : ifsc.message ? <Pill k={ifsc.known === false ? 'bad' : ''}>{ifsc.message}</Pill> : null}</div>}</>}
     {d.iec === 'Yes' && T('adCode', 'Bank AD code (IEC registered)')}
     {/* v48a point 22 (Decision Log 4.05): a foreign supplier gives the bank's letter confirming the account, not a cheque */}
     <Field label={imp ? "Bank letter (the bank's confirmation of the account)" : 'Cancelled cheque or bank letter'} req err={errors.cheque} full><Upload label="Upload" file={docOf('CHEQUE')?.file_name} docId={docOf('CHEQUE')?.id} onFile={f => upload('CHEQUE', f)} /></Field>
@@ -224,6 +224,7 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
     {T('email3', 'Email 3', { type: 'email' })}{T('email4', 'Email 4', { type: 'email' })}
   </div>;
   if (step === 6) body = <><CheckTable checks={cs} />
+    {!ro && <ValidateMine save={() => save(6, 6)} />}
     <label className="chk" style={{ marginTop: 12 }}><input type="checkbox" checked={d.decl === true} onChange={e => set('decl')(e.target.checked)} /> I declare that the information is true and correct, and I will inform Dorf Ketal of any change within 15 days.</label>
     {errors.decl && <span className="ferr">{errors.decl}</span>}</>;
 
@@ -252,7 +253,7 @@ function RegSummary({ v }: { v: View }) {
   const DOCN: Record<string, string> = { PAN: 'PAN copy', GST: 'GST certificate', GST_DECL: 'GST declaration', CHEQUE: 'Cancelled cheque / bank letter', UDYAM: 'Udyam certificate', MSME_DECL: 'MSME declaration',
     LDC: 'Lower deduction certificate', INCORPORATION: 'Incorporation certificate', TRC: 'Tax residency certificate', QUALITY: 'Quality certificate', FORM10F: 'Form 10F' };
   const st = (c?: string) => c ? `${c} ${v.lists.states[c] ?? ''}` : '';
-  return <div className="card"><div className="prow between"><h3>Your registration</h3><span className="small">{v.ref}{v.supplierNumber ? ` · Oracle supplier ${v.supplierNumber}` : ''}</span></div>
+  return <div className="card"><div className="prow between"><h3>Your registration</h3><span className="small">{v.ref}{v.supplierNumber ? ` · Supplier no. ${v.supplierNumber}` : ''}</span></div>
     <h4 style={{ margin: '12px 0 6px' }}>Company</h4>
     <dl className="kv kv2">{kv('Legal name', d.legalName)}{kv('Trade name', d.trade)}{kv('Constitution', [d.constitution, d.domestic].filter(Boolean).join(' · '))}
       {kv('Business', [d.business, d.goods].filter(Boolean).join(' · '))}{kv(d.domestic === 'Import' ? 'Tax ID' : 'PAN', d.pan, true)}{kv(d.constitution === 'LLP' ? 'LLPIN' : 'CIN', d.cin, true)}
@@ -310,7 +311,7 @@ function CityPick({ state, value, onChange }: { state: string | null; value: str
   useEffect(() => { if (list && list.length && value && !list.some(c => c.meaning.toUpperCase() === value.toUpperCase())) setOther(true); }, [list, value]);
   if (!state || !list || !list.length || other) return <>
     <input value={value} maxLength={60} onChange={e => onChange(e.target.value)} placeholder={state && list?.length ? 'Type the city' : undefined} />
-    {other && list && list.length > 0 && <button type="button" className="btn sm ghost" style={{ marginTop: 4 }} onClick={() => { setOther(false); onChange(''); }}>Pick from the Oracle list instead</button>}</>;
+    {other && list && list.length > 0 && <button type="button" className="btn sm ghost" style={{ marginTop: 4 }} onClick={() => { setOther(false); onChange(''); }}>Pick from the list instead</button>}</>;
   const items = [...[...new Set(list.map(c => c.meaning))].sort().map(c => ({ value: c, label: c })), { value: '__other', label: 'Not in the list – type the city' }];
   return <Combo items={items} value={value} placeholder={`Type to search ${list.length} cities`} onPick={x => x === '__other' ? (setOther(true), onChange('')) : onChange(x ?? '')} />;
 }
@@ -352,7 +353,7 @@ function Registered({ v, reload }: { v: View; reload: () => void }) {
         <Field label="IFSC" req><input maxLength={11} value={b.ifsc} onChange={e => { const x = e.target.value.toUpperCase(); setB({ ...b, ifsc: x }); lookBank(x); }} /></Field>
         <Field label={<>Bank name <span className="hint">from IFSC</span></>}><input readOnly className="ro" value={bi?.bank ?? ''} /></Field>
         <Field label={<>Branch <span className="hint">from IFSC</span></>}><input readOnly className="ro" value={bi?.branch ?? ''} /></Field>
-        {bi && <div className="f full hint">{bi.known ? <Pill k="ok">Found in the Oracle bank branch list</Pill> : bi.message ? <Pill k={bi.known === false ? 'bad' : ''}>{bi.message}</Pill> : null}</div>}
+        {bi && <div className="f full hint">{bi.known ? <Pill k="ok">Bank branch found</Pill> : bi.message ? <Pill k={bi.known === false ? 'bad' : ''}>{bi.message}</Pill> : null}</div>}
         <Field label="Name on bank account" req><input value={b.holderName} onChange={e => setB({ ...b, holderName: e.target.value })} /></Field>
         <Field label="Account type"><Select value={b.acctType} placeholder={null} onChange={x => setB({ ...b, acctType: x })} options={v.lists.acctTypes} /></Field>
         <Field label="Reason for the change" req><input value={b.reason} onChange={e => setB({ ...b, reason: e.target.value })} /></Field>
@@ -382,4 +383,30 @@ function Registered({ v, reload }: { v: View; reload: () => void }) {
       <tbody>{v.requests.map(r => <tr key={r.ref}><td className="mono">{r.ref}</td><td>{new Date(r.requested_at).toLocaleDateString('en-IN')}</td><td className="mono">XXXXXX{r.account_last4} · {r.ifsc}</td>
         <td><Pill k={r.status === 'DONE' ? 'ok' : r.status === 'REJECTED' ? 'bad' : 'warn'}>{r.status === 'OPEN' ? (r.hold_status === 'HELD' ? 'Changed; first payment held' : 'With Dorf Ketal') : r.status === 'DONE' ? 'Completed' : 'Not accepted'}</Pill></td></tr>)}</tbody></table></div></div>}
   </>;
+}
+
+/** v48d (Decision Log 4.21 point 4, Mitesh 14-Dec): "Validate my details" – the supplier runs the online GSTIN / PAN / MSME /
+ *  bank checks on what it saved and sees the result before submitting; at most maxTries (2), then only Submit is left. */
+function ValidateMine({ save }: { save: () => Promise<unknown> }) {
+  const [v, setV] = useState<any>(null); const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
+  useEffect(() => { api('/api/supplier/validate').then(setV).catch(() => setV(null)); }, []);
+  if (!v) return null;
+  const run = async () => {
+    setBusy(true); setErr('');
+    try { await save(); setV(await api('/api/supplier/validate', {})); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  const ST: Record<string, [string, string]> = { PASS: ['ok', 'Matches'], FAIL: ['bad', 'Does not match'], ERROR: ['warn', 'Could not check'], NOT_CHECKED: ['', 'Not validated yet'] };
+  return <div className="card" style={{ marginTop: 12 }} role="region" aria-label="Validate my details">
+    <div className="sec-title"><h3>Validate my details</h3>
+      {v.connected && <Pill k={v.left ? 'info' : ''}>{v.left ? `${v.left} of ${v.maxTries} validation(s) left` : 'No validation left'}</Pill>}</div>
+    {!v.connected ? <p className="small hint">Online validation of GSTIN, PAN, MSME and bank account is not connected yet. Dorf Ketal checks these details after you submit.</p>
+      : <><p className="small">Check your GSTIN, PAN, MSME registration and bank account online before you submit and see what the registries return. You can do this at most {v.maxTries} time(s); a detail you have not changed is not checked again. After that, submit – Dorf Ketal checks the details again.</p>
+        <table className="tbl compact" style={{ marginTop: 6 }}><thead><tr><th>Detail</th><th>Value</th><th>Result</th><th>What was found</th></tr></thead>
+          <tbody>{v.items.map((i: any, n: number) => <tr key={n}><td>{i.label}</td><td className="mono small">{i.subject}</td>
+            <td><Pill k={ST[i.status]?.[0] ?? ''}>{ST[i.status]?.[1] ?? i.status}</Pill></td>
+            <td className="small">{i.message ?? '—'}{i.details && Object.keys(i.details).length > 0 && <div className="hint">{Object.entries(i.details).map(([k, x]) => `${k}: ${x ?? '—'}`).join(' · ')}</div>}</td></tr>)}</tbody></table>
+        <div className="prow" style={{ gap: 8, marginTop: 8 }}>
+          <button type="button" className="btn ghost" disabled={busy || !v.left} onClick={run}>{busy ? 'Validating…' : v.left ? 'Validate my details' : 'Validation used – please submit'}</button>
+          {err && <span className="bad-text small">{err}</span>}</div></>}
+  </div>;
 }

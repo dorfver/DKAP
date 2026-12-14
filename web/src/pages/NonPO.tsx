@@ -447,7 +447,7 @@ export function SupplierPayments() {
       render: r => r.payments.length ? r.payments.map((p: any, i: number) => <div key={i} className="small">{fmtD(p.date)} · {inr(p.amount)} · {p.utr ?? 'UTR after bank reconciliation'}</div>) : '—' },
   ];
   return <>
-    <div className="head"><div><h1>Payments</h1><p className="sub">Every payment Dorf Ketal made to you, with the invoices it settled and what was deducted (TDS, debit notes), and the status of each of your invoices in Dorf Ketal's books (Oracle). The bank UTR shows once the payment is reconciled.</p></div></div>
+    <div className="head"><div><h1>Payments</h1><p className="sub">Every payment Dorf Ketal made to you, with the invoices it settled and what was deducted (TDS, debit notes), and the status of each of your invoices in Dorf Ketal's books (Oracle). The bank UTR shows once the payment is reconciled.{v?.visibleFrom ? ` Shown from ${fmtD(v.visibleFrom)}: invoices dated earlier are not listed; a payment made since then lists every invoice it settled.` : ''}</p></div></div>
     <dl className="kv kv2"><div><dt>Outstanding</dt><dd>{inr(v.invoices.reduce((a: number, r: any) => a + r.remaining, 0))}</dd></div>
       <div><dt>Paid</dt><dd>{inr(checks.reduce((a: number, c: any) => a + c.total, 0))}</dd></div></dl>
     <div className="chips" style={{ margin: '12px 0' }}><span className={`chip ${tab === 'pay' ? 'on' : ''}`} onClick={() => setTab('pay')}>Payments ({checks.length})</span>

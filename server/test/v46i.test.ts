@@ -167,7 +167,7 @@ describe('3.42 pt 8: lane rates of transport bills', () => {
 describe('3.42 pts 1, 6: unit names, note per audience', () => {
   it('shows units by name, never the Oracle number', () => {
     expect(ouName(1801)).toBe('Mundra'); expect(ouName('1193')).toBe('Dahej'); expect(ouName(4)).toBe('another unit');
-    expect(ouNames([1801, 1801, 722])).toBe('Mundra, Taloja');
+    expect(ouNames([1801, 1801, 722])).toBe('Mundra, Taloja / Mumbai');
   });
   it('suppliers get only the supplier lines of the update note and no internal details', async () => {
     const sup = (await makeUser('v46i.note@example.com', ['SUPPLIER'], 'SUPPLIER'), await signIn(app, 'v46i.note@example.com'));

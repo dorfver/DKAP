@@ -3,6 +3,7 @@
 //   AP:       the PO part of the bill review – 3-way match grid, issue cards (Accept / Ask), LD proposal, match analysis, GRN confirm,
 //             what AP keys on Oracle's ERS invoice; Purchase orders (list + the same 5 tabs); ERS not claimed; PO copies.
 //   DK Requester: Purchase orders they raised the requisition for, raised, or approved (V43).
+import { supplierVisibleFrom } from '../lib/poAge.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { pool, tx } from '../db.js';
@@ -363,7 +364,7 @@ export default async function poRoutes(app: FastifyInstance) {
         for (const p of mine) p.buyer = b.find(x => Number(x.po_header_id) === p.poHeaderId)?.buyer_name ?? null;
       } catch { /* V44 not created yet */ }
     }
-    return { oracle: true, pos: out.sort((a, b) => String(b.poDate ?? '').localeCompare(String(a.poDate ?? ''))) };
+    return { oracle: true, visibleFrom: await supplierVisibleFrom(pool), pos: out.sort((a, b) => String(b.poDate ?? '').localeCompare(String(a.poDate ?? ''))) };
   });
 
   // ------------------------------------------------------------ the PO page (supplier, AP, DK Requester)

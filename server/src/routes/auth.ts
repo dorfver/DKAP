@@ -22,7 +22,7 @@ export async function issueSetPasswordLink(db: { query: typeof pool.query }, use
   const subject = why === 'INVITE' ? 'Your Dorf Ketal AP Portal account' : 'Reset your Dorf Ketal AP Portal password';
   const body = `${why === 'INVITE' ? 'An account has been created for you on the Dorf Ketal AP Portal.' : 'A password reset was requested for your account.'}\n\n` +
     `User ID: ${loginId}\nSet your password here (valid ${hours} hours, single use):\n${link}\n\n` +
-    `If you did not expect this e-mail, ignore it and tell ap.portal@dorfketal.com.`;
+    `If you did not expect this e-mail, ignore it and tell the Dorf Ketal AP team.`;   // v48d (4.19 E01: the old address was wrong)
   await sendMail(db, loginId, subject, body, true);
 }
 

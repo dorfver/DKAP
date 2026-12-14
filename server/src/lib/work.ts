@@ -5,6 +5,7 @@
 // The work is read from the portal's own tables every few minutes (sync), so no screen has to remember to create it.
 import type { Q } from '../db.js';
 import { sendMail } from './mail.js';
+import { MAX_ROWS_IN_BODY, REGARDS, dear, dmy, textTable, xlsxAttachment } from './mailText.js';
 import { oracle, oracleConfigured } from './oracle.js';
 
 export type Sla = { days: number; esc1: string | null; esc2: string | null };
@@ -301,29 +302,89 @@ async function target(db: Q, kind: string | null, w: any): Promise<{ emails: str
 const ownerEmails = async (db: Q, w: any) => w.owner_id ? [(await activeUser(db, Number(w.owner_id)))?.login_id].filter(Boolean) as string[]
   : (await roleUsers(db, [w.owner_role ?? 'AP_FINANCE'], w.org_id)).map(u => u.login_id);
 
-/** Reminder on the due day, level 1 when the SLA is missed, level 2 two working days after level 1. */
+/** Reminder on the due day, level 1 when the SLA is missed, level 2 two working days after level 1.
+ *  v48d (Decision Log 4.21 point 7, Mitesh 14-Dec "do not want HOD emails to fill by portal multiple emails"; 7a "10am IST",
+ *  7b "yes one email"): nothing is mailed per item any more – each reminder / escalation is queued in work_digest and
+ *  sendWorkDigest sends ONE e-mail a day at 10:00 IST per receiver and activity, listing every item. */
 export async function tickWork(db: Q, now = new Date()) {
   const sla = await slaOf(db); let n = 0;
+  const queue = async (to: string[], kind: 'DUE' | 'ESC1' | 'ESC2', w: any, line: Record<string, unknown>) => {
+    for (const e of [...new Set(to.map(x => x.toLowerCase()))])
+      await db.query(`INSERT INTO work_digest(to_email, kind, work_type, work_item_id, line) VALUES ($1,$2,$3,$4,$5)`, [e, kind, w.work_type, w.id, JSON.stringify(line)]);
+  };
   for (const w of (await db.query(`SELECT * FROM work_item WHERE status='OPEN' AND due_at IS NOT NULL`)).rows) {
     const s = sla[w.work_type]; if (!s) continue;
-    const due = new Date(w.due_at); const label = WORK_LABEL[w.work_type] ?? w.work_type;
+    const due = new Date(w.due_at);
+    const ownerName = w.owner_id ? (await activeUser(db, Number(w.owner_id)))?.full_name ?? '—' : (w.owner_role ?? '—');
+    const base = { title: w.title, due: due.toISOString(), slaDays: w.sla_days, owner: ownerName, location: w.location ?? null };
     if (!w.reminded_at && now >= dayStart(due) && w.work_type !== 'DOC_EXPIRY') {
-      for (const to of await ownerEmails(db, w)) await sendMail(db, to, `Due today: ${label} – ${w.title}`, `${label}: ${w.title} is due ${due.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} (SLA ${w.sla_days} working day(s)). Open it from My work in the AP Portal.`);
+      await queue(await ownerEmails(db, w), 'DUE', w, base);
       await db.query('UPDATE work_item SET reminded_at=now() WHERE id=$1', [w.id]); n++;
     }
     if (!w.esc1_at && now > due) {
       let t = await target(db, s.esc1, w); let note = t?.note ?? '';
       if (!t || !t.emails.length) { const t2 = await target(db, s.esc2, w); if (t2?.emails.length) { note = `${note ? note + '; ' : ''}straight to ${t2.note}`; t = t2; } }
       const to = t?.emails ?? [];
-      for (const e of to) await sendMail(db, e, `Overdue: ${label} – ${w.title}`, `${label}: ${w.title} was due ${due.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} and is still open. Owner: ${w.owner_id ? (await activeUser(db, Number(w.owner_id)))?.full_name ?? '—' : w.owner_role}. It shows under "Overdue – escalated" in your My work page.`);
+      await queue(to, 'ESC1', w, { ...base, level: 1 });
       await db.query('UPDATE work_item SET esc1_at=now(), esc1_to=$2, esc1_note=$3 WHERE id=$1', [w.id, to.join(', '), note || 'No receiver']); n++;
     } else if (w.esc1_at && !w.esc2_at && s.esc2 && now > addWorkingDays(new Date(w.esc1_at), 2)) {
       const t = await target(db, s.esc2, w); const to = t?.emails ?? [];
-      for (const e of to) await sendMail(db, e, `Still overdue: ${label} – ${w.title}`, `${label}: ${w.title} was due ${due.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}; level 1 (${w.esc1_note}) was told on ${new Date(w.esc1_at).toLocaleDateString('en-IN')}. It is still open.`);
+      await queue(to, 'ESC2', w, { ...base, level: 2, level1: `${w.esc1_note} on ${dmy(w.esc1_at)}` });
       await db.query('UPDATE work_item SET esc2_at=now(), esc2_to=$2, esc2_note=$3 WHERE id=$1', [w.id, to.join(', '), t?.note ?? 'No receiver']); n++;
     }
   }
   return n;
+}
+
+/** v48d (4.21 point 7): the 10:00 IST daily mail – one per receiver and activity (work type) with all its items still open.
+ *  Runs once per India day, at or after digest time (setting work_digest.time, default 10:00). Items closed since they were
+ *  queued are left out; a group with nothing left sends nothing. */
+export async function sendWorkDigest(db: Q, now = new Date()): Promise<number> {
+  const cfg = (await db.query(`SELECT value FROM setting WHERE key='work_digest'`)).rows[0]?.value ?? {};
+  const [hh, mm] = String(cfg.time ?? '10:00').split(':').map(Number);
+  const ist = new Date(now.getTime() + 330 * 60_000);
+  if (ist.getUTCHours() * 60 + ist.getUTCMinutes() < (hh || 10) * 60 + (mm || 0)) return 0;
+  const day = ist.toISOString().slice(0, 10);
+  if (!(await db.query(`INSERT INTO gst_notice(kind, key) VALUES ('WORK_DIGEST', $1) ON CONFLICT DO NOTHING RETURNING 1`, [day])).rowCount) return 0;
+  const rows = (await db.query(`SELECT d.*, w.status AS item_status FROM work_digest d LEFT JOIN work_item w ON w.id=d.work_item_id
+                                 WHERE d.sent_at IS NULL ORDER BY d.to_email, d.work_type, d.kind, d.id`)).rows;
+  const groups = new Map<string, any[]>();
+  for (const r of rows) { const k = `${r.to_email}|${r.work_type}`; if (!groups.has(k)) groups.set(k, []); groups.get(k)!.push(r); }
+  let sent = 0;
+  for (const [k, g] of groups) {
+    const [to, type] = k.split('|');
+    const open = g.filter(r => r.item_status === 'OPEN');
+    // one line per item: the highest level it reached today
+    const best = new Map<string, any>();
+    for (const r of open) { const cur = best.get(String(r.work_item_id)); const rank = (x: string) => ({ DUE: 0, ESC1: 1, ESC2: 2 } as Record<string, number>)[x];
+      if (!cur || rank(r.kind) > rank(cur.kind)) best.set(String(r.work_item_id), r); }
+    const items = [...best.values()];
+    if (items.length) {
+      const label = WORK_LABEL[type] ?? type;
+      const who = (await db.query(`SELECT full_name FROM app_user WHERE lower(login_id)=$1 LIMIT 1`, [to])).rows[0]?.full_name ?? null;
+      const n = (kind: string) => items.filter(x => x.kind === kind).length;
+      const parts = [n('ESC2') && `${n('ESC2')} still overdue`, n('ESC1') && `${n('ESC1')} overdue`, n('DUE') && `${n('DUE')} due today`].filter(Boolean).join(', ');
+      const KIND: Record<string, string> = { DUE: 'Due today', ESC1: 'Overdue – escalated', ESC2: 'Still overdue (level 2)' };
+      const head = ['Status', 'Item', 'Due', 'Owner'];
+      const lines = items.map(x => [KIND[x.kind], String(x.line.title), dmy(x.line.due), String(x.line.owner ?? '—')]);
+      const attach = items.length > MAX_ROWS_IN_BODY ? [await xlsxAttachment(`My_work_${type}_${day}.xlsx`, label, [...head, 'Level 1 told'], items.map(x => [KIND[x.kind], String(x.line.title), dmy(x.line.due), String(x.line.owner ?? '—'), x.line.level1 ?? '']))] : undefined;
+      const body = `${dear(who)}
+
+${label}: ${parts} as of ${dmy(now)}.${n('ESC1') + n('ESC2') ? ' The overdue items are escalated to you because they missed their SLA.' : ''}
+
+`
+        + (attach ? `The ${items.length} items are in the attached Excel file.` : textTable(head, lines))
+        + `
+
+Open them from My work in the AP Portal (overdue items show under "Overdue – escalated").
+
+${REGARDS}`;
+      await sendMail(db, to, `AP Portal – ${label}: ${parts}`, body, false, attach);
+      sent++;
+    }
+    await db.query(`UPDATE work_digest SET sent_at=now() WHERE id = ANY($1)`, [g.map(r => r.id)]);
+  }
+  return sent;
 }
 
 // ---------------------------------------------------------------- MSME master update (item 8)

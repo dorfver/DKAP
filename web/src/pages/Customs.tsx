@@ -100,8 +100,9 @@ function CustomsDoc({ id, back }: { id: number; back: () => void }) {
         <Tbl title="Containers" rows={x.containers ?? []} cols={[['container_no', 'Container'], ['seal_no', 'Seal'], ...(boe ? [['fcl_lcl', 'FCL / LCL'], ['truck_no', 'Truck']] as [string, string][] : [['stuffing_date', 'Stuffing date']] as [string, string][]), ['iso_check', 'Check digit']]} />
         <Tbl title={boe ? 'Supplier invoices' : 'Export invoices'} rows={x.invoices ?? []} cols={[['invoice_no', 'Invoice'], ['invoice_date', 'Date'], [boe ? 'supplier_name' : 'buyer_name', boe ? 'Supplier' : 'Buyer'],
           ['invoice_value', 'Value'], ['currency', 'Currency'], ['inco_term', 'Term'], ['po_no', 'PO']]} />
-        {boe ? <Tbl title="Items" rows={(x.items ?? []).map((i: any) => ({ ...i, bcd: i.amount?.BCD, igst: i.amount?.IGST, rate: i.rate?.IGST }))}
-            cols={[['inv_sno', 'Inv'], ['item_sno', 'Item'], ['cth', 'CTH'], ['desc', 'Description'], ['assess_value', 'Assessable value'], ['bcd', 'BCD'], ['rate', 'IGST %'], ['igst', 'IGST'], ['total_duty', 'Duty']]} />
+        {/* v48d (4.18 point 9): SWS column; "Duty" renamed "Total duty" */}
+        {boe ? <Tbl title="Items" rows={(x.items ?? []).map((i: any) => ({ ...i, bcd: i.amount?.BCD, sws: i.amount?.SWS, igst: i.amount?.IGST, rate: i.rate?.IGST }))}
+            cols={[['inv_sno', 'Inv'], ['item_sno', 'Item'], ['cth', 'CTH'], ['desc', 'Description'], ['assess_value', 'Assessable value'], ['bcd', 'BCD'], ['sws', 'SWS'], ['rate', 'IGST %'], ['igst', 'IGST'], ['total_duty', 'Total duty']]} />
           : <Tbl title="Items" rows={x.items ?? []} cols={[['inv_sno', 'Inv'], ['item_sno', 'Item'], ['hs_code', 'HS'], ['description', 'Description'], ['qty', 'Qty'], ['uqc', 'UQC'], ['fob_inr', 'FOB ₹'],
             ['igst_status', 'IGST'], ['dbk_amt', 'Drawback'], ['rodtep_value', 'RoDTEP']]} />}
         <Tbl title={boe ? 'Licence / scrip debits' : 'AA / DFIA licences'} rows={x.licences ?? []} cols={boe
@@ -150,11 +151,23 @@ function IntakeAdmin() {
   const load = () => api<any>('/api/customs/status').then(x => { setS(x); setFolder(f => f || x.settings.backlogFolder); }).catch(e => setMsg({ t: 'err', s: e.message }));
   useEffect(() => { load(); const t = setInterval(load, 20_000); return () => clearInterval(t); }, []);
   const run = (p: Promise<any>, ok: string) => { setBusy(true); setMsg(null); p.then(() => { setMsg({ t: 'ok', s: ok }); load(); }).catch(e => setMsg({ t: 'err', s: e.message })).finally(() => setBusy(false)); };
+  // v48d (4.18 point 7): sent in batches of 10 with a progress line; a batch that fails does not stop the others; summary at the end
+  const [prog, setProg] = useState<string | null>(null);
   const upload = async (files: FileList) => {
     const list = Array.from(files).slice(0, 100); setBusy(true); setMsg(null);
-    try { const up = await Promise.all(list.map(fileToUpload)); const r = await api<any>('/api/customs/upload', { files: up.map(u => ({ name: u.fileName, base64: u.base64 })) });
-      setMsg({ t: 'ok', s: `${r.new} new PDF(s) – reading now; ${r.alreadyThere} already there; ${r.skipped} not a PDF.` }); load(); }
-    catch (e: any) { setMsg({ t: 'err', s: e.message }); } finally { setBusy(false); }
+    const tot = { new: 0, alreadyThere: 0, skipped: 0, failed: [] as string[] };
+    try {
+      for (let i = 0; i < list.length; i += 10) {
+        const part = list.slice(i, i + 10);
+        setProg(`Uploading ${i + 1}–${i + part.length} of ${list.length}…`);
+        try { const up = await Promise.all(part.map(fileToUpload)); const r = await api<any>('/api/customs/upload', { files: up.map(u => ({ name: u.fileName, base64: u.base64 })) });
+          tot.new += r.new; tot.alreadyThere += r.alreadyThere; tot.skipped += r.skipped; }
+        catch (e: any) { tot.failed.push(`${part.map(f => f.name).join(', ')} (${e.message})`); }
+      }
+      setMsg({ t: tot.failed.length ? 'err' : 'ok', s: `${list.length} file(s): ${tot.new} new PDF(s) – reading now; ${tot.alreadyThere} already there; ${tot.skipped} not a PDF.`
+        + (tot.failed.length ? ` Not uploaded – try these again: ${tot.failed.join('; ')}` : '') + (files.length > 100 ? ` Only the first 100 of ${files.length} were taken.` : '') });
+      load();
+    } finally { setBusy(false); setProg(null); }
   };
   if (!s) return <p className="small">Loading…</p>;
   const c = s.counts; const running = s.runs.find((r: any) => r.status === 'RUNNING');
@@ -177,7 +190,8 @@ function IntakeAdmin() {
           <td><Pill k={r.status === 'DONE' ? 'ok' : r.status === 'RUNNING' ? 'warn' : r.status === 'FAILED' ? 'bad' : ''}>{r.status}</Pill>{r.error && <div className="small hint">{r.error}</div>}</td>
           <td>{['STOPPED', 'FAILED'].includes(r.status) && !running && <button className="btn xs ghost" disabled={busy} onClick={() => run(api(`/api/customs/backlog/${r.id}/resume`, {}), 'Resumed.')}>Resume</button>}</td></tr>)}</tbody></table>}</div>
     <div className="card"><h3>Upload PDFs</h3><p className="small">For copies that did not come by mail. Up to 100 PDFs (about 40 MB) at a time; a file already kept is not stored again.</p>
-      <label className="btn ghost" style={{ cursor: 'pointer' }}>{busy ? 'Working…' : 'Pick PDF files'}<input type="file" hidden multiple accept=".pdf" disabled={busy} onChange={e => { if (e.target.files?.length) upload(e.target.files); e.target.value = ''; }} /></label></div>
+      <label className="btn ghost" style={{ cursor: 'pointer' }}>{busy ? 'Working…' : 'Pick PDF files'}<input type="file" hidden multiple accept=".pdf" disabled={busy} onChange={e => { if (e.target.files?.length) upload(e.target.files); e.target.value = ''; }} /></label>
+      {prog && <div className="small" role="status" style={{ marginTop: 6 }}>{prog}</div>}</div>
   </>;
 }
 

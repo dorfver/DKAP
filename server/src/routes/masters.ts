@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { ouName, ouNames } from '../lib/ou.js';
 import { z, type ZodTypeAny } from 'zod';
 import type pg from 'pg';
-import { pool, tx } from '../db.js';
+import { pool, tx, type Q } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { hasRole, requireUser } from '../lib/auth.js';
 import { inLov, lovList } from '../lib/lov.js';
@@ -27,7 +27,7 @@ type Master = {
   lov?: Record<string, string | ((v: Record<string, unknown>) => { set: string; parent?: string; value?: unknown })>;
 };
 
-const UNIT_COMPANY: Record<string, string> = { Taloja: '11', Dadra: '12', Dahej: '13', Lote: '14', Mundra: '21' };
+const UNIT_COMPANY: Record<string, string> = { 'Taloja / Mumbai': '11', Taloja: '11', Dadra: '12', Dahej: '13', Lote: '14', Mundra: '21' };
 
 export const MASTERS: Record<string, Master> = {
   employee: {
@@ -146,11 +146,29 @@ export const MASTERS: Record<string, Master> = {
   department_cost_centre: {
     table: 'department_cost_centre', key: 'id', keyIsNumber: true, label: 'Department ↔ cost centre', editRoles: ['AP_FINANCE'], order: 'department, cost_centre',
     search: ['department', 'cost_centre', 'cost_centre_name', 'note'],
-    schema: z.object({ department: z.string().trim().min(2).max(80), cost_centre: z.string().trim().min(2).max(10), note: opt(z.string().max(200)) }),
+    // v48d (4.18 point 1): several cost centres in one request (cost_centres); a change of one row still uses cost_centre
+    schema: z.object({ department: z.string().trim().min(2).max(80), cost_centre: opt(z.string().trim().min(2).max(10)),
+      cost_centres: z.array(z.string().trim().min(2).max(10)).max(200).optional(), note: opt(z.string().max(200)) }),
     lov: { department: 'department', cost_centre: 'gl_cost_centre' },
-    fill: async (c, v) => ({ cost_centre_name: (await c.query(`SELECT meaning FROM lov_value WHERE set_code='gl_cost_centre' AND code=$1 LIMIT 1`, [v.cost_centre])).rows[0]?.meaning ?? null }),
-    validate: async (c, v) => (await c.query(`SELECT 1 FROM department_cost_centre WHERE status='ACTIVE' AND department=$1 AND cost_centre=$2 AND ($3::int IS NULL OR id<>$3)`,
-      [v.department, v.cost_centre, v.id != null ? Number(v.id) : null])).rowCount ? 'This cost centre is already listed for the department' : null,
+    fill: async (c, v) => {
+      const list = ccList(v);
+      const names = Object.fromEntries((await c.query(`SELECT code, meaning FROM lov_value WHERE set_code='gl_cost_centre' AND code = ANY($1)`, [list])).rows.map(r => [r.code, r.meaning]));
+      return Array.isArray(v.cost_centres) ? { cost_centre_names: list.map(x => names[x] ?? null) } : { cost_centre_name: names[String(v.cost_centre)] ?? null };
+    },
+    validate: async (c, v) => {
+      const list = ccList(v);
+      if (!list.length) return 'Pick at least one cost centre';
+      if (new Set(list).size !== list.length) return 'A cost centre is picked twice';
+      const known = new Set((await c.query(`SELECT code FROM lov_value WHERE set_code='gl_cost_centre' AND enabled AND code = ANY($1)`, [list])).rows.map(r => String(r.code)));
+      const bad = list.filter(x => !known.has(x)); if (bad.length) return `Not in the list of values: ${bad.join(', ')}`;
+      // v48d (4.18 point 1, Mitesh 12-Dec 17:42 "any cost centre which is linked should not appear"): one department per cost centre
+      const taken = (await c.query(`SELECT cost_centre, department FROM department_cost_centre WHERE status='ACTIVE' AND cost_centre = ANY($1) AND ($2::int IS NULL OR id<>$2)`,
+        [list, v.id != null ? Number(v.id) : null])).rows;
+      if (taken.length) return `Already linked: ${taken.map(r => `${r.cost_centre} (${r.department})`).join(', ')}`;
+      const waiting = (await pendingCostCentres(c, v._crId != null ? Number(v._crId) : undefined)).filter(x => list.includes(x));
+      if (waiting.length) return `Waiting for approval in another request: ${waiting.join(', ')}`;
+      return null;
+    },
     end: async (c, k) => { await c.query(`UPDATE department_cost_centre SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   // v46e (Mitesh 30-Nov point 4.3): MSME suppliers whose bills may still be returned for a wrong requester
@@ -396,10 +414,24 @@ async function currentRow(db: { query: typeof pool.query }, m: Master, key: stri
 }
 
 /** Applies an approved change inside the approving transaction. */
+/** v48d (4.18 point 1): the cost centre(s) of a Department ↔ cost centre request */
+const ccList = (v: Record<string, unknown>): string[] => Array.isArray(v.cost_centres) ? (v.cost_centres as string[]).map(String) : v.cost_centre ? [String(v.cost_centre)] : [];
+/** Cost centres in Department ↔ cost centre requests that wait for approval */
+export async function pendingCostCentres(c: Q, exceptId?: number): Promise<string[]> {
+  return (await c.query(`SELECT payload FROM change_request WHERE entity='department_cost_centre' AND status='PENDING' AND action<>'END' AND ($1::bigint IS NULL OR id<>$1)`, [exceptId ?? null])).rows.flatMap(r => ccList(r.payload ?? {}));
+}
+
 async function apply(c: pg.PoolClient, m: Master, cr: { action: string; entity_key: string; payload: Record<string, unknown> }, actorId: number) {
   if (cr.action === 'END') return m.end(c, cr.entity_key);
   if (m.table === 'setting') {
     await c.query(`UPDATE setting SET value=$2, updated_by=$3, updated_at=now() WHERE key=$1`, [cr.entity_key, JSON.stringify(cr.payload.value), actorId]);
+    return;
+  }
+  // v48d (4.18 point 1): one request, several cost centres -> one row each
+  if (m.table === 'department_cost_centre' && cr.action === 'CREATE' && Array.isArray(cr.payload.cost_centres)) {
+    const p = cr.payload as { department: string; cost_centres: string[]; cost_centre_names?: (string | null)[]; note?: string | null };
+    for (const [i, cc] of p.cost_centres.entries())
+      await c.query(`INSERT INTO department_cost_centre(department, cost_centre, cost_centre_name, note) VALUES ($1,$2,$3,$4)`, [p.department, cc, p.cost_centre_names?.[i] ?? null, p.note ?? null]);
     return;
   }
   const cols = Object.keys(cr.payload).filter(k => k !== m.key || !m.keyIsNumber);
@@ -536,7 +568,7 @@ export default async function masterRoutes(app: FastifyInstance) {
           // v46j (3.44 point 1): the master's own check again at approval (the data may have changed since the request);
           // a database refusal is shown in plain words instead of "Something went wrong"
           if (m.validate && cr.action !== 'END') {
-            const err = await m.validate(c, { ...(cr.before_value ?? {}), ...cr.payload, ...(m.keyIsNumber && cr.action !== 'CREATE' ? { [m.key]: cr.entity_key } : {}) });
+            const err = await m.validate(c, { ...(cr.before_value ?? {}), ...cr.payload, ...(m.keyIsNumber && cr.action !== 'CREATE' ? { [m.key]: cr.entity_key } : {}), _crId: Number(cr.id) });   // v48d: the request itself is not "another request"
             if (err) return reply.code(400).send({ error: `${err} Reject this request and raise a new one.` });
           }
           try { await c.query('SAVEPOINT apply_change'); await apply(c, m, cr, req.user!.id); await c.query('RELEASE SAVEPOINT apply_change'); }

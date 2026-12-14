@@ -1,7 +1,7 @@
 [
 {
 "org_id": 722,
-"ou_name": "DKCT Taloja OU",
+"ou_name": "DKCT Taloja / Mumbai OU",
 "company_segment": "11",
 "inv_org_id": 726,
 "location_id": 19207,
@@ -16,7 +16,7 @@
 },
 {
 "org_id": 722,
-"ou_name": "DKCT Taloja OU",
+"ou_name": "DKCT Taloja / Mumbai OU",
 "company_segment": "11",
 "inv_org_id": 734,
 "location_id": 19264,
@@ -31,7 +31,7 @@
 },
 {
 "org_id": 722,
-"ou_name": "DKCT Taloja OU",
+"ou_name": "DKCT Taloja / Mumbai OU",
 "company_segment": "11",
 "inv_org_id": 1091,
 "location_id": 27736,
@@ -46,7 +46,7 @@
 },
 {
 "org_id": 722,
-"ou_name": "DKCT Taloja OU",
+"ou_name": "DKCT Taloja / Mumbai OU",
 "company_segment": "11",
 "inv_org_id": 3464,
 "location_id": 118280,

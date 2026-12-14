@@ -10,7 +10,7 @@ import {
 } from './kyc.js';
 import { foreignAddressErrors } from './foreignAddress.js';
 
-export const OUS: Record<number, string> = { 722: 'Taloja', 102: 'Dadra', 1193: 'Dahej', 1499: 'Lote', 1801: 'Mundra' };
+export const OUS: Record<number, string> = { 722: 'Taloja / Mumbai', 102: 'Dadra', 1193: 'Dahej', 1499: 'Lote', 1801: 'Mundra' };
 export const OPEN = ['PENDING_INVITE', 'INVITED', 'DRAFT', 'SUBMITTED', 'RETURNED', 'APPROVED', 'CREATING', 'ORACLE_ERROR', 'ACTIVE'];
 export const STEPS = ['Company', 'Tax identity', 'GST sites', 'MSME', 'Bank', 'Contacts', 'Review'];
 /** Check areas shown under "Checks on this step" (prototype stepCs). */

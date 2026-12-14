@@ -14,12 +14,12 @@ import { z } from 'zod';
 import { pool, settingNum, tx, type Q } from '../db.js';
 import { config } from '../config.js';
 import { audit } from '../lib/audit.js';
-import { manual, rerun, verifications, verifySubmission } from '../lib/verify.js';
+import { manual, rerun, supplierValidate, supplierValidation, verifications, verifySubmission } from '../lib/verify.js';
 import { sendMail } from '../lib/mail.js';
 import { hasRole, newSecret, requireUser, sha256 } from '../lib/auth.js';
 import { lovList } from '../lib/lov.js';
 import { oracle, oracleConfigured, oracleLive } from '../lib/oracle.js';
-import { CONSTITUTIONS, STATES, accountHash, encrypt, maskGstin, maskPan, type Check } from '../lib/kyc.js';
+import { CONSTITUTIONS, STATES, accountHash, encrypt, maskGstin, maskPan, supplierSafeChecks, type Check } from '../lib/kyc.js';
 import {
   ACCT_TYPES, ACTIVITY, BUSINESS, ENTERPRISE, NO_TDS, OPEN, OUS, REG_TYPES, STEPS, STEP_AREAS, type GstRow, type Reg,
   allErrors, branchKnown, formChecks, loadForm, maskedForm, msmeDff, onboardingFields, oracleDuplicates, runChecks, stepErrors, tdsTypeOf, termDays,
@@ -45,8 +45,9 @@ async function inviteLink(db: Q, userId: number, loginId: string, legalName: str
   await sendMail(db, loginId, 'Invitation to the Dorf Ketal supplier portal',
     `Dorf Ketal invites ${legalName} to register as a supplier. It takes about 15 minutes. Keep your PAN, GST certificate(s), MSME certificate or declaration and a cancelled cheque ready.\n\n` +
     `User ID: ${loginId}\nSet your password here (valid ${days} days, single use):\n${config.baseUrl}/set-password?token=${secret}\n\n` +
-    `If you did not expect this e-mail, ignore it and tell ap.portal@dorfketal.com.`, true);
-  for (const c of cc) await sendMail(db, c, `Supplier invited: ${legalName}`, `${legalName} (${loginId}) has been invited to the Dorf Ketal supplier portal.`);
+    `If you did not expect this e-mail, ignore it and tell the Dorf Ketal AP team.`, true);   // v48d (4.19 E05)
+  const ref = (await db.query('SELECT portal_ref FROM supplier_case WHERE app_user_id=$1 ORDER BY id DESC LIMIT 1', [userId])).rows[0]?.portal_ref ?? '';   // v48d (4.19: portal reference)
+  for (const c of cc) await sendMail(db, c, `Supplier invited: ${legalName}${ref ? ` (${ref})` : ''}`, `${legalName} (${loginId}) has been invited to the Dorf Ketal Supplier Portal${ref ? ` (request ${ref})` : ''}.`);
 }
 
 /** Which suppliers a TDS tax is for, from its Oracle name (or the prototype list's type). */
@@ -249,7 +250,9 @@ export async function prefillFromOracle(c: Q, caseId: number, rows: Record<strin
     const msme = f.msme_flag ? { msme: /^y/i.test(String(f.msme_flag)) ? 'Yes' : 'No', udyam: f.msme_udyam_number ?? undefined, enterprise: f.msme_type_of_enterprise ?? undefined,
       activity: f.msme_major_activity ?? undefined } : {};
     await c.query(`UPDATE supplier_case SET dk = dk || $2::jsonb, data = data || $3::jsonb WHERE id=$1`, [caseId, JSON.stringify(dk),
-      JSON.stringify({ ...msme, currency: f.invoice_currency_code ?? 'INR', cemail: f.email_address ?? undefined, oracleSites: rows.length })]);
+      JSON.stringify({ ...msme, currency: f.invoice_currency_code ?? 'INR', oracleSites: rows.length,
+      // v48d (4.18 point 5): Email 1 stays the invited e-mail (the login); Oracle's e-mail, when different, goes to Email 2
+      email2: f.email_address && String(f.email_address).toLowerCase() !== String((await c.query('SELECT contact_email FROM supplier_case WHERE id=$1', [caseId])).rows[0]?.contact_email ?? '').toLowerCase() ? f.email_address : undefined })]);
   }
   const byGst = new Map<string, Record<string, any>>();
   for (const r of rows) { const g = r.gstin ?? 'URD'; if (!byGst.has(g)) byGst.set(g, r); }
@@ -366,7 +369,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
           [d.kind, 'PENDING_INVITE', d.legalName, d.email, d.ouIds, newOus, d.purpose, d.sponsor, d.justification, d.ccEmails,
            rows[0]?.vendor_id ?? null, rows[0]?.supplier_number ?? null, rows.find(r => r.pan)?.pan ?? null, me(req),
            JSON.stringify(d.kind === 'EXISTING' ? { legalName: d.legalName, pan: rows.find(r => r.pan)?.pan ?? undefined, domestic: 'Domestic', currency: 'INR', oracleBank: oracleBank ?? undefined }
-             : d.internalEntry ? { legalName: d.legalName, domestic: 'Import', cemail: d.email } : { legalName: d.legalName })]);
+             : d.internalEntry ? { legalName: d.legalName, domestic: 'Import', cemail: d.email } : { legalName: d.legalName, cemail: d.email })]);   // v48d (4.18 point 5): Email 1 = the invited e-mail
         caseId = Number(r.rows[0].id);
         await c.query(`UPDATE supplier_case SET portal_ref = next_ref('SP') WHERE id=$1 AND portal_ref IS NULL`, [caseId]);
         if (d.kind === 'EXISTING') await prefillFromOracle(c, caseId, rows);
@@ -491,7 +494,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
     }
     if (k.app_user_id) {             // active portal supplier, another OU (A5): straight to the Finance review of the new site(s)
       await c.query(`UPDATE supplier_case SET status='SUBMITTED', submitted_at=now(), updated_at=now() WHERE id=$1`, [k.id]);
-      await sendMail(c, k.contact_email, 'Dorf Ketal: new unit added', `Dorf Ketal will also buy from you at ${k.new_ou_ids.map((o: number) => OUS[o]).join(', ')}. No action is needed from you.`);
+      await sendMail(c, k.contact_email, `Dorf Ketal: new unit added (${k.portal_ref})`, `${k.new_ou_ids.map((o: number) => OUS[o]).join(', ')} location has been enabled for you to submit the invoices (${k.portal_ref}). No action is needed from you.`);   // v48d (4.19 E12)
       return 'SUBMITTED';
     }
     await createSupplierUser(c, Number(k.id), me(req));
@@ -505,7 +508,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
     const to = k.change_kind === 'NEW_OU' ? 'SUBMITTED' : 'RETURNED';
     if (to === 'SUBMITTED') throw err(400, 'Nothing for the supplier to change on a new-unit request: correct the DK-only fields instead');
     await c.query(`UPDATE supplier_case SET status='RETURNED', review_note=$2, reviewed_by=$3, reviewed_at=now(), updated_at=now() WHERE id=$1`, [k.id, b.note, me(req)]);
-    await sendMail(c, k.contact_email, 'Dorf Ketal supplier registration: please update', `Your registration needs a change:\n\n${b.note}\n\nSign in to the supplier portal, update it and submit it again.`);
+    await sendMail(c, k.contact_email, `Dorf Ketal supplier registration: needs change (${k.portal_ref})`, `Your registration ${k.portal_ref} needs a change:\n\n${b.note}\n\nSign in to the Supplier Portal, update it and submit it again.`);   // v48d (4.19 E09)
     return 'RETURNED';
   });
 
@@ -516,8 +519,8 @@ export default async function supplierRoutes(app: FastifyInstance) {
     if (block) throw err(400, block);
     await planSites(c, k);
     await c.query(`UPDATE supplier_case SET status='APPROVED', review_note=$2, approved_by=$3, approved_at=now(), updated_at=now() WHERE id=$1`, [k.id, b.note ?? null, me(req)]);
-    if (k.change_kind !== 'NEW_OU') await sendMail(c, k.contact_email, 'Dorf Ketal supplier registration approved',
-      'Your registration has been approved. You will get an e-mail when your supplier account is set up in our system and you can submit invoices.');
+    if (k.change_kind !== 'NEW_OU') await sendMail(c, k.contact_email, `Dorf Ketal supplier registration approved (${k.portal_ref})`,
+      `Your registration ${k.portal_ref} has been approved. You will get an e-mail when your supplier account is set up in our system and you can submit invoices.`);   // v48d (4.19: portal reference)
     return 'APPROVED';
   });
 
@@ -529,14 +532,14 @@ export default async function supplierRoutes(app: FastifyInstance) {
                        AND NOT EXISTS (SELECT 1 FROM supplier_oracle_site o WHERE o.gst_site_id = s.id)`, [k.id]);
       await c.query(`UPDATE supplier_case SET status='ACTIVE', change_kind=NULL, new_ou_ids='{}', review_note=$2, updated_at=now(),
                        ou_ids=COALESCE((SELECT array_agg(DISTINCT org_id) FROM supplier_oracle_site WHERE case_id=$1), ou_ids) WHERE id=$1`, [k.id, b.note]);
-      await sendMail(c, k.contact_email, 'Dorf Ketal: request not accepted', `Your request could not be accepted: ${b.note}`);
+      await sendMail(c, k.contact_email, `Dorf Ketal: request not accepted (${k.portal_ref})`, `Your request ${k.portal_ref} could not be accepted: ${b.note}`);
       return 'ACTIVE';
     }
     await c.query(`UPDATE supplier_case SET status='REJECTED', review_note=$2, reviewed_by=$3, reviewed_at=now(), updated_at=now() WHERE id=$1`, [k.id, b.note, me(req)]);
     if (k.app_user_id) {
       await c.query(`UPDATE app_user SET status='DISABLED', disabled_reason='Supplier registration rejected' WHERE id=$1`, [k.app_user_id]);
       await c.query(`UPDATE user_session SET ended_at=now() WHERE app_user_id=$1 AND ended_at IS NULL`, [k.app_user_id]);
-      await sendMail(c, k.contact_email, 'Dorf Ketal supplier registration', `Your registration could not be accepted: ${b.note}`);
+      await sendMail(c, k.contact_email, `Dorf Ketal supplier registration (${k.portal_ref})`, `Your registration ${k.portal_ref} could not be accepted: ${b.note}`);
     }
     return 'REJECTED';
   });
@@ -695,10 +698,10 @@ export default async function supplierRoutes(app: FastifyInstance) {
     return {
       id: Number(k.id), ref: k.portal_ref, kind: k.kind, status: k.status, statusLabel: STATUS_LABEL[k.status], changeKind: k.change_kind, step: k.step,
       reviewNote: k.status === 'RETURNED' ? k.review_note : null, supplierNumber: k.supplier_number, ous: k.ou_ids.map((o: number) => OUS[o] ?? o),
-      locked: k.kind === 'EXISTING' ? ['legalName', 'pan'] : [],
-      d: f.d, gst: f.gst.map(g => ({ ...g, bank: g.bank ? { ...g.bank, hash: undefined } : null, planned: planned.includes(g.id!) })), docs: f.docs,
+      locked: [...(k.kind === 'EXISTING' ? ['legalName', 'pan'] : []), ...(k.contact_email ? ['cemail'] : [])],   // v48d (4.18 point 5): Email 1 locked
+      d: k.contact_email ? { ...f.d, cemail: k.contact_email } : f.d, gst: f.gst.map(g => ({ ...g, bank: g.bank ? { ...g.bank, hash: undefined } : null, planned: planned.includes(g.id!) })), docs: f.docs,
       bank: f.bank ? { masked: `XXXXXX${f.bank.account_last4}`, bank: f.bank.bank_name ?? br.bank ?? null, branch: f.bank.branch_name ?? br.branch ?? null, address: f.bank.bank_address ?? br.address ?? null, known: br.known } : null,
-      checks, fields: F, editable: EDITABLE.includes(k.status),
+      checks: supplierSafeChecks(checks), fields: F, editable: EDITABLE.includes(k.status),   // v48d 4b
       lists: { constitutions: Object.keys(CONSTITUTIONS), business: BUSINESS, regTypes: REG_TYPES, enterprise: ENTERPRISE, activity: ACTIVITY, acctTypes: ACCT_TYPES,
                currencies: (await lovList(pool, 'ora_currency') ?? []).map(x => x.code), states: STATES, provinces: PROVINCE_LISTS, steps: STEPS, stepAreas: STEP_AREAS },
       requests: (await pool.query(`SELECT ref, requested_at, status, account_last4, ifsc, oracle_status, hold_status FROM bank_change WHERE case_id=$1 ORDER BY id DESC`, [caseId])).rows,
@@ -711,6 +714,8 @@ export default async function supplierRoutes(app: FastifyInstance) {
     const code = String((req.query as { code?: string }).code ?? '').trim().toUpperCase();
     if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(code)) return { known: false, message: 'IFSC must be 4 letters, 0, then 6 characters' };
     const b = await branchKnown(code);
+    // v48d (4.18 point 4b): the supplier never sees Oracle in a message; Finance keeps the Oracle wording
+    if (req.user!.userType === 'SUPPLIER') return { ...b, message: b.known === null ? null : b.known ? null : 'Bank branch not found for this IFSC – please check the IFSC; Dorf Ketal will verify it' };
     return { ...b, message: b.known === null ? 'Oracle not connected: the bank is read from the IFSC when Dorf Ketal checks it' : b.known ? null : 'IFSC not found in the Oracle bank branch list' };
   });
 
@@ -744,6 +749,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
     const d: Reg = { ...f.d };
     for (const [k, v] of Object.entries(p.data.d)) if (allowed.has(k)) d[k] = typeof v === 'string' ? (UPPER.has(k) ? v.trim().toUpperCase() : v.trim()) : v;
     if (c.kind === 'EXISTING') { d.legalName = f.d.legalName ?? c.legal_name; if (f.d.pan) d.pan = f.d.pan; }
+    if (c.contact_email) d.cemail = c.contact_email;   // v48d (4.18 point 5, Mitesh "5 locked")
     const gst: GstRow[] = p.data.gst ? p.data.gst.map(g => ({ id: g.id, regType: g.regType, gstin: (g.gstin ?? '').toUpperCase() || null, stateCode: g.stateCode ?? null,
       addressLine1: g.addressLine1 ?? null, city: g.city ?? null, province: g.province ?? null, pin: g.pin ?? null, oracleKnown: f.gst.find(x => x.id === g.id)?.oracleKnown,
       bank: f.gst.find(x => x.id === g.id)?.bank ?? null })) : f.gst;
@@ -751,7 +757,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
     const br = /^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc) ? await branchKnown(ifsc) : { known: null };
     const F = await onboardingFields(pool);
     const acct = p.data.account?.acct ? p.data.account : undefined;
-    return { checks: formChecks(d, gst, F, f.docs, f.bank ? { ifsc, holder: d.bankName } : null, br.known, acct) };
+    return { checks: supplierSafeChecks(formChecks(d, gst, F, f.docs, f.bank ? { ifsc, holder: d.bankName } : null, br.known, acct)) };   // v48d 4b
   });
 
   /** Saves one step (the draft saves on every Next / Back / step click) and returns its errors and checks. */
@@ -771,6 +777,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
       if (d[k] === '') delete d[k];
     }
     if (c.kind === 'EXISTING') { d.legalName = old.legalName ?? c.legal_name; if (old.pan) d.pan = old.pan; }
+    if (c.contact_email) d.cemail = c.contact_email;   // v48d (4.18 point 5, Mitesh "5 locked"): Email 1 = the invited e-mail
     if (d.constitution && !CONSTITUTIONS[d.constitution]) return reply.code(400).send({ error: 'Pick a constitution from the list' });
     await tx(async x => {
       if (stepNo === 2 && p.data.gst) {
@@ -903,18 +910,28 @@ export default async function supplierRoutes(app: FastifyInstance) {
     await screenCase(pool, Number(c.id), `Onboarding ${c.portal_ref}`);
     const checks = await runChecks(pool, Number(c.id));
     const mine = checks.filter(x => x.result === 'FAIL' && x.owner === 'Supplier');
-    if (mine.length) return reply.code(400).send({ error: `${mine.length} check(s) failed. Fix them before submitting.`, checks: mine });
+    if (mine.length) return reply.code(400).send({ error: `${mine.length} check(s) failed. Fix them before submitting.`, checks: supplierSafeChecks(mine) });
     await tx(async x => {
-      await x.query(`UPDATE supplier_case SET status='SUBMITTED', submitted_at=now(), updated_at=now() WHERE id=$1`, [c.id]);
+      await x.query(`UPDATE supplier_case SET status='SUBMITTED', submitted_at=now(), updated_at=now(), validate_count=0 WHERE id=$1`, [c.id]);   // v48d: 2 new validations after a return
       await audit(x, { actorId: me(req), action: 'SUPPLIER_SUBMITTED', entity: 'supplier_case', entityKey: String(c.id),
                        newValue: { fails: checks.filter(k => k.result === 'FAIL').length, warns: checks.filter(k => k.result === 'WARN').length }, ip: req.ip });
       const inv = (await x.query('SELECT login_id FROM app_user WHERE id=$1', [c.invited_by])).rows[0];
       for (const to of [inv?.login_id, ...(c.cc_emails ?? [])].filter(Boolean))
-        await sendMail(x, to, `Supplier registration submitted: ${f.d.legalName}`, `${f.d.legalName} has submitted its registration (${c.portal_ref}). It is in Vendor › Vendor onboarding for a Finance user other than the inviter to review.`);
+        await sendMail(x, to, `Supplier registration submitted: ${f.d.legalName}`, `${f.d.legalName} has submitted its supplier registration (${c.portal_ref}). Kindly review the registration and take necessary action in the AP Portal (Vendor › Vendor onboarding).`);   // v48d (4.19 E08)
     });
     // v44 item 4: the paid checks run once now (re-submission after a return: only the changed items)
     try { await verifySubmission(pool, Number(c.id), c.status === 'RETURNED' ? 'RESUBMIT' : 'SUBMIT', me(req)); } catch { /* AP sees "verify manually" */ }
     return { ok: true, status: 'SUBMITTED' };
+  });
+
+  // v48d (4.21 point 4): "Validate my details" before submitting (at most supplier_validate.maxTries, then only Submit)
+  app.get('/api/supplier/validate', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE') }, async (req) => supplierValidation(pool, Number((await ownCase(req)).id)));
+  app.post('/api/supplier/validate', { preHandler: requireUser('SUPPLIER', 'AP_FINANCE') }, async (req, reply) => {
+    const c = await ownCase(req);
+    if (!['DRAFT', 'RETURNED'].includes(c.status)) return reply.code(400).send({ error: 'The registration is with Dorf Ketal and cannot be validated now' });
+    const r = await supplierValidate(pool, Number(c.id), me(req));
+    await audit(pool, { actorId: me(req), action: 'SUPPLIER_VALIDATED', entity: 'supplier_case', entityKey: String(c.id), newValue: { used: r.used, items: r.items.map(i => `${i.type} ${i.status}`) }, ip: req.ip });
+    return r;
   });
 
   // v44 item 4: verification results (screenshot 3) - AP runs one again or records a manual check
@@ -983,7 +1000,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
       await runChecks(pool, Number(c.id));
       return { ok: true, status: 'SUBMITTED' };
     }
-    return { siteId, errors, checks };
+    return { siteId, errors, checks: supplierSafeChecks(checks) };
   });
 }
 
@@ -1002,7 +1019,7 @@ export async function docExpiryAlerts(): Promise<number> {
     const text = r.stage === 'EXPIRED' ? `Your ${what} expired on ${r.valid_to}. Upload the renewed one under Registration on the Dorf Ketal supplier portal; until then the expired one is not used (for example, TDS at the normal rate).`
       : `Your ${what} expires on ${r.valid_to}. Upload the renewed one under Registration on the Dorf Ketal supplier portal before that date.`;
     await tx(async c => {
-      if (r.contact_email) await sendMail(c, r.contact_email, `Dorf Ketal: ${what} ${r.stage === 'EXPIRED' ? 'expired' : 'expiring'}`, text);
+      if (r.contact_email) await sendMail(c, r.contact_email, `Dorf Ketal: ${what} ${r.stage === 'EXPIRED' ? 'expired' : 'expiring'} (${r.portal_ref})`, text);
       for (const a of ap) await sendMail(c, a, `Supplier document ${r.stage === 'EXPIRED' ? 'expired' : 'expiring'}: ${r.legal_name}`, `${r.legal_name} (${r.portal_ref}): ${what} ${r.stage === 'EXPIRED' ? 'expired' : 'expires'} on ${r.valid_to}. Vendor › Document expiry.`);
       await c.query(`UPDATE supplier_doc SET alerted=$2 WHERE id=$1`, [r.id, r.stage]);
     });
@@ -1013,11 +1030,11 @@ export async function docExpiryAlerts(): Promise<number> {
 /** Reminder e-mails on day 3 and day 6 of an invitation; the link expires on day 7 (prototype onboarding note). */
 export async function inviteReminders(): Promise<number> {
   const rows = (await pool.query(
-    `SELECT c.id, c.contact_email, c.legal_name, c.invited_at, c.invite_expires_at FROM supplier_case c
+    `SELECT c.id, c.contact_email, c.legal_name, c.portal_ref, c.invited_at, c.invite_expires_at FROM supplier_case c
       WHERE c.status IN ('INVITED','DRAFT') AND c.invite_expires_at > now()
         AND floor(extract(epoch FROM now() - c.invited_at) / 86400) IN (3, 6)
         AND NOT EXISTS (SELECT 1 FROM mail_outbox m WHERE m.to_address = c.contact_email AND m.subject LIKE 'Reminder:%' AND m.created_at > now() - interval '20 hours')`)).rows;
-  for (const r of rows) await sendMail(pool, r.contact_email, 'Reminder: complete your Dorf Ketal supplier registration',
-    `Your registration with Dorf Ketal is not submitted yet. The link to set your password expires on ${new Date(r.invite_expires_at).toISOString().slice(0, 10)}; after you sign in, your draft is kept.`);
+  for (const r of rows) await sendMail(pool, r.contact_email, `Reminder: complete your Dorf Ketal supplier registration${r.portal_ref ? ` (${r.portal_ref})` : ''}`,
+    `Your registration with Dorf Ketal${r.portal_ref ? ` (${r.portal_ref})` : ''} is not submitted yet. The link to set your password expires on ${new Date(r.invite_expires_at).toISOString().slice(0, 10)}; after you sign in, your draft is kept.`);
   return rows.length;
 }

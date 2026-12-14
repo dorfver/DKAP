@@ -89,7 +89,7 @@ export function OracleSync({ me }: { me: Me }) {
 }
 
 type Site = { vendor_id: number; supplier_number: string; vendor_name: string; vendor_site_id: number; vendor_site_code: string; org_id: number; gstin: string | null; tds_section: string | null; city: string | null };
-const OU: Record<number, string> = { 722: 'Taloja', 102: 'Dadra', 1193: 'Dahej', 1499: 'Filtra / Lote', 1801: 'Mundra' };
+const OU: Record<number, string> = { 722: 'Taloja / Mumbai', 102: 'Dadra', 1193: 'Dahej', 1499: 'Filtra / Lote', 1801: 'Mundra' };
 
 function TdsCheck() {
   // finance users pick the supplier by name or number and then the site; nobody types a site ID (Mitesh 20-Nov)
@@ -131,7 +131,7 @@ function TdsCheck() {
 }
 
 /** v46g point 7: the portal's copy of Oracle data - which parts the screens read from it, per OU, and each run's time. */
-const OUN: Record<number, string> = { 0: 'Suppliers / lists', 722: 'Taloja', 102: 'Dadra', 1193: 'Dahej', 1499: 'Lote', 1801: 'Mundra' };
+const OUN: Record<number, string> = { 0: 'Suppliers / lists', 722: 'Taloja / Mumbai', 102: 'Dadra', 1193: 'Dahej', 1499: 'Lote', 1801: 'Mundra' };
 const PART: Record<string, string> = { PO: 'POs, GRNs, ERS', SUP: 'Suppliers, banks', DOC: 'DK documents', REF: 'Locations, people, bank branches' };
 function CopyCard({ c, admin, reload }: { c: any; admin: boolean; reload: () => void }) {
   const [msg, setMsg] = useState('');

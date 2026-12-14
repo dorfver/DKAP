@@ -4,6 +4,7 @@
 import type { Q } from '../db.js';
 import { audit } from './audit.js';
 import { sendMail } from './mail.js';
+import { dmy } from './mailText.js';
 
 export const INVOICE_FORMS = ['invoice', 'bill_entry'];
 export async function draftCfg(db: Q) {
@@ -14,18 +15,21 @@ export async function draftCfg(db: Q) {
 /** Daily: remind once at remindDays, remove at removeDays (counted from the last save). Returns [reminded, removed]. */
 export async function draftHousekeeping(db: Q): Promise<[number, number]> {
   const c = await draftCfg(db);
-  const old = (await db.query(`DELETE FROM form_draft WHERE form = ANY($1) AND updated_at < now() - make_interval(days => $2) RETURNING id, app_user_id, title`,
+  // v48d (4.19 E44, Mitesh: "If invoice is saved by supplier, it can be removed. But if invoice is saved by indexer, it cannot be removed."):
+  // only suppliers' saved invoices are removed; Dorf Ketal users' (indexer / AP) saved invoices stay
+  const old = (await db.query(`DELETE FROM form_draft WHERE form = ANY($1) AND updated_at < now() - make_interval(days => $2)
+                                 AND app_user_id IN (SELECT id FROM app_user WHERE user_type = 'SUPPLIER') RETURNING id, app_user_id, title`,
     [INVOICE_FORMS, c.removeDays])).rows;
   for (const r of old) await audit(db, { actorId: null, action: 'FORM_DRAFT_REMOVED', entity: 'form_draft', entityKey: String(r.id), newValue: { title: r.title, afterDays: c.removeDays } });
-  const due = (await db.query(`SELECT f.id, f.title, f.updated_at, u.login_id AS email, u.full_name FROM form_draft f JOIN app_user u ON u.id=f.app_user_id
+  const due = (await db.query(`SELECT f.id, f.title, f.updated_at, u.login_id AS email, u.full_name, u.user_type FROM form_draft f JOIN app_user u ON u.id=f.app_user_id
                                WHERE f.form = ANY($1) AND f.reminded_at IS NULL AND f.updated_at < now() - make_interval(days => $2) AND u.status = 'ACTIVE'`,
     [INVOICE_FORMS, c.remindDays])).rows;
   for (const r of due) {
     const left = c.removeDays - c.remindDays;
     await sendMail(db, r.email, `Saved invoice not sent: ${r.title}`,
-      `Dear ${r.full_name ?? 'user'},\n\nYou saved the invoice "${r.title}" on the Dorf Ketal AP portal on ${new Date(r.updated_at).toLocaleDateString('en-GB')} but have not sent it.\n`
-      + `Open it under Invoices › Submit invoice (or My invoices › Saved, not sent) to finish and send it, or delete it.\n`
-      + `If it is not opened and saved again, it is removed in ${left} days.`);
+      `Please note: you saved the invoice "${r.title}" on the Dorf Ketal AP portal on ${dmy(r.updated_at)} but have not sent it.\n`
+      + `Please open it under Invoices › Submit invoice (or My invoices › Saved, not sent) to finish and send it, or delete it.`
+      + (r.user_type === 'SUPPLIER' ? `\nIf it is not opened and saved again, it is removed in ${left} days.` : ''));   // v48d (4.19 E44 / E46)
     await db.query('UPDATE form_draft SET reminded_at=now() WHERE id=$1', [r.id]);
     await audit(db, { actorId: null, action: 'FORM_DRAFT_REMINDED', entity: 'form_draft', entityKey: String(r.id), newValue: { title: r.title } });
   }

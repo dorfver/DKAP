@@ -22,7 +22,7 @@ export function SupplierPos() {
   const list = (d?.pos ?? []).filter((p: any) => (!f.po || p.poNumber.includes(f.po.trim())) && (!f.unit || p.unit === f.unit)
     && (!f.from || (p.poDate ?? '') >= f.from) && (!f.to || (p.poDate ?? '') <= f.to));
   return <>
-    <div className="head"><div><h1>My POs & GRNs</h1><p className="sub">Your purchase orders from Oracle with all terms, special instructions, delivery schedule, receipts and a PO copy to view or print.</p></div></div>
+    <div className="head"><div><h1>My POs & GRNs</h1><p className="sub">Your purchase orders with all terms, special instructions, delivery schedule, receipts and a PO copy to view or print.{d?.visibleFrom ? ` POs dated from ${fmtD(d.visibleFrom)}.` : ''}</p></div></div>
     {msg && <div className="msg err">{msg}</div>}
     {d && !d.oracle && <div className="msg info">Purchase orders show here once the portal is connected to Oracle.</div>}
     <SearchPanel id="mypos" quick={{ label: 'PO number', value: f.po, onChange: v => setF({ ...f, po: v }) }}
@@ -180,7 +180,7 @@ export function PurchaseOrders({ me }: { me: Me }) {
       <div className="fld"><label htmlFor="f3">PO date from</label><input id="f3" type="date" value={f.from} onChange={e => set('from', e.target.value)} /></div>
       <div className="fld"><label htmlFor="f4">PO date to</label><input id="f4" type="date" value={f.to} onChange={e => set('to', e.target.value)} /></div>
       <div className="fld"><label htmlFor="f5">OU</label><select id="f5" value={f.org} onChange={e => set('org', e.target.value)}><option value="">All</option>
-        {[['1801', 'Mundra'], ['102', 'Dadra'], ['722', 'Taloja'], ['1499', 'Lote'], ['1193', 'Dahej']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
+        {[['1801', 'Mundra'], ['102', 'Dadra'], ['722', 'Taloja / Mumbai'], ['1499', 'Lote'], ['1193', 'Dahej']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
       <div className="fld"><label htmlFor="f6">Ship-to location</label><select id="f6" value={f.shipTo} onChange={e => set('shipTo', e.target.value)}><option value="">All</option>{shipTos.map(s => <option key={s}>{s}</option>)}</select></div>
       <div className="fld"><label htmlFor="f7">Status</label><select id="f7" value={f.status} onChange={e => set('status', e.target.value)}><option value="">All</option><option value="OPEN">Open</option><option value="CLOSED">Closed</option></select></div>
       <div className="fld"><label htmlFor="f8">Buyer</label><input id="f8" value={f.buyer} onChange={e => set('buyer', e.target.value)} /></div>

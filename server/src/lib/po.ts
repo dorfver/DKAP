@@ -7,7 +7,7 @@
 import type { Q } from '../db.js';
 import { oracle, oracleConfigured, type OracleSource, type Row } from './oracle.js';
 import { sendMail } from './mail.js';
-import { poMonths, tooOld } from './poAge.js';
+import { beforeVisible, poMonths, supplierVisibleFrom, tooOld } from './poAge.js';
 import { pool } from '../db.js';
 import { audit } from './audit.js';
 
@@ -117,11 +117,12 @@ export function revisionChanges(ship: Row[], appr: Row[]) {
 /** Open POs of a supplier with their shipments (My POs & GRNs cards): approved POs, and POs under revision as last approved. */
 export async function supplierPoShipments(ora: OracleSource, orgId: number, vendorId: number): Promise<Row[]> {
   const months = await poMonths(pool);                // v46h: only POs of the last po_months (PO date)
+  const from = await supplierVisibleFrom(pool);       // v48d (4.21 point 5b, Mitesh "PO from 01-Apr-2026")
   const rows = (await withV132(x => ora.select(`SELECT ${PO_COLS}${x ? ', ' + PO_COLS_132 : ''} FROM apps.xxdk_ap_portal_po_v
                                     WHERE org_id = :o AND vendor_id = :v AND authorization_status IN ('APPROVED', 'REQUIRES REAPPROVAL', 'IN PROCESS', 'PRE-APPROVED')
                                       AND NVL(po_cancel_flag, 'N') = 'N' AND NVL(po_closed_code, 'OPEN') NOT IN ('CLOSED', 'FINALLY CLOSED')
                                     ORDER BY po_number DESC, line_num, shipment_num`, { o: orgId, v: vendorId })))
-    .filter(r => !tooOld(r.po_date ?? r.approved_date, months));
+    .filter(r => !tooOld(r.po_date ?? r.approved_date, months) && !beforeVisible(r.po_date ?? r.approved_date, from));
   return supplierView(ora, orgId, rows);
 }
 /** V09 rows → what the supplier may see: approved POs as they are, POs under revision as last approved, never-approved POs left out. */
@@ -672,7 +673,8 @@ export async function teamEmail(db: Q, ora: OracleSource | null, team: string, o
   const c = await poContacts(db);
   if (team === 'STORES') return (await storesContact(db, orgId, location)) ?? (c.stores?.[String(orgId)] || null);
   // v47 (3.49): GST rate / HSN issues go to the PO buyer (no Tax e-mail); the old TAX team falls back to the buyer
-  if (team === 'TAX') team = 'BUYER';
+  if (team === 'TAX') team = 'STORES';   // v48d (4.19 E49): no Tax team mail; receipt tax is corrected by Stores
+  if (team === 'STORES') return (await storesContact(db, orgId, location)) ?? (c.stores?.[String(orgId)] || null);
   if (ora) {
     try {
       const a = (await ora.select(`SELECT MAX(agent_id) AS agent_id FROM apps.xxdk_ap_portal_po_v WHERE org_id = :o AND po_header_id = :p`, { o: orgId, p: poHeaderId }))[0];
@@ -685,7 +687,8 @@ export async function teamEmail(db: Q, ora: OracleSource | null, team: string, o
   return c.buyerFallback || null;
 }
 // v47 (3.49): GST rate / amount / type and GSTIN issues go to the buyer too (the PO carries the tax); no Tax e-mail
-const TEAM_OF: Record<string, string> = { PRICE: 'BUYER', HSN: 'BUYER', LD: 'BUYER', QTY: 'STORES', DELIVERY: 'STORES', INV_REF: 'STORES', GST_RATE: 'BUYER', GST_AMT: 'BUYER', GST_TYPE: 'BUYER', GSTIN: 'BUYER', TOTAL: 'BUYER' };
+// v48d (4.19 E49, Mitesh 12-Dec 23:54 "receipt tax to Stores - yes"): the receipt tax (GST rate / amount / type on the receipt) goes to Stores
+const TEAM_OF: Record<string, string> = { PRICE: 'BUYER', HSN: 'BUYER', LD: 'BUYER', QTY: 'STORES', DELIVERY: 'STORES', INV_REF: 'STORES', GST_RATE: 'STORES', GST_AMT: 'STORES', GST_TYPE: 'STORES', GSTIN: 'BUYER', TOTAL: 'BUYER' };
 
 /** v47 (3.49 / 3.50): Stores contacts master - the OU / location's 1st owner, the 2nd when the 1st is away; one row of the OU when
  *  the location is not known. Null when the master has nobody (then the old po_contacts setting). */
@@ -705,7 +708,7 @@ export const defaultTeam = (code: string) => TEAM_OF[code] ?? 'BUYER';
 export async function openFixTask(db: Q, ora: OracleSource | null, invoiceId: number, check: Row, team: string, note: string | null, actorId: number) {
   const inv = (await db.query(`SELECT i.portal_ref, i.invoice_num, i.org_id, i.po_header_id, i.po_number, c.legal_name, l.dashboard_location FROM invoice i JOIN supplier_case c ON c.id=i.case_id
                                  LEFT JOIN ou_location l ON l.id=i.ou_location_id WHERE i.id=$1`, [invoiceId])).rows[0];
-  if (team === 'TAX') team = 'BUYER';   // v47 (3.49)
+  if (team === 'TAX') team = 'STORES';   // v48d (4.19 E49)
   const email = await teamEmail(db, ora, team, Number(inv.org_id), Number(inv.po_header_id), inv.dashboard_location);
   const what = `${check.message}${check.expected ? ` (Oracle ${check.expected}, bill ${check.actual})` : ''}${note ? `. ${note}` : ''}`;
   const t = (await db.query(`INSERT INTO po_fix_task(invoice_id, check_code, line_no, team, email, what, opened_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
@@ -715,9 +718,8 @@ export async function openFixTask(db: Q, ora: OracleSource | null, invoiceId: nu
 }
 function fixMailBody(inv: Row, check: Row, what: string, team: string) {
   const doWhat = team === 'BUYER' ? 'Please revise the PO in Oracle (price / HSN / terms) and approve it again.'
-    : team === 'STORES' ? 'Please correct the receipt in Oracle (quantity / receipt details / delivery).'
-    : 'Please correct the receipt tax in Oracle (India Localization tax on the receipt).';
-  return `Dorf Ketal AP portal\n\nSupplier ${inv.legal_name} billed PO ${inv.po_number ?? ''} with bill ${inv.invoice_num} (portal ${inv.portal_ref}).\n` +
+    : 'Please correct the receipt in Oracle (quantity / receipt details / delivery / receipt tax).';   // v48d (4.19 E49: Tax line removed)
+  return `Supplier ${inv.legal_name} billed PO ${inv.po_number ?? ''} with bill ${inv.invoice_num} (portal ${inv.portal_ref}).\n` +
     `AP found that Oracle is not right${check.line_no ? ` on bill line ${check.line_no}` : ''}:\n\n  ${what}\n\n${doWhat}\n` +
     `The portal checks Oracle again every few minutes and closes this request by itself once it matches. You will get a reminder until then.\n`;
 }
@@ -942,7 +944,7 @@ async function collectRun(db: Q, ora: OracleSource): Promise<{ done: number; fai
         const to = await supplierEmails(db, Number(c.vendor_id));
         for (const t of to) await sendMail(db, t, `Dorf Ketal purchase order ${c.po_number}${Number(c.revision_num) ? ` revision ${c.revision_num}` : ''}`,
           `Dear supplier,\n\nPlease find ${cfg.attachPdf ? 'attached' : 'on the supplier portal (My POs & GRNs)'} Dorf Ketal purchase order ${c.po_number}` +
-          `${Number(c.revision_num) ? ` revision ${c.revision_num}` : ''} (portal copy ${c.ref}).\nWhen you bill it, submit the invoice on the supplier portal under Invoices › Submit invoice with this PO number.\n`,
+          `${Number(c.revision_num) ? ` revision ${c.revision_num}` : ''} (portal copy ${c.ref}).\nPlease submit the invoice on the Supplier Portal under Invoices › Submit invoice with this PO number.\n`,
           false, cfg.attachPdf ? [{ filename: name, content: pdf, contentType: 'application/pdf' }] : undefined);
         if (to.length) await db.query(`UPDATE po_copy SET emailed_at=now(), emailed_to=$2 WHERE id=$1`, [c.id, to.join(', ')]);
       }

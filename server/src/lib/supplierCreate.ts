@@ -346,8 +346,8 @@ export async function advance(caseId: number): Promise<string> {
       await audit(pool, { actorId: null, action: 'SUPPLIER_CREATED_IN_ORACLE', entity: 'supplier_case', entityKey: String(caseId),
         newValue: { supplierNumber: kk.supplier_number, vendorId: kk.vendor_id, sites: sites.map(s => ({ org: s.org_id, site: s.site_code, id: s.vendor_site_id })) } });
       await log(pool, caseId, step, 'OK', `Active: supplier ${kk.supplier_number}`);
-      await sendMail(pool, kk.contact_email, kk.change_kind ? 'Dorf Ketal: new site ready' : 'Your Dorf Ketal supplier account is ready',
-        kk.change_kind ? `Your new site with Dorf Ketal is set up (supplier number ${kk.supplier_number}).`
+      await sendMail(pool, kk.contact_email, kk.change_kind ? `Dorf Ketal: new site ready (${ref})` : `Your Dorf Ketal supplier account is ready (${ref})`,
+        kk.change_kind ? `Your new site with Dorf Ketal is set up (supplier number ${kk.supplier_number}, request ${ref}).`
                        : `Your supplier number with Dorf Ketal is ${kk.supplier_number}. You can now see purchase orders and submit invoices on the supplier portal.`);
       return 'ACTIVE';
     }
@@ -358,7 +358,7 @@ export async function advance(caseId: number): Promise<string> {
     await pool.query(`UPDATE supplier_case SET status='ORACLE_ERROR', updated_at=now() WHERE id=$1`, [caseId]);
     await audit(pool, { actorId: null, action: 'SUPPLIER_ORACLE_ERROR', entity: 'supplier_case', entityKey: String(caseId), newValue: { step, message: msg.slice(0, 500) } });
     const inv = (await pool.query('SELECT login_id FROM app_user WHERE id=$1', [k.master_by ?? k.approved_by ?? k.invited_by])).rows[0];
-    if (inv) await sendMail(pool, inv.login_id, `Supplier ${k.legal_name}: Oracle creation stopped`, `Case ${ref} stopped at step ${step}:\n${msg}\n\nFix the cause, then click Retry on the request (Master data › Ready for Oracle).`);
+    if (inv) await sendMail(pool, inv.login_id, `Supplier ${k.legal_name} (${ref}): Oracle creation stopped`   /* v48d (4.19 E16: SP reference in the subject) */, `Case ${ref} stopped at step ${step}:\n${msg}\n\nFix the cause, then click Retry on the request (Master data › Ready for Oracle).`);
     return 'ORACLE_ERROR';
   }
 }

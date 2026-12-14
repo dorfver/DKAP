@@ -10,7 +10,7 @@ import { recurringTick } from './lib/nonpoExtras.js';
 import { sanctionTick } from './lib/sanctions.js';
 import { readingTick } from './lib/reader/reader.js';
 import { pool, settingNum } from './db.js';
-import { msmeRecheck, syncWork, tickWork } from './lib/work.js';
+import { msmeRecheck, sendWorkDigest, syncWork, tickWork } from './lib/work.js';
 import { docExpiryAlerts, inviteReminders } from './routes/suppliers.js';
 import { collectPoCopies, poBillTick, poCopyCfg, poCopyTick, processPoCopies } from './lib/po.js';
 
@@ -217,7 +217,10 @@ const workJob = async () => {
       }
       await syncWork(pool);
       const n = await tickWork(pool);
-      if (n) app.log.info(`my work: ${n} reminder(s) / escalation(s)`);
+      if (n) app.log.info(`my work: ${n} reminder(s) / escalation(s) queued for the daily mail`);
+      // v48d (4.21 point 7): one mail a day at 10:00 IST per receiver and activity
+      const dg = await sendWorkDigest(pool).catch(e => { app.log.warn(e, 'daily my-work mail failed'); return 0; });
+      if (dg) app.log.info(`my work: ${dg} daily mail(s) sent`);
     } finally { await c.query('SELECT pg_advisory_unlock(7310144)'); }
   } catch (e) { app.log.error(e, 'work job failed'); } finally { c.release(); workBusy = false; }
 };
@@ -234,12 +237,13 @@ const v47Job = async () => {
   try {
     if (!(await c.query('SELECT pg_try_advisory_lock(7310147) AS ok')).rows[0].ok) return;
     try {
-      const { match2b, gstHoldTick, gstNoticeTick } = await import('./lib/gstr2b.js');
+      const { match2b, gstHoldTick, gstNoticeTick, paidNotIn2bDigest } = await import('./lib/gstr2b.js');
       const { confirmApplications, advanceReminderTick } = await import('./lib/advances.js');
       const { reconMailTick } = await import('./lib/recon.js');
       if (Date.now() - lastMatch > 3_600_000) { lastMatch = Date.now(); await match2b(pool).catch(e => app.log.error(e, 'GSTR-2B match failed')); }
       const h = await gstHoldTick(pool).catch(e => { app.log.error(e, 'GST hold check failed'); return 0; });
       const g = await gstNoticeTick(pool).catch(e => { app.log.error(e, 'GSTR-2B notices failed'); return 0; });
+      await paidNotIn2bDigest(pool).catch(e => { app.log.error(e, 'paid-not-in-2B daily mail failed'); return 0; });   // v48d (4.19 E72)
       const a = await confirmApplications(pool).catch(e => { app.log.error(e, 'advance read-back failed'); return 0; });
       const r = await advanceReminderTick(pool).catch(e => { app.log.error(e, 'advance reminders failed'); return 0; });
       const m = await reconMailTick(pool).catch(e => { app.log.error(e, 'reconciliation mail failed'); return 0; });

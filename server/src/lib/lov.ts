@@ -16,6 +16,14 @@ const DYNAMIC: Record<string, (db: Q, parent?: string) => Promise<LovItem[]>> = 
     const mapped = parent ? (await db.query(`SELECT cost_centre FROM department_cost_centre WHERE status='ACTIVE' AND department=$1`, [parent])).rows.map(r => String(r.cost_centre)) : [];
     return (await db.query(`SELECT code, meaning, parent, attrs FROM lov_value WHERE set_code='gl_cost_centre' AND enabled AND (cardinality($1::text[]) = 0 OR code = ANY($1)) ORDER BY code`, [mapped])).rows;
   },
+  // v48d (4.18 point 1, Mitesh 12-Dec 17:42 "any cost centre which is linked should not appear"): cost centres not yet linked to
+  // any department and not in a request waiting for approval (Masters › Department ↔ cost centre, Add)
+  free_cost_centre: async db => (await db.query(
+    `SELECT code, meaning, parent, attrs FROM lov_value v WHERE set_code='gl_cost_centre' AND enabled
+        AND NOT EXISTS (SELECT 1 FROM department_cost_centre m WHERE m.status='ACTIVE' AND m.cost_centre=v.code)
+        AND NOT EXISTS (SELECT 1 FROM change_request r WHERE r.entity='department_cost_centre' AND r.status='PENDING' AND r.action<>'END'
+                         AND (r.payload->>'cost_centre' = v.code OR COALESCE(r.payload->'cost_centres', '[]'::jsonb) ? v.code))
+      ORDER BY code`)).rows,
   emp_business_line: async db => distinct(db, 'business_line'),
   employee_name: async db => (await db.query(
     `SELECT DISTINCT ON (name) name AS code, name || ' (' || code || ')' AS meaning, NULL AS parent, '{}'::jsonb AS attrs

@@ -17,7 +17,8 @@ const ST: Record<string, [string, string]> = { READING: ['Reading', ''], TO_INDE
 const SRC: Record<string, string> = { EMAIL: 'E-mail', SCAN: 'Scanned', UPLOAD: 'Digital' };   // v46j (3.44 point 8)
 const fv = (x: any, k: string) => x.fields?.find((f: any) => f.key === k)?.value || x.confirmed?.[k] || '';
 
-export function IndexerQueue() {
+/** v48d (4.21 point 1): every tile opens its list; a row whose bill is created opens the bill for users who may see bills. */
+export function IndexerQueue({ openBill }: { openBill?: (id: number) => void } = {}) {
   const [data, setData] = useState<any>(null); const [st, setSt] = useState('TO_INDEX'); const [q, setQ] = useState(''); const [open, setOpen] = useState<number | null>(null);
   const [msg, setMsg] = useState<{ t: string; s: string } | null>(null); const [busy, setBusy] = useState(false);
   const [up, setUp] = useState({ source: 'EMAIL', mailFrom: '', mailSubject: '' });
@@ -49,9 +50,9 @@ export function IndexerQueue() {
     <div className="tiles" style={{ marginBottom: 12 }}>
       <div className={`tile ${st === 'TO_INDEX' ? 'sel' : ''}`} onClick={() => setSt(st === 'TO_INDEX' ? '' : 'TO_INDEX')}><span className="small">To index</span><b>{data?.counts?.TO_INDEX ?? 0}</b><span className="hint small">nobody started</span></div>
       <div className={`tile ${st === 'SAVED' ? 'sel' : ''}`} onClick={() => setSt(st === 'SAVED' ? '' : 'SAVED')}><span className="small">Saved – in progress</span><b>{data?.counts?.SAVED ?? 0}</b></div>
-      <div className="tile"><span className="small">Being read</span><b>{data?.counts?.READING ?? 0}</b></div>
-      <div className="tile"><span className="small">Bills created</span><b>{data?.counts?.SENT ?? 0}</b></div>
-      <div className="tile"><span className="small">Confirmed for AP (imports / not in portal)</span><b>{data?.counts?.NOT_IN_PORTAL ?? 0}</b></div>
+      {([['READING', 'Being read'], ['SENT', 'Bills created'], ['NOT_IN_PORTAL', 'Confirmed for AP (imports / not in portal)']] as const).map(([k, l]) =>
+        <div key={k} className={`tile ${st === k ? 'sel' : ''}`} role="button" tabIndex={0} onClick={() => setSt(st === k ? '' : k)} onKeyDown={e => { if (e.key === 'Enter') setSt(st === k ? '' : k); }}>
+          <span className="small">{l}</span><b>{data?.counts?.[k] ?? 0}</b>{k === 'SENT' && openBill && <span className="hint small">click a row to open the bill</span>}</div>)}
       <div className="tile"><span className="small">Fields to check</span><b>{to.reduce((a, x) => a + x.toLook, 0)}</b><span className="hint small">only these need a look</span></div></div>
     <div className="card"><h3>Add e-mailed or scanned invoices</h3>
       <div className="form" style={{ marginTop: 8, gridTemplateColumns: 'repeat(3, minmax(0,1fr))' }}>
@@ -66,7 +67,7 @@ export function IndexerQueue() {
       <input placeholder="Search: supplier, invoice number, file, reason" value={q} onChange={e => setQ(e.target.value)} style={{ flex: 1, minWidth: 220 }} />
       <Select placeholder="All statuses" value={st} onChange={setSt} options={Object.entries(ST).map(([k, [l]]) => ({ value: k, label: l }))} /></div>
       <p className="small hint" style={{ margin: '8px 0' }}>{list.length} of {items.length} documents</p>
-      <DataTable id="indexq" title="Indexer queue" rows={list} sticky={2} onRow={x => setOpen(x.id)} empty="Nothing here." cols={[
+      <DataTable id="indexq" title="Indexer queue" rows={list} sticky={2} onRow={x => x.invoiceId && openBill && x.status === 'SENT' ? openBill(x.invoiceId) : setOpen(x.id)} empty="Nothing here." cols={[
         { key: 'status', label: 'Status', value: x => ST[est(x)]?.[0] ?? x.status, render: x => <><Pill k={ST[est(x)]?.[1]}>{ST[est(x)]?.[0] ?? x.status}</Pill>{est(x) === 'SAVED' && <div className="small hint">by {x.savedBy ?? '—'}</div>}{x.portalRef && <span className="small mono"> {x.portalRef}</span>}{x.skipped && <span className="small hint"> · skipped</span>}</> },
         { key: 'ref', label: 'Document', value: x => `${x.ref} ${x.fileName ?? ''}`, render: x => <span className="mono small">{x.ref}<div className="hint">{x.fileName}</div></span> },
         { key: 'createdAt', label: 'Received', date: true },
@@ -219,7 +220,7 @@ function IntakeTask({ itemId, wait, onDone }: { itemId: number; wait: string | n
       {!site && <Field label="Supplier name (legal)" req><input value={f.legalName} onChange={set('legalName')} /></Field>}
       <Field label={site ? 'Supplier e-mail (for the approval mails)' : 'Supplier e-mail'} req={!site}><input value={f.email} onChange={set('email')} /></Field>
       <Field label="GSTIN" req><input className="mono" value={f.gstin} onChange={set('gstin')} /></Field>
-      <Field label="Operating unit billed" req><select value={f.orgId} onChange={set('orgId')}><option value="">Pick</option>{[['722', 'Taloja'], ['102', 'Dadra'], ['1193', 'Dahej'], ['1499', 'Lote'], ['1801', 'Mundra']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+      <Field label="Operating unit billed" req><select value={f.orgId} onChange={set('orgId')}><option value="">Pick</option>{[['722', 'Taloja / Mumbai'], ['102', 'Dadra'], ['1193', 'Dahej'], ['1499', 'Lote'], ['1801', 'Mundra']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
       <Field label="Address line 1" req full><input value={f.addressLine1} onChange={set('addressLine1')} /></Field>
       <Field label="Address line 2" full><input value={f.addressLine2} onChange={set('addressLine2')} /></Field>
       <Field label="City" req><input value={f.city} onChange={set('city')} /></Field>

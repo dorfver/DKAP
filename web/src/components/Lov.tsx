@@ -47,6 +47,15 @@ export function Combo({ items, value, onPick, disabled, placeholder, emptyText, 
 }) {
   const [open, setOpen] = useState(false); const [q, setQ] = useState(''); const [hi, setHi] = useState(0);
   const box = useRef<HTMLDivElement>(null);
+  // v48d (4.18 point 3): near the bottom of the screen (or above a sticky Back / Next bar) the list opens upwards, over the bar
+  const [up, setUp] = useState(false);
+  useEffect(() => {
+    if (!open || !box.current) return;
+    const r = box.current.getBoundingClientRect();
+    let bottom = window.innerHeight;
+    document.querySelectorAll('.submitbar').forEach(b => { const t = b.getBoundingClientRect().top; if (t > r.bottom && t < bottom) bottom = t; });
+    setUp(bottom - r.bottom < 270 && r.top > bottom - r.bottom);
+  }, [open]);
   const cur = items.find(i => i.value === String(value ?? ''));
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -74,7 +83,7 @@ export function Combo({ items, value, onPick, disabled, placeholder, emptyText, 
       }} />
     <span className="lov-caret" aria-hidden onMouseDown={e => { e.preventDefault(); if (!disabled) { setOpen(!open); box.current?.querySelector('input')?.focus(); } }}>▾</span>
     {value && !cur && items.length > 0 && !open && <div className="small" style={{ color: 'var(--warn)' }}>Current value is not in the list</div>}
-    {open && !disabled && <div className="lov-list" role="listbox">
+    {open && !disabled && <div className={`lov-list${up ? ' up' : ''}`} role="listbox">
       {allowClear && value && clearLabel !== null && <div className="lov-opt small" onMouseDown={e => { e.preventDefault(); pick(null); }}>{clearLabel ?? '— clear —'}</div>}
       {shown.map((i, n) => <div key={i.value} role="option" aria-selected={n === hi} className={`lov-opt ${n === hi ? 'hi' : ''} ${i.value === cur?.value ? 'sel' : ''}`}
         onMouseEnter={() => setHi(n)} onMouseDown={e => { e.preventDefault(); pick(i.value); }}>{i.label}</div>)}

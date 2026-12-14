@@ -272,6 +272,10 @@ describe('v47 GSTR-2B and the GST hold (D19, A1)', () => {
     await match2b(pool);
     await pool.query(`DELETE FROM mail_outbox`);
     await gstHoldTick(pool);
+    // v48d (4.19 E72): recorded at once, mailed in the one daily list (19:00 IST)
+    expect((await pool.query(`SELECT count(*)::int n FROM mail_outbox WHERE subject LIKE 'Paid while not in GSTR-2B%'`)).rows[0].n).toBe(0);
+    const { paidNotIn2bDigest } = await import('../src/lib/gstr2b.js');
+    expect(await paidNotIn2bDigest(pool, new Date(Date.UTC(2030, 0, 5, 14, 0)))).toBe(3);
     const to = (await pool.query(`SELECT to_address FROM mail_outbox WHERE subject LIKE 'Paid while not in GSTR-2B%' ORDER BY 1`)).rows.map(r => r.to_address);
     expect(to).toEqual(['apm@dorfketal.com', 'boss47@dorfketal.com', 'fin1@dorfketal.com']);
     await syncWork(pool);
@@ -313,7 +317,7 @@ describe('v47 Stores contacts and Flag to buyer (3.49 / 3.50)', () => {
     expect(await storesContact(pool, 722, 'Taloja')).toBe('stores1@dorfketal.com');
     await pool.query(`INSERT INTO delegation(user_id, delegate_id, from_date, to_date, status) VALUES ($1,$2,CURRENT_DATE - 1, CURRENT_DATE + 1, 'ACTIVE')`, [s1, s2]);
     expect(await teamEmail(pool, null, 'STORES', 722, 0, 'Taloja')).toBe('stores2@dorfketal.com');
-    expect(await teamEmail(pool, null, 'TAX', 722, 0)).toBe(null);   // no Tax e-mail any more: buyer (none without Oracle here)
+    expect(await teamEmail(pool, null, 'TAX', 722, 0, 'Taloja')).toBe('stores2@dorfketal.com');   // v48d (4.19 E49): receipt tax goes to Stores
   });
   it('AP flags a GST rate issue to the PO buyer; My work until closed', async () => {
     const b = await bill({ kind: 'PO', num: 'PO-BILL-47', po: '4500047', poHeader: 47047, status: 'AP_REVIEW' });
@@ -329,7 +333,7 @@ describe('v47 Stores contacts and Flag to buyer (3.49 / 3.50)', () => {
   });
 });
 describe('v47b old advances: no individual mails, one weekly consolidated mail to the AP Manager (3.64)', () => {
-  it('an overdue advance paid before the portal mails neither AP nor the supplier one by one; Monday brings one digest with a CSV', async () => {
+  it('an overdue advance paid before the portal mails neither AP nor the supplier one by one; Monday brings one digest with an Excel file', async () => {
     await pool.query(`INSERT INTO ora_open_prepay(invoice_id, org_id, invoice_num, vendor_id, invoice_amount, amount_paid, gl_date, left_to_apply, source)
                       VALUES (900009, 722, 'OLD-ADV-9', 5113947, 7000, 7000, CURRENT_DATE - 200, 7000, 'Manual Invoice Entry')`);
     await pool.query(`DELETE FROM mail_outbox`); await pool.query(`DELETE FROM advance_reminder`);
@@ -343,8 +347,8 @@ describe('v47b old advances: no individual mails, one weekly consolidated mail t
     expect(await oldAdvanceDigest(pool, mon)).toBe(1);            // one AP Manager
     const m = (await pool.query(`SELECT subject, body FROM mail_outbox WHERE to_address='apm@dorfketal.com' AND subject LIKE 'Old advances past their date%'`)).rows;
     expect(m).toHaveLength(1);
-    expect(m[0].body).toMatch(/ADVANCE TEST 47 PVT LTD \(.*\): 1 advance\(s\), ₹7,000\.00/);
-    expect(m[0].body).toMatch(/\[attached: DK_old_advances_\d{4}-\d{2}-\d{2}\.csv\]/);
+    expect(m[0].body).toMatch(/ADVANCE TEST 47 PVT LTD \(.*\): 1 advance\(s\), ₹ 7,000\.00/);   // v48d (4.19): ₹ 999,999,999.00
+    expect(m[0].body).toMatch(/\[attached: DK_old_advances_\d{4}-\d{2}-\d{2}\.xlsx\]/);   // v48d (4.19 E68): Excel, not CSV
     expect(await oldAdvanceDigest(pool, mon)).toBe(0);            // once a day
     expect((await pool.query(`SELECT count(*)::int n FROM mail_outbox WHERE to_address='adv47@example.com'`)).rows[0].n).toBe(0);
   });

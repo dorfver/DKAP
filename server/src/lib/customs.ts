@@ -250,8 +250,11 @@ const KINDS: Record<BillRef['kind'], string[]> = {
 export async function docsFor(db: Q, r: BillRef): Promise<number[]> {
   const n = normRef(r.value);
   const typeOnly = r.kind === 'BOE' ? 'BOE' : r.kind === 'SB' ? 'SB' : null;
+  // v48d (4.18 point 10, Mitesh 12-Dec "10 yes"): also without a prefix – one number ends with the other, both 8+ characters
+  // (bill "2607005001" ↔ copy "DKCIPL/EXP/2607005001", BL "123456789" ↔ "MAEU123456789")
   return (await db.query(`SELECT DISTINCT x.doc_id FROM customs_ref x JOIN customs_doc d ON d.id=x.doc_id
-                            WHERE x.norm=$1 AND x.kind = ANY($2) AND ($3::text IS NULL OR d.doc_type=$3)`, [n, KINDS[r.kind], typeOnly])).rows.map(x => Number(x.doc_id));
+                            WHERE (x.norm=$1 OR (length($1) >= 8 AND length(x.norm) >= 8 AND (x.norm LIKE '%' || $1 OR $1 LIKE '%' || x.norm)))
+                              AND x.kind = ANY($2) AND ($3::text IS NULL OR d.doc_type=$3)`, [n, KINDS[r.kind], typeOnly])).rows.map(x => Number(x.doc_id));
 }
 
 /** The charge a line is for (check D): the expense type of the bill's approval matrix row, else the line's SAC / HSN. */

@@ -111,7 +111,7 @@ describe('v48a point 25: Pre-loaded suppliers tab', () => {
                       VALUES ('EXISTING','ACTIVE',true,'PRELOAD ONE LTD','', '{722,1193}','ONLY PAYMENT','Oracle reference','pre-load',9001,'77001',1,'PRELOAD',$1)`, [p]);
     expect(await refreshPreloadSnapshot(pool, { oracle: false })).toMatchObject({ suppliers: 1 });
     const d = (await inj(f1, 'GET', '/api/preload/suppliers')).json();
-    expect(d.rows).toEqual([expect.objectContaining({ supplierNumber: '77001', name: 'PRELOAD ONE LTD', units: 'Taloja', activeSites: 1, oracleStatus: 'Active',
+    expect(d.rows).toEqual([expect.objectContaining({ supplierNumber: '77001', name: 'PRELOAD ONE LTD', units: 'Taloja / Mumbai', activeSites: 1, oracleStatus: 'Active',
       pan: 'XXXXX1234X', portalStatus: 'Reference only (no login)' })]);
     expect(d.rows[0].gstins).toBe('27XXXXX1234A1Z5');
     expect(d.asOf).toBeTruthy();

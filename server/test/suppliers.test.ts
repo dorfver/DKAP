@@ -233,7 +233,7 @@ describe('vendor onboarding to the prototype (FSD A1-A4, Module A)', () => {
     let k = (await pool.query('SELECT status, oracle_step, oracle_log, site_reload FROM supplier_case WHERE id=$1', [id])).rows[0];
     expect(k.status).toBe('ORACLE_ERROR'); expect(k.oracle_step).toBe('WAIT_SITES');
     const err = JSON.stringify(k.oracle_log);
-    expect(err).toMatch(/Site import rejected: \S+ \((Taloja|Dahej)\) AP_INVALID_TCA_ERROR/);
+    expect(err).toMatch(/Site import rejected: \S+ \((Taloja \/ Mumbai|Dahej)\) AP_INVALID_TCA_ERROR/);
     expect(err).not.toMatch(/\/722|\/1193/);                                       // no OU id in the message
     // v47c (3.65): the sites still waiting with the old values go to the reload too (package v3.7 corrects them in place)
     const notCreated = sitesState.filter(x => x.status !== 'PROCESSED').map(x => `${x.siteCode}/${x.orgId}`).sort();

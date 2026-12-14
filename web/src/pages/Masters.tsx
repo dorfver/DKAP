@@ -10,7 +10,7 @@ import { AcctPick } from '../components/AcctPick';
 
 type V = Record<string, any>;
 type F = {
-  k: string; label: string; type?: 'text' | 'number' | 'bool' | 'date' | 'select' | 'lov' | 'acct'; opts?: string[]; req?: boolean; hint?: string | ((v: any, row: any) => string | null | undefined);
+  k: string; label: string; type?: 'text' | 'number' | 'bool' | 'date' | 'select' | 'lov' | 'acct' | 'multi'; opts?: string[]; req?: boolean; hint?: string | ((v: any, row: any) => string | null | undefined);
   lov?: string | ((v: V) => string | null);          // list of values the field must be picked from
   parent?: (v: V) => string | null;                   // e.g. inventory orgs of the chosen ORG_ID
   lovValue?: (v: V) => string | null;                 // list code for the stored value (when they differ)
@@ -19,12 +19,13 @@ type F = {
   first?: (v: V) => string | null; firstNote?: string; // v46d: list entry shown first
   filter?: (i: LovItem) => boolean; num?: boolean; showCode?: boolean; def?: any; ro?: boolean;
   show?: boolean;                                     // shown (read-only, filled by the portal) but never sent
+  only?: 'CREATE' | 'UPDATE';                         // v48d: field shown only when adding / only when changing a row
 };
 export type M = { entity: string; table: string; title: string; intro: string; key: string; cols: string[]; fields: F[]; canEnd: boolean; colLabels?: Record<string, string>;
   head?: (row: any) => string; render?: Record<string, (row: any) => React.ReactNode> };   // what the Change / End page shows as its title
 
 const INDIA_CO = ['11', '12', '13', '14', '21'];
-const UNIT_CO: Record<string, string> = { Taloja: '11', Dadra: '12', Dahej: '13', Lote: '14', Mundra: '21' };
+const UNIT_CO: Record<string, string> = { 'Taloja / Mumbai': '11', Taloja: '11', Dadra: '12', Dahej: '13', Lote: '14', Mundra: '21' };
 const SEG: F[] = [
   { k: 'seg_company', label: 'Company', type: 'lov', lov: 'gl_company', filter: i => INDIA_CO.includes(i.code), req: true, hint: 'Filled from the unit' },
   { k: 'seg_product', label: 'Product', type: 'lov', lov: 'gl_product', req: true },
@@ -120,8 +121,11 @@ export const MASTERS: M[] = [
     intro: 'The cost centres of each department. In the employee master the Cost centre list then shows only the cost centres of the employee\'s department, and a cost centre of another department is refused. A department with no rows here is not checked yet. Kept by AP Finance.',
     cols: ['department', 'cost_centre', 'cost_centre_name', 'note', 'status', 'updated_at'], colLabels: { cost_centre_name: 'Cost centre name' },
     head: r => `${r.department} · ${r.cost_centre}`,
+    // v48d (4.18 point 1): several cost centres in one request; cost centres already linked to any department (or waiting) are not offered
     fields: [{ k: 'department', label: 'Department', type: 'lov', lov: 'department', showCode: false, req: true },
-      { k: 'cost_centre', label: 'Cost centre', type: 'lov', lov: 'gl_cost_centre', req: true }, { k: 'note', label: 'Note' }] },
+      { k: 'cost_centres', label: 'Cost centres', type: 'multi', lov: 'free_cost_centre', req: true, only: 'CREATE',
+        hint: 'Pick one or more. Cost centres already linked to a department, or waiting for approval, are not in the list.' },
+      { k: 'cost_centre', label: 'Cost centre', type: 'lov', lov: 'gl_cost_centre', req: true, only: 'UPDATE' }, { k: 'note', label: 'Note' }] },
   // v46e (Mitesh 30-Nov point 4.3): MSME bills are never returned for a wrong requester, except for these suppliers
   { entity: 'supplier_return_flag', table: 'supplier_return_flag', title: 'MSME suppliers returned like non-MSME', key: 'id', canEnd: true,
     intro: 'When a supplier keeps naming the wrong Dorf Ketal person, AP may return the bill from the 3rd time in 90 days (Settings › wrong_requester). MSME suppliers are never returned – except the suppliers listed here, which are treated like non-MSME. Returning an MSME bill does not stop its 45-day clock (Sec 43B(h)).',
@@ -237,7 +241,7 @@ export const MASTERS: M[] = [
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const LABELS: Record<string, string> = Object.fromEntries(MASTERS.map(m => [m.table, m.title]));
 
-const OUN: Record<string, string> = { '722': 'Taloja', '102': 'Dadra', '1193': 'Dahej', '1499': 'Lote', '1801': 'Mundra' };
+const OUN: Record<string, string> = { '722': 'Taloja / Mumbai', '102': 'Dadra', '1193': 'Dahej', '1499': 'Lote', '1801': 'Mundra' };
 const fmtDay = (d?: string | null) => d ? new Date(String(d).slice(0, 10) + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-') : '—';
 const inrN = (n: unknown) => Number(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const words = (k: string) => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
@@ -315,18 +319,19 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
   </>;
 }
 
-export function Edit({ m, action, row, onClose, onSaved, preset, reason0, drafts }: { m: M; action: 'CREATE' | 'UPDATE' | 'END'; row?: any; onClose: () => void; onSaved: (s: string) => void; preset?: V;
+export function Edit({ m: m0, action, row, onClose, onSaved, preset, reason0, drafts }: { m: M; action: 'CREATE' | 'UPDATE' | 'END'; row?: any; onClose: () => void; onSaved: (s: string) => void; preset?: V;
   reason0?: string; drafts?: ReturnType<typeof useDrafts<{ v: V; reason: string }>> }) {
+  const m: M = { ...m0, fields: m0.fields.filter(f => !f.only || f.only === action) };   // v48d: add-only / change-only fields
   const init: V = {};
   for (const f of m.fields) init[f.k] = row ? (f.type === 'date' && row[f.k] ? String(row[f.k]).slice(0, 10) : row[f.k] ?? (f.type === 'bool' ? false : ''))
-                                            : f.type === 'bool' ? false : f.def ?? '';
+                                            : f.type === 'bool' ? false : f.type === 'multi' ? [] : f.def ?? '';
   if (preset) Object.assign(init, preset);
   if (m.entity === 'employee' && UNIT_CO[String(init.unit)]) init.seg_company = UNIT_CO[String(init.unit)];
   if (m.entity === 'setting' && row) init.value = typeof row.value === 'object' ? JSON.stringify(row.value, null, 1) : String(row.value);
   const [v, setV] = useState<V>(init); const [reason, setReason] = useState(reason0 ?? ''); const [err, setErr] = useState('');
   const keyField = m.key;
   const ACCT = /^\d{2}\.\d{6}\.\d{4}\.\d{4}\.\d{3}\.\d{3}\.\d{2}\.\d{4}\.\d{3}$/;
-  const missing = action !== 'END' && m.fields.filter(f => !f.show && f.req && (v[f.k] === '' || v[f.k] === null || v[f.k] === undefined || (f.type === 'acct' && !ACCT.test(String(v[f.k]))))).map(f => f.label);
+  const missing = action !== 'END' && m.fields.filter(f => !f.show && f.req && (v[f.k] === '' || v[f.k] === null || v[f.k] === undefined || (Array.isArray(v[f.k]) && v[f.k].length === 0) || (f.type === 'acct' && !ACCT.test(String(v[f.k]))))).map(f => f.label);
   const save = async () => {
     setErr('');
     const values: Record<string, unknown> = {};
@@ -366,6 +371,8 @@ export function Edit({ m, action, row, onClose, onSaved, preset, reason0, drafts
         const big = m.entity === 'setting' && /^[\[{]/.test(String(v[f.k] ?? '').trim());
         return <div key={f.k} className={dep ? 'locked' : undefined} style={f.type === 'acct' || big ? { gridColumn: '1 / -1' } : undefined}><label>{f.label}{f.req ? ' *' : ''}</label>
           {big ? <textarea rows={6} className="mono" style={{ width: '100%' }} value={v[f.k] ?? ''} onChange={e => setV({ ...v, [f.k]: e.target.value })} />
+          : f.type === 'multi'
+            ? <MultiLov set={set} value={(v[f.k] ?? []) as string[]} disabled={locked} onChange={x => setV({ ...v, [f.k]: x })} />
           : f.type === 'lov'
             ? <Lov set={set} parent={parent} value={f.lovValue ? f.lovValue(v) : v[f.k] === '' || v[f.k] == null ? null : String(v[f.k])}
                 disabled={locked || !set || (!!f.parent && !parent)} showCode={f.showCode ?? true} filter={f.filter} first={f.first ? f.first(v) : undefined} firstNote={f.firstNote}
@@ -384,4 +391,17 @@ export function Edit({ m, action, row, onClose, onSaved, preset, reason0, drafts
       {drafts && <button className="btn ghost" onClick={() => drafts.save(m.fields.filter(f => v[f.k] && !f.ro).slice(0, 3).map(f => String(v[f.k])).join(' · ') || m.title, { v, reason })}>Save</button>}
       <button className={`btn ${action === 'END' ? 'danger' : ''}`} disabled={reason.trim().length < 3 || (!!missing && missing.length > 0)} onClick={save}>Send for approval</button></div>
   </Modal>;
+}
+
+/** v48d (4.18 point 1): pick several values of one list; each picked value shows as a chip that can be removed. */
+function MultiLov({ set, value, onChange, disabled }: { set: string | null; value: string[]; onChange: (v: string[]) => void; disabled?: boolean }) {
+  const [k, setK] = useState(0);   // remount the picker after each pick so it is empty again
+  return <div>
+    <Lov key={k} set={set} value={null} disabled={disabled} filter={i => !value.includes(i.code)} placeholder={value.length ? 'Add another…' : undefined}
+      onPick={code => { if (code && !value.includes(code)) onChange([...value, code]); setK(k + 1); }} />
+    {value.length > 0 && <div className="chips" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+      {value.map(c => <span key={c} className="tag mono">{c}{!disabled && <button type="button" className="btn ghost sm" aria-label={`Remove ${c}`} style={{ marginLeft: 4, padding: '0 4px' }}
+        onClick={() => onChange(value.filter(x => x !== c))}>×</button>}</span>)}</div>}
+    {value.length > 0 && <div className="small">{value.length} picked</div>}
+  </div>;
 }

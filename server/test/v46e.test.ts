@@ -165,7 +165,7 @@ describe('Portal version and About (v46f)', () => {
     expect(pub.notes).toBeUndefined();
     const a = (await app.inject({ method: 'GET', url: '/api/about', headers: { cookie: fin } })).json();
     expect(a.showNote).toBe(true);
-    expect(a.migration.name).toMatch(/^0[45]\d_/);
+    expect(a.migration.name).toMatch(/^0[456]\d_/);
     expect(a.notes.length).toBeGreaterThan(0);
     await app.inject({ method: 'POST', url: '/api/about/seen', headers: { cookie: fin }, payload: {} });
     expect((await app.inject({ method: 'GET', url: '/api/about', headers: { cookie: fin } })).json().showNote).toBe(false);

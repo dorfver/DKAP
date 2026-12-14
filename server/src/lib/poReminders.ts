@@ -10,11 +10,12 @@ import type { Q } from '../db.js';
 import type { OracleSource, Row } from './oracle.js';
 import { audit } from './audit.js';
 import { sendMail } from './mail.js';
+import { MAX_ROWS_IN_BODY, dmy, money, textTable, xlsxAttachment } from './mailText.js';
 import { leavesOn, poMonths } from './poAge.js';
 import { UNDER_REVISION } from './po.js';
 
 const ORGS = [722, 102, 1193, 1499, 1801];
-const OU: Record<number, string> = { 722: 'Taloja', 102: 'Dadra', 1193: 'Dahej', 1499: 'Lote', 1801: 'Mundra' };
+const OU: Record<number, string> = { 722: 'Taloja / Mumbai', 102: 'Dadra', 1193: 'Dahej', 1499: 'Lote', 1801: 'Mundra' };
 export type RemCfg = { ageNotice: { enabled: boolean; firstDays: number; secondDays: number }; reapproval: { enabled: boolean; weekday: number; minDays: number };
   closure: { enabled: boolean; dayOfMonth: number; noReceiptMonths: number }; hour: number };
 export async function remCfg(db: Q): Promise<RemCfg> {
@@ -27,8 +28,8 @@ export async function remCfg(db: Q): Promise<RemCfg> {
 const istNow = () => { const p = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit', hour: 'numeric', weekday: 'short', hour12: false }).formatToParts(new Date());
   const g = (t: string) => p.find(x => x.type === t)?.value ?? '';
   return { date: `${g('year')}-${g('month')}-${g('day')}`, day: Number(g('day')), hour: Number(g('hour')) % 24, dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(g('weekday')) }; };
-const dmy = (d: unknown) => { if (!d) return '—'; const x = new Date(d as string); return `${String(x.getDate()).padStart(2, '0')}-${String(x.getMonth() + 1).padStart(2, '0')}-${x.getFullYear()}`; };
-const inr = (n: unknown) => `₹${Number(n ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+// v48d (4.19): DD-MMM-YYYY and ₹ 999,999,999.00 from the house style
+const inr = (n: unknown) => money(n);
 const ins = (ids: number[], p = 'p') => ({ sql: ids.map((_, i) => `:${p}${i}`).join(', '), b: Object.fromEntries(ids.map((x, i) => [`${p}${i}`, x])) });
 
 async function once(db: Q, kind: string, period: string): Promise<boolean> {
@@ -87,23 +88,12 @@ export async function ageNotices(db: Q, ora: OracleSource, cfg: RemCfg): Promise
       + 'Please finally close each PO in Oracle that is complete, or raise a new PO for any balance still to be supplied.\n');
     sent++;
   }
-  // suppliers on the portal: one consolidated e-mail each
-  const vendors = [...new Set(due.map(p => Number(p.vendor_id)))];
-  const sup = (await db.query(`SELECT c.vendor_id, u.login_id FROM supplier_case c JOIN app_user u ON u.id=c.app_user_id WHERE c.vendor_id = ANY($1) AND c.status='ACTIVE' AND u.status='ACTIVE'`, [vendors])).rows;
-  for (const s of sup) {
-    // suppliers only hear of POs they could see (approved, or under revision after an approval) - OLD_PO_PRECHECK OP4: many open POs are incomplete / rejected
-    const list = due.filter(p => Number(p.vendor_id) === Number(s.vendor_id) && (p.authorization_status === 'APPROVED' || UNDER_REVISION.includes(String(p.authorization_status))));
-    if (!list.length) continue;
-    await sendMail(db, s.login_id, `Dorf Ketal POs leaving the supplier portal soon`,
-      `The following Dorf Ketal purchase orders will no longer be available on the supplier portal from the date given:\n\n${list.map(line).join('\n')}\n\n`
-      + 'If you have supplied goods or services against them that are not yet invoiced, please submit your invoice on the portal before that date. After it, these POs cannot be billed through the portal.\n');
-    sent++;
-  }
+  // v48d (4.19 E56, Mitesh: "do not send this notification to supplier"): suppliers are no longer mailed about POs leaving the portal
   // AP: one summary per OU
   for (const o of ORGS) {
     const list = due.filter(p => Number(p.org_id) === o); if (!list.length) continue;
     for (const to of await roleMails(db, 'AP_FINANCE', o))
-      await sendMail(db, to, `${OU[o]}: ${list.length} open PO(s) leave the AP portal soon`, `Open POs of ${OU[o]} that will no longer show on the AP portal (buyers and suppliers told):\n\n${list.map(p => `${line(p)} – buyer ${p.buyer_name ?? '—'}, supplier ${p.vendor_name ?? '—'}`).join('\n')}\n`);
+      await sendMail(db, to, `${OU[o]}: ${list.length} open PO(s) leave the AP portal soon`, `Open POs of ${OU[o]} that will no longer show on the AP portal (buyers told):\n\n${list.map(p => `${line(p)} – buyer ${p.buyer_name ?? '—'}, supplier ${p.vendor_name ?? '—'}`).join('\n')}\n`);
     sent++;
   }
   for (const p of due) await db.query(`INSERT INTO po_notice(po_header_id, org_id, kind) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [Number(p.po_header_id), Number(p.org_id), p.stage]);
@@ -164,15 +154,23 @@ export async function closureReminders(db: Q, ora: OracleSource, cfg: RemCfg): P
   const by = new Map<string, Row[]>();
   for (const r of rows) { const to = mails.get(Number(r.agent_id)); if (to) { if (!by.has(to)) by.set(to, []); by.get(to)!.push(r); } }
   for (const [to, list] of by) {
-    await sendMail(db, to, `${list.length} open PO(s) to close in Oracle`, `These purchase orders are still open in Oracle:\n\n${list.slice(0, 300).map(line).join('\n')}${list.length > 300 ? `\n… and ${list.length - 300} more` : ''}\n\n`
-      + 'Please finally close each PO that is complete, or tell Accounts Payable why it must stay open.\n'); sent++;
+    // v48d (4.19 E60: a table, Excel when the list is long)
+    const head = ['PO', 'Unit', 'PO date', 'Supplier', 'Ordered', 'Received', 'Billed', 'Last receipt', 'Why'];
+    const rowsOf = (l: Row[]) => l.map(r => [String(r.po_number), OU[Number(r.org_id)] ?? String(r.org_id), dmy(r.po_date), String(r.vendor_name ?? ''), money(r.ordered_value), money(r.received_value), money(r.billed_value), dmy(r.last_receipt), why(r)]);
+    const big = list.length > MAX_ROWS_IN_BODY;
+    await sendMail(db, to, `${list.length} open PO(s) to close in Oracle`, `These purchase orders are still open in Oracle:\n\n${big ? `The ${list.length} POs are in the attached Excel file.` : textTable(head, rowsOf(list))}\n\n`
+      + 'Please finally close each PO that is complete, or tell Accounts Payable why it must stay open.\n', false,
+      big ? [await xlsxAttachment(`Open_POs_to_close.xlsx`, 'Open POs', head, rowsOf(list))] : undefined); sent++;
   }
   for (const o of ORGS) {
     const list = rows.filter(r => Number(r.org_id) === o); if (!list.length) continue;
     const buyers = new Map<string, number>(); for (const r of list) buyers.set(String(r.buyer_name ?? r.agent_id ?? '—'), (buyers.get(String(r.buyer_name ?? r.agent_id ?? '—')) ?? 0) + 1);
     for (const to of await roleMails(db, 'AP_MANAGER', o))
+      // v48d (4.19 E61: a table per buyer, and the full list in Excel)
       await sendMail(db, to, `${OU[o]}: ${list.length} open PO(s) to close`, `Open POs of ${OU[o]} (last ${months} months) with no receipt for ${cfg.closure.noReceiptMonths} months, per buyer:\n\n`
-        + [...buyers].sort((a, b) => b[1] - a[1]).map(([b, n]) => `- ${b}: ${n}`).join('\n') + '\n\nEach buyer received the list of their POs.\n');
+        + textTable(['Buyer', 'Open POs'], [...buyers].sort((a, b) => b[1] - a[1]).map(([b, n]) => [b, n])) + '\n\nEach buyer received the list of their POs; all POs are in the attached Excel file.\n', false,
+        [await xlsxAttachment(`Open_POs_to_close_${OU[o].replace(/[^\w]+/g, '_')}.xlsx`, 'Open POs', ['Buyer', 'PO', 'PO date', 'Supplier', 'Ordered', 'Received', 'Billed', 'Last receipt'],
+          list.map(r => [String(r.buyer_name ?? r.agent_id ?? '—'), String(r.po_number), dmy(r.po_date), String(r.vendor_name ?? ''), money(r.ordered_value), money(r.received_value), money(r.billed_value), dmy(r.last_receipt)]))]);
     sent++;
   }
   await audit(db, { actorId: null, action: 'PO_CLOSURE_REMINDERS', entity: 'po_reminder', entityKey: 'closure', newValue: { pos: rows.length, buyers: by.size } });

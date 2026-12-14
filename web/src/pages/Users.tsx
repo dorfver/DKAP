@@ -9,7 +9,7 @@ import { Field } from '../components/Ui';
 import { DraftList, useDrafts } from '../components/Drafts';
 
 const ROLES = [['REQUESTER', 'Requester'], ['APPROVER', 'Approver'], ['AP_FINANCE', 'AP Finance'], ['MASTER_DATA', 'Master Data'], ['INDEXER', 'Indexer'], ['CFO', 'CFO'], ['DIRECT_TAX', 'Direct Tax'], ['AP_MANAGER', 'AP Manager'], ['AVP_FINANCE', 'AVP / VP Finance'], ['GST_TAX', 'Tax team (GST)'], ['AUDITOR', 'Auditor (read-only)'], ['ADMIN', 'Admin'], ['SUPPLIER', 'Supplier']];
-const OUS = [[722, 'Taloja (722)'], [102, 'Dadra (102)'], [1193, 'Dahej (1193)'], [1499, 'Filtra / Lote (1499)'], [1801, 'Mundra (1801)']] as const;
+const OUS = [[722, 'Taloja / Mumbai (722)'], [102, 'Dadra (102)'], [1193, 'Dahej (1193)'], [1499, 'Filtra / Lote (1499)'], [1801, 'Mundra (1801)']] as const;
 export const roleName = (c: string) => ROLES.find(r => r[0] === c)?.[1] ?? c;
 export const ouShort = (o: number) => OUS.find(x => x[0] === o)?.[1].replace(/ \(\d+\)$/, '') ?? String(o);
 export const ouName = (o: number | null) => o == null ? 'All OUs' : OUS.find(x => x[0] === o)?.[1] ?? String(o);

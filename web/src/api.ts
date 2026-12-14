@@ -37,7 +37,7 @@ export const has = (me: Me | null, ...r: string[]) => !!me && me.roles.some(x =>
 export const fmt = (d?: string | null) => d ? new Date(d).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '';
 
 // v46i (Decision Log 3.42 pt 6): units by name; Oracle ids (ORG_ID, vendor / site / request ids) only for Admin and Master Data
-export const OU_NAMES: Record<string, string> = { '722': 'Taloja', '102': 'Dadra', '1193': 'Dahej', '1499': 'Lote', '1801': 'Mundra' };
+export const OU_NAMES: Record<string, string> = { '722': 'Taloja / Mumbai', '102': 'Dadra', '1193': 'Dahej', '1499': 'Lote', '1801': 'Mundra' };
 export const ouName = (id: unknown) => OU_NAMES[String(id ?? '')] ?? (id == null || id === '' ? '' : 'another unit');
 let currentMe: Me | null = null;
 export const setCurrentMe = (m: Me | null) => { currentMe = m; };
