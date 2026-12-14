@@ -26,6 +26,7 @@ import { AboutModal, EnvLabel, UpdateNote, VersionLine, useAbout } from './compo
 import { AdvanceAgeing, Colours, Gstr2b, Recon } from './pages/V47';
 import { ApprovalSetup, SupplierPreload } from './pages/V47g';
 import { CustomsMaster } from './pages/Customs';
+import { OracleCopyBanner } from './components/OracleCopyBanner';
 import { AgreementChase, Agreements } from './pages/Agreements';
 import { AdvanceLedger, AdvanceRequests, CompanyDocuments, LdMemos, MyAdvances, NewAdvance, OutOfOffice, Provision, QuestionsToMe, SupplierAdvances, SupplierPayments } from './pages/NonPO';
 
@@ -254,6 +255,7 @@ export function App() {
     <main id="main">
       {me.readOnly && <div className="ro-banner" role="note">Auditor access – view and download only. Buttons that change data are refused.</div>}
       <UpdateNote a={about} onClose={() => setAbout(x => x ? { ...x, showNote: false } : x)} />
+      <OracleCopyBanner staff={me.userType === 'STAFF'} />
       {aboutOpen && <AboutModal a={about} onClose={() => setAboutOpen(false)} />}
       {cur.id === 'colours' && <Colours me={me} onChange={setTheme} />}
       {cur.id === 'apsetup' && <ApprovalSetup />}

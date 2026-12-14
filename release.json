@@ -1,7 +1,10 @@
 {
-  "version": "v48c",
-  "date": "2026-12-12",
+  "version": "v48c1",
+  "date": "2026-12-14",
   "notes": [
+    "v48c1 quick fix (Decision Log 4.20, Mitesh 14-Dec 14:24 \"1 yes v48c1 2 ok\"): an Oracle call that does not answer can no longer freeze the portal. Oracle connects give up after 10 s; a screen waits at most 20 s for an Oracle connection and 60 s for an answer (120 s for a step that writes to Oracle); background jobs get 15 minutes. Node has 16 background workers instead of 4, so sign-out, passwords and pages keep working while Oracle is slow.",
+    "v48c1: screens and checks always read the portal's copy of Oracle data once it is loaded, however old it is - they no longer switch to live Oracle when the copy falls behind. When the copy is more than an hour behind, every Dorf Ketal user sees a line with the time of the copy. Still live (with the limits above): sending to Oracle, the last duplicate check before supplier creation, the PO Revisions tab, AP's checks when sending a bill to Oracle, background jobs.",
+    "v48c1: the desktop portal no longer prints PO copies in EBS_TEST every 15 minutes (PO_COPY_JOB=off in the desktop compose file; a user's PO copy button still works). UAT / PROD unchanged. No database change, no Oracle change.",
     "v48c (Decision Log 4.16, Mitesh 12-Dec 12:18 \"finalized\"): every portal e-mail (login codes, set-password links, notices, PO copies) is sent through Microsoft Graph as the portal mailbox (UAT aptestho@dorfketal.com, setting MAIL_FROM) with the same app registration as the invoice mailbox – no SMTP relay any more (IT ends SMTP in Jan-2027). A copy of each mail stays in that mailbox's Sent Items. Attachments over 3 MB are uploaded in parts. Outside PROD, real mail still goes only to Masters › Settings › mail_allow_to.",
     "v48c: the invoice mailbox now also receives replies to portal mails, out-of-office answers and bounces (\"Undeliverable: …\"). They are moved to the Outlook folder \"Portal replies\" and never reach the Indexer queue; the Invoice mailbox card shows the reason. A new mail with an invoice is read as before.",
     "v48c: server check `node dist/src/mailCheck.js [address]` – Microsoft sign-in, Mail.Send permission, sender mailbox, optional test mail. The Invoice mailbox card shows how portal e-mail is sent; the secret-expiry warning now says it also stops all portal e-mail. Migration 059; Oracle unchanged (package v3.9, views v1.38).",

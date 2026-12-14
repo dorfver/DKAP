@@ -266,7 +266,9 @@ const poJob = async () => {
         const r = await poBillTick(pool);
         if (r.synced || r.reminders || r.alerts) app.log.info(`po bills: ${r.synced} read back, ${r.reminders} reminder(s), ${r.alerts} alert(s)`);
       } catch (e) { app.log.error(e, 'po bill tick failed'); }
-      try {
+      // v48c1 (Decision Log 4.20, Mitesh 14-Dec 14:24): PO_COPY_JOB=off stops the automatic PO copies (the desktop printed 10 POs in
+      // EBS_TEST every 15 minutes); a user's "PO copy" button still works. Default on (UAT / PROD); the desktop compose file sets off.
+      if (String(process.env.PO_COPY_JOB ?? 'on').toLowerCase() !== 'off') try {
         const cfg = await poCopyCfg(pool);
         if (Date.now() - poCopyLast >= cfg.intervalMinutes * 60_000) {
           poCopyLast = Date.now();

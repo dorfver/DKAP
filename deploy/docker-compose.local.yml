@@ -27,6 +27,8 @@ services:
       # out through Microsoft Graph (the GRAPH_* values below) as MAIL_FROM - only if the UAT portal is not reading the same mailbox.
       MAIL_LOG_ONLY: ${MAIL_LOG_ONLY:-true}
       MAIL_FROM: ${MAIL_FROM:-}
+      # v48c1 (4.20): no automatic PO copies from the desktop (they print POs in EBS_TEST); set on in deploy\.env to test them
+      PO_COPY_JOB: ${PO_COPY_JOB:-off}
       # v46i (3.41): invoice mailbox through Microsoft Graph - the four values in deploy\.env (never send that file)
       GRAPH_TENANT_ID: ${GRAPH_TENANT_ID:-}
       GRAPH_CLIENT_ID: ${GRAPH_CLIENT_ID:-}

@@ -29,7 +29,7 @@ describe('point 7: Oracle SQL of the screens on the copy', () => {
     expect(toPg(`SELECT 1 FROM apps.xxdk_ap_portal_po_v WHERE org_id = :missing`, {})).toBeNull();             // bind not given
   });
 
-  it('reads the copy only when that part is loaded and current; DK documents not found there are asked in Oracle', async () => {
+  it('reads the copy once that part is loaded (v48c1: whatever its age); DK documents not found there are asked in Oracle', async () => {
     const live: string[] = [];
     const ora: OracleSource = { async select(sql) { live.push(sql); return [{ po_header_id: 99, from: 'oracle' }]; } };
     await pool.query(`DROP SCHEMA IF EXISTS mx CASCADE`); await pool.query(`CREATE SCHEMA mx`); await pool.query(`DELETE FROM mx_state`);
@@ -45,9 +45,11 @@ describe('point 7: Oracle SQL of the screens on the copy', () => {
     expect(await m.select(`SELECT po_header_id FROM apps.xxdk_ap_portal_po_hdr_v WHERE org_id = :o`, { o: 722 })).toEqual([{ po_header_id: 1 }]);
     expect(live).toHaveLength(0);
     expect((await m.select(`SELECT doc_type FROM apps.xxdk_ap_portal_sales_doc_v WHERE UPPER(doc_number) IN ('X1') AND org_id IN (722)`))[0].from).toBe('oracle');  // empty → Oracle once
-    await pool.query(`UPDATE mx_state SET ok_at = now() - interval '2 hours' WHERE grp='PO' AND org_id=102`);                        // behind: live again
-    resetCopyState();
-    expect((await m.select(`SELECT po_header_id FROM apps.xxdk_ap_portal_po_hdr_v WHERE org_id = :o`, { o: 722 }))[0].from).toBe('oracle');
+    await pool.query(`UPDATE mx_state SET ok_at = now() - interval '2 hours' WHERE grp='PO' AND org_id=102`);
+    resetCopyState(); live.length = 0;
+    // v48c1 (Decision Log 4.20): a copy that is behind is still read - no switch to live Oracle (that switch froze the portal)
+    expect(await m.select(`SELECT po_header_id FROM apps.xxdk_ap_portal_po_hdr_v WHERE org_id = :o`, { o: 722 })).toEqual([{ po_header_id: 1 }]);
+    expect(live).toHaveLength(0);
   });
 
   it('full load per OU, then only the POs Oracle changed; a run is skipped while one is going; times are recorded', async () => {

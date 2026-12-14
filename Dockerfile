@@ -40,7 +40,7 @@ RUN set -e; cd /tmp/ic; Z=$(ls instantclient-basic*.zip 2>/dev/null | head -1); 
     if [ -z "$Z" ]; then curl -fSL -o ic.zip "$IC_URL"; Z=ic.zip; fi; \
     unzip -q "$Z" -d /opt/oracle && mv /opt/oracle/instantclient_* /opt/oracle/instantclient && \
     mkdir -p /opt/oracle/instantclient/network/admin && \
-    printf 'SQLNET.ALLOWED_LOGON_VERSION_CLIENT=10\n' > /opt/oracle/instantclient/network/admin/sqlnet.ora
+    printf 'SQLNET.ALLOWED_LOGON_VERSION_CLIENT=10\nSQLNET.OUTBOUND_CONNECT_TIMEOUT=10\nTCP.CONNECT_TIMEOUT=10\n' > /opt/oracle/instantclient/network/admin/sqlnet.ora
 
 FROM node:22-slim
 ENV NODE_ENV=production WEB_DIR=/app/web MIGRATIONS_DIR=/app/db/migrations SEED_DIR=/app/db/seed PORT=8080 \
@@ -57,6 +57,9 @@ COPY --from=ic /opt/oracle/instantclient /opt/oracle/instantclient
 # node-oracledb's libDir alone is not enough (DPI-1047, 19-Nov)
 RUN echo /opt/oracle/instantclient > /etc/ld.so.conf.d/oracle-instantclient.conf && ldconfig
 ENV LD_LIBRARY_PATH=/opt/oracle/instantclient NLS_LANG=AMERICAN_AMERICA.AL32UTF8
+# v48c1 (Decision Log 4.20): Oracle Thick-mode calls run on Node's background workers; 16 (not 4) so a hung Oracle call cannot
+# block sign-out, password checks, file reads or DNS. Oracle connects give up after 10 s (sqlnet.ora above).
+ENV UV_THREADPOOL_SIZE=16
 WORKDIR /app
 COPY --from=server /src/server/node_modules ./node_modules
 COPY --from=server /src/server/dist ./dist

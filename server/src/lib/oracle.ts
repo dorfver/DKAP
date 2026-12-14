@@ -4,6 +4,34 @@
 // variables on the server (ORACLE_CONNECT / ORACLE_USER / ORACLE_PASSWORD); when the password is
 // not set the Oracle features are switched off and the screens say so.
 import oracledb from 'oracledb';
+import { actorStore } from '../db.js';
+
+// v48c1 (Decision Log 4.20, Mitesh 14-Dec 14:24): no Oracle call may hold the portal. A screen (inside a web request) waits at most
+// 20 s for a free Oracle connection and 60 s for a SELECT (120 s for a package call); background jobs (the 15-minute copy, status,
+// lists, PO copies) get 15 minutes per call. The connect itself gives up after 10 s (sqlnet.ora in the image). Node's background
+// workers are 16 (UV_THREADPOOL_SIZE in the image), so waiting Oracle calls never block sign-out, passwords, files or DNS.
+export const ORACLE_LIMITS = { queueMs: 20_000, requestSelectMs: 60_000, requestCallMs: 120_000, jobMs: 900_000 };
+const inRequest = () => actorStore.getStore() !== undefined;
+/** A long Oracle job started from a screen (Admin › Run now) runs with the background limits, not a screen's 60 s. */
+export const asBackground = <T>(fn: () => Promise<T>): Promise<T> => actorStore.exit(fn);
+/** Exported for the tests only. */
+export async function connect(p: oracledb.Pool, kind: 'select' | 'call'): Promise<oracledb.Connection> {
+  let c: oracledb.Connection;
+  if (inRequest()) {
+    let timer: NodeJS.Timeout | undefined;
+    const got = p.getConnection();
+    const late = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(Object.assign(
+      new Error(`Oracle is not answering just now (no free connection within ${ORACLE_LIMITS.queueMs / 1000} s). The portal copy of Oracle data is shown where there is one; try the Oracle step again in a few minutes.`), { oracleBusy: true })), ORACLE_LIMITS.queueMs); });
+    try { c = await Promise.race([got, late]); }
+    catch (e) { got.then(x => x.close()).catch(() => undefined); throw e; }
+    finally { clearTimeout(timer); }
+    c.callTimeout = kind === 'call' ? ORACLE_LIMITS.requestCallMs : ORACLE_LIMITS.requestSelectMs;
+  } else {
+    c = await p.getConnection();
+    c.callTimeout = ORACLE_LIMITS.jobMs;
+  }
+  return c;
+}
 
 export type Row = Record<string, any>;
 
@@ -57,10 +85,10 @@ export async function oracleLive(): Promise<OracleSource> {
   const s = oracleSettings();
   if (!s.password) throw new Error('Oracle is not configured on this server (ORACLE_PASSWORD not set)');
   initClient();
-  pool ??= await oracledb.createPool({ ...s, poolMin: 0, poolMax: 4, poolTimeout: 120, stmtCacheSize: 30 });
+  pool ??= await oracledb.createPool({ ...s, poolMin: 0, poolMax: 4, poolTimeout: 120, stmtCacheSize: 30, queueTimeout: ORACLE_LIMITS.jobMs });
   return {
     async select(sql, binds = {}) {
-      const c = await pool!.getConnection();
+      const c = await connect(pool!, 'select');
       try {
         const r = await c.execute(sql, binds as oracledb.BindParameters,
           { outFormat: oracledb.OUT_FORMAT_OBJECT, fetchArraySize: 1000, maxRows: 0 });
@@ -70,7 +98,7 @@ export async function oracleLive(): Promise<OracleSource> {
       }
     },
     async columns(sql) {
-      const c = await pool!.getConnection();
+      const c = await connect(pool!, 'select');
       try {
         const r = await c.execute(`SELECT * FROM (${sql}) WHERE 1 = 0`, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT, maxRows: 1 });
         return (r.metaData ?? []).map(m => ({ name: m.name.toLowerCase(),
@@ -83,7 +111,7 @@ export async function oracleLive(): Promise<OracleSource> {
     },
     async call(plsql, binds, outs) {
       if (!packageCallAllowed(plsql)) throw new Error('Only XXDK_AP_PORTAL_PKG may be called');
-      const c = await pool!.getConnection();
+      const c = await connect(pool!, 'call');
       try {
         const b: Record<string, any> = { ...binds };
         for (const o of outs) b[o] = { dir: oracledb.BIND_OUT, type: o.endsWith('_clob') ? oracledb.CLOB : oracledb.STRING, maxSize: 32767 };

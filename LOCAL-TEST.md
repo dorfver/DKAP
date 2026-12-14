@@ -626,6 +626,14 @@ Oracle first (EBS_TEST): **views v1.38** (`Queries\DK_AP_Portal_Oracle_Views_v1.
 7. Setting `oracle_all_ou_resp` (Masters › Settings, maker-checker): `{"enabled": true, "respKey": "DKCIPL_PAYABLES_MANAGER"}`. Switched off, or package older than 3.9, or the responsibility not assigned (Oracle answers ALL_OU_RESP_MISSING): the portal submits one request per OU as before. Invoice imports and validation always keep the per-OU responsibilities.
 
 
+## v48c1 – quick fix: Oracle can no longer freeze the portal; screens read the copy (Mitesh 14-Dec 14:24; Decision Log 4.20)
+No database change, no Oracle change. The image is rebuilt (16 workers, Oracle connect limit 10 s).
+1. Left menu / My account › About the portal: v48c1.
+2. Indexer: submit the PO bill that hung on 14-Dec - it finishes (or stops with a message) within about 20 seconds.
+3. Desktop with the office network / VPN cut while the portal runs (or ORACLE_CONNECT pointed at a wrong port in deploy\.env and the portal restarted): Purchase orders, AP review queue and other lists still show data; sign-out works; an Oracle step (e.g. Administration › Oracle connection › Check again) answers with "Oracle is not answering just now" within about 20 seconds.
+4. Leave the copy behind for over an hour (as in 3): a yellow line at the top of every page shows "Oracle data on the portal is as of …". When Oracle answers again and the copy catches up, the line goes away by itself (within 5 minutes).
+5. Desktop log: no more "po copies: … queued, 10 printed" lines every 15 minutes.
+
 ## v48c – portal e-mail through Microsoft Graph; replies and bounces kept out of the Indexer (Mitesh 12-Dec 12:18 "finalized"; Decision Log 4.16)
 No Oracle change (package v3.9, views v1.38). Migration 059 runs by itself. Your PC keeps the test mailbox (`MAIL_LOG_ONLY=true`): nothing real is sent from the PC.
 1. Administration › Oracle connection › Invoice mailbox: the line "Portal e-mail: test mailbox only (MAIL_LOG_ONLY=true)". On UAT: "sent through Microsoft Graph as aptestho@dorfketal.com, a copy kept in its Sent Items".

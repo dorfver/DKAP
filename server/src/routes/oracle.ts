@@ -59,19 +59,27 @@ export default async function oracleRoutes(app: FastifyInstance) {
     } catch (e: any) { return reply.code(502).send({ error: e.message }); }
   });
 
+  // v48c1 (Decision Log 4.20): how current the portal copy of Oracle data is - for the banner every Dorf Ketal user sees when it falls behind
+  app.get('/api/oracle/copy-age', { preHandler: requireUser() }, async (req) => {
+    if (req.user!.userType !== 'STAFF' || !oracleConfigured()) return { minutes: null, asOf: null, warnAfter: 60, enabled: false };
+    const { copyAge } = await import('../lib/mirror.js');
+    try { return await copyAge(pool); } catch { return { minutes: null, asOf: null, warnAfter: 60, enabled: false }; }
+  });
+
   app.post('/api/oracle/copy/full', { preHandler: requireUser('ADMIN') }, async (req, reply) => {
     if (!oracleConfigured()) return reply.code(409).send({ error: 'Oracle is not configured on this server' });
     const { requestFullLoad } = await import('../lib/mirror.js');
     requestFullLoad();
     await audit(pool, { actorId: req.user!.id, action: 'ORACLE_COPY_FULL_REQUESTED', entity: 'oracle_copy', entityKey: 'full', ip: req.ip });
-    return { ok: true, note: 'The full load starts within a minute, one OU at a time; the screens read Oracle itself until it has finished.' };
+    return { ok: true, note: 'The full load starts within a minute, one OU at a time; the screens keep reading the current copy until it has finished.' };
   });
 
   app.post('/api/oracle/run/:job', { preHandler: requireUser('ADMIN') }, async (req, reply) => {
     const job = String((req.params as { job: string }).job).toUpperCase();
     if (job !== 'LOV' && job !== 'STATUS' && job !== 'UTR') return reply.code(400).send({ error: 'Unknown job' });
     if (!oracleConfigured()) return reply.code(409).send({ error: 'Oracle is not configured on this server' });
-    return runJob(job as JobName, req.user!.id);
+    const { asBackground } = await import('../lib/oracle.js');
+    return asBackground(() => runJob(job as JobName, req.user!.id));   // v48c1: background limits (a status run reads ~350,000 rows)
   });
 
   // TDS match rule: what Oracle will apply for the supplier site, and whether the invoice matches

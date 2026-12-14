@@ -71,9 +71,10 @@ async function served(): Promise<Set<Group>> {
       const fresh = (g: Group) => {
         const need = g === 'SUP' || g === 'REF' ? [0] : ORGS;
         return need.every(o => { const r = rows.find(x => x.grp === g && Number(x.org_id) === o);
-          if (!r?.full_at) return false;
-          const age = Date.now() - new Date(r.ok_at ?? r.full_at).getTime();
-          return g === 'REF' ? age < 8 * 86_400_000 : age < 3 * cfg.minutes * 60_000; });
+          // v48c1 (Decision Log 4.20, Mitesh 14-Dec 14:18 "can it check with the latest available loaded data"): once a part is
+          // loaded, screens and checks read the copy whatever its age - no switch to live Oracle when the copy falls behind (that
+          // switch froze the portal when Oracle stopped answering). How old it is shows in the banner (copyAge).
+          return !!r?.full_at; });
       };
       for (const g of ['PO', 'SUP', 'DOC', 'REF'] as Group[]) if (fresh(g)) s.add(g);
     }
@@ -420,6 +421,15 @@ export async function copyStatus(db: Q) {
   return { cfg, running, served: [...sv], states: states.map(s => ({ part: s.grp, orgId: Number(s.org_id), fullAt: s.full_at, okAt: s.ok_at })),
     runs: runs.map(r => ({ kind: r.kind, orgId: Number(r.org_id), at: r.started_at, seconds: Number(r.seconds), rows: Number(r.rows_copied), error: r.error,
       slow: Number(r.seconds) > cfg.warnMinutes * 60 })) };
+}
+
+/** v48c1: minutes since the oldest loaded part of the copy last caught up (null = no copy yet / copy switched off), for the banner. */
+export async function copyAge(db: Q): Promise<{ minutes: number | null; asOf: string | null; warnAfter: number; enabled: boolean }> {
+  const cfg = await copyCfg(db);
+  if (!cfg.enabled) return { minutes: null, asOf: null, warnAfter: 60, enabled: false };
+  const r = (await db.query(`SELECT MIN(COALESCE(ok_at, full_at)) AS t FROM mx_state WHERE grp IN ('PO','SUP','DOC') AND full_at IS NOT NULL`)).rows[0];
+  if (!r?.t) return { minutes: null, asOf: null, warnAfter: 60, enabled: true };
+  return { minutes: Math.floor((Date.now() - new Date(r.t).getTime()) / 60_000), asOf: new Date(r.t).toISOString(), warnAfter: Math.max(60, 4 * cfg.minutes), enabled: true };
 }
 
 /** v46h, every night: POs whose PO date passed po_months leave the copy (POs with an open portal bill stay). */
