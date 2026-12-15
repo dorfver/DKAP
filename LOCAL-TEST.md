@@ -626,6 +626,14 @@ Oracle first (EBS_TEST): **views v1.38** (`Queries\DK_AP_Portal_Oracle_Views_v1.
 7. Setting `oracle_all_ou_resp` (Masters › Settings, maker-checker): `{"enabled": true, "respKey": "DKCIPL_PAYABLES_MANAGER"}`. Switched off, or package older than 3.9, or the responsibility not assigned (Oracle answers ALL_OU_RESP_MISSING): the portal submits one request per OU as before. Invoice imports and validation always keep the per-OU responsibilities.
 
 
+## v48d1 – quick fix: Indexer bill opens on its own page (Mitesh 14-Dec 21:23; Decision Log 4.26)
+No database change, no Oracle change, no .env change. The customs-reader image is rebuilt.
+1. My account › About the portal: v48d1.
+2. Indexer queue › Bills created › click a row (as AP Finance): the bill opens on its own page (queue not visible above it); **← Indexer queue** returns to the queue with the same tile and filters.
+3. Customs master › Shipping bills › SB 2090303 › **Read again**: containers 1 (CZZU3604393); the "containers read 0 <> SB 1" mark goes away; Documents line "check not OK" drops by one.
+4. Close and open About the portal after Administration › Oracle connection › Check again: the views version shown is the new one without reloading the page.
+5. (Optional) AI reading with `ANTHROPIC_BASE_URL=` empty in .env works too.
+
 ## v48d – feedback of 12-Dec and 14-Dec, e-mail house style, daily My work mail (Decision Log 4.18, 4.19, 4.21; build asked 14-Dec 18:23)
 Migration 060 runs by itself. **Oracle: views v1.39** (`Queries\DK_AP_Portal_Oracle_Views_v1.39.sql`, one view, READ-ONLY) – until it is run, About the portal shows "needs v1.39" and the IFSC check finds only the 316 branches with a branch country.
 1. My account › About the portal: v48d. The left menu has **no version line** at the bottom any more (4.18 point 2).

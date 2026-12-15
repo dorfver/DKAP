@@ -511,16 +511,17 @@ def parse_sb(path, text=None):
     # containers (Part IV I, else Part I G)
     conts = {}
     for x in section(L, r'I\.CONTAINER DETAILS', r'J\.AR4 DETAILS|^\s*[J-Z]\.\s?[A-Z]|GLOSSARY|Glossary', PAGE_HDR):
-        mm = re.match(r'\s*(\d+)\s+(\S+)\s+(\S+)\s+(' + DATE_S + r')\s*$', x)
+        # v48e (Decision Log 4.25): the stuffing date may be empty (SB 2090303, INAJM6, 03-Apr-2026)
+        mm = re.match(r'\s*(\d+)\s+([A-Z]{4}\d{7})\s+(\S+)(?:\s+(' + DATE_S + r'))?\s*$', x)
         if mm:
-            conts[mm.group(2)] = {'sno': int(mm.group(1)), 'container_no': mm.group(2), 'seal_no': mm.group(3), 'stuffing_date': iso_date(mm.group(4))}
+            conts[mm.group(2)] = {'sno': int(mm.group(1)), 'container_no': mm.group(2), 'seal_no': mm.group(3), 'stuffing_date': iso_date(mm.group(4)) if mm.group(4) else None}
     if not conts:
         for i, l in enumerate(L):
             if '1.CONTAINER' in l and '2.SEAL' in l and '3.DATE' in l:
                 for x in L[i + 1:i + 30]:
-                    mm = re.match(r'\s*([A-Z]{4}\d{7})\s+(\S+)\s+(' + DATE_S + r')\s+(\d+)', x)
+                    mm = re.match(r'\s*([A-Z]{4}\d{7})\s+(\S+)\s+(?:(' + DATE_S + r')\s+)?(\d+)\b', x)   # v48e (4.25): date may be empty
                     if mm:
-                        conts[mm.group(1)] = {'sno': int(mm.group(4)), 'container_no': mm.group(1), 'seal_no': mm.group(2), 'stuffing_date': iso_date(mm.group(3))}
+                        conts[mm.group(1)] = {'sno': int(mm.group(4)), 'container_no': mm.group(1), 'seal_no': mm.group(2), 'stuffing_date': iso_date(mm.group(3)) if mm.group(3) else None}
                     elif x.strip() and conts:
                         break
                 break

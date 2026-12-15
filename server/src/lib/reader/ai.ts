@@ -112,7 +112,8 @@ export async function callClaude(opts: { model: string; system: string; tool: an
   prices: Record<string, [number, number]>; fetchImpl?: typeof fetch; maxTokens?: number }): Promise<CallResult> {
   const key = process.env.ANTHROPIC_API_KEY ?? '';
   if (!key) throw new Error('AI reading is on but ANTHROPIC_API_KEY is not set on the server');
-  const base = (process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/$/, '');
+  // v48e (Decision Log 4.24): compose passes an empty ANTHROPIC_BASE_URL when .env leaves it blank - empty means the direct address
+  const base = (process.env.ANTHROPIC_BASE_URL?.trim() || 'https://api.anthropic.com').replace(/\/$/, '');
   const f = opts.fetchImpl ?? fetch;
   const t0 = Date.now();
   const send = async (choice: any) => {

@@ -7,9 +7,10 @@ export type About = { version: string; buildTime: string | null; envLabel: strin
 
 const ist = (d: string) => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).replace(',', '');
 
-export function useAbout(signedIn: boolean) {
+// v48e (Decision Log 4.23): read again each time About is opened (refresh > 0), so a new Oracle check shows without reloading the page
+export function useAbout(signedIn: boolean, refresh = 0) {
   const [a, setA] = useState<About | null>(null);
-  useEffect(() => { fetch('/api/about', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).then(setA).catch(() => setA(null)); }, [signedIn]);
+  useEffect(() => { fetch('/api/about', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).then(setA).catch(() => setA(null)); }, [signedIn, refresh]);
   return [a, setA] as const;
 }
 

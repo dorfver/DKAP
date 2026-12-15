@@ -99,8 +99,10 @@ const PAGES: Page[] = [
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
-  const [about, setAbout] = useAbout(!!me);   // v46f: version line, About page, update note
-  const [aboutOpen, setAboutOpen] = useState(false);   // v47 (3.47): About is a pop-up, the page underneath stays as it is
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [aboutReads, setAboutReads] = useState(0);
+  useEffect(() => { if (aboutOpen) setAboutReads(n => n + 1); }, [aboutOpen]);   // v48e (4.23): fresh Oracle versions each time About opens
+  const [about, setAbout] = useAbout(!!me, aboutReads);   // v46f: version line, About page, update note   // v47 (3.47): About is a pop-up, the page underneath stays as it is
   const [page, setPage] = useState(() => location.hash.slice(1) || 'home');
   const pageRef = useRef(page); pageRef.current = page;
   const [leaveTo, setLeaveTo] = useState<string | null>(null);
@@ -282,7 +284,6 @@ export function App() {
       {cur.id === 'inbox' && <Bills key="inbox" me={me} scope="approvals" />}
       {cur.id === 'done' && <Bills key="done" me={me} scope="approved" />}
       {cur.id === 'apq' && <Bills key="apq" me={me} scope="ap" />}
-      {cur.id === 'indexq' && <IndexerQueue openBill={has(me, 'AP_FINANCE', 'CFO', 'AP_MANAGER') ? openBill : undefined} />}
       {cur.id === 'aisvc' && <AiService />}
       {cur.id === 'allinv' && <Bills key="all" me={me} scope="all" />}
       {cur.id === 'account' && <ChangePassword onDone={() => {}} />}
@@ -292,6 +293,8 @@ export function App() {
       {/* v47h (3.75 point 1): the page a bill was opened from stays behind it (hidden) - Back returns to the same tab, filters and scroll */}
       {bill && <BillById id={bill} me={me} from={cur.label} back={closeBill} />}
       <div hidden={!!bill}>
+        {/* v48d1 (Decision Log 4.26, Mitesh 14-Dec 21:23): the Indexer queue stays behind an opened bill like every other list (v48d opened the bill below it) */}
+        {cur.id === 'indexq' && <IndexerQueue openBill={has(me, 'AP_FINANCE', 'CFO', 'AP_MANAGER') ? openBill : undefined} />}
         {cur.id === 'gstr2b' && <Gstr2b me={me} openBill={openBill} />}
         {cur.id === 'mywork' && <MyWork me={me} go={go} openBill={openBill} />}
         {cur.id === 'askme' && <QuestionsToMe open={openBill} />}
