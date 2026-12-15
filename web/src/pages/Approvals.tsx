@@ -88,7 +88,7 @@ export function Approvals({ me, onCount }: { me: Me; onCount: () => void }) {
   const [grants, setGrants] = useState<G[]>([]); const [crs, setCrs] = useState<CR[]>([]);
   const [open, setOpen] = useState<number | null>(null); const [note, setNote] = useState('');
   const [msg, setMsg] = useState<{ t: 'ok' | 'err'; s: string } | null>(null);
-  const fin = has(me, 'AP_FINANCE'); const admin = has(me, 'ADMIN');
+  const admin = has(me, 'ADMIN');
   const load = () => Promise.all([admin ? api<G[]>('/api/access-requests') : Promise.resolve([]), api<CR[]>('/api/change-requests')])
     .then(([g, c]) => { setGrants(g); setCrs(c); onCount(); }).catch(e => setMsg({ t: 'err', s: e.message }));
   useEffect(() => { load(); }, []);
@@ -96,15 +96,15 @@ export function Approvals({ me, onCount }: { me: Me; onCount: () => void }) {
 
   return <>
     <h1>Waiting for approval</h1>
-    <p className="sub">{admin ? 'Roles are approved by a second Admin: you cannot approve a role you requested, or a role for yourself. Master and setting changes are approved by AP Finance.'
-      : 'Master and setting changes are approved by a second AP Finance user: you cannot approve your own request. You can withdraw your own requests.'}</p>
+    <p className="sub">{admin ? 'Roles are approved by a second Admin: you cannot approve a role you requested, or a role for yourself. An Admin may ask for a change to their own access ("Self-request"); the other Admin decides. ' : ''}
+      Master and setting changes are approved by a second user of the role that owns them (AP Finance, AP Admin, or Admin for IT settings): you cannot approve your own request. You can withdraw your own requests.</p>
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     {admin && <><h2 style={{ fontSize: 17 }}>User access ({grants.length})</h2>
     {grants.length === 0 ? <p className="small">Nothing waiting.</p> :
       <div className="wrap"><table className="tbl"><thead><tr><th>User</th><th>Request</th><th>Roles asked for</th><th>Holds now</th><th>Reason</th><th>Requested by</th><th></th></tr></thead>
         <tbody>{grants.map(g => { const mine = g.requestedById === me.id || g.loginId === me.loginId;
           return <Fragment key={g.id}><tr><td>{g.fullName}<div className="small mono">{g.loginId}</div></td>
-          <td>{g.kind === 'NEW_USER' ? 'New user' : 'Access change'}<div className="small mono">{(g as any).ref ?? `#${g.id}`}</div></td>
+          <td>{g.kind === 'NEW_USER' ? 'New user' : 'Access change'}{(g as any).self && <div><span className="tag WARN" title="The Admin asked for a change to their own access (Decision Log 4.34)">Self-request</span></div>}<div className="small mono">{(g as any).ref ?? `#${g.id}`}</div></td>
           <td>{byRole(g.asked).map(t => <div key={t}>{t}</div>)}
             {(g.removing ?? []).length > 0 && <div className="small" style={{ marginTop: 4, color: 'var(--fail)' }}>To remove (waiting): {byRole(g.removing!).join('; ')}</div>}
             {g.removed?.filter(x => !x.waiting).length > 0 && <div className="small" style={{ marginTop: 4 }}>Removed at once: {byRole(g.removed.filter(x => !x.waiting)).join('; ')}</div>}
@@ -131,7 +131,8 @@ export function Approvals({ me, onCount }: { me: Me; onCount: () => void }) {
             <td style={{ whiteSpace: 'nowrap' }}><button className="btn ghost sm" onClick={() => setOpen(open === c.id ? null : c.id)}>{open === c.id ? 'Hide' : 'View'}</button>{' '}
               {Number(c.requested_by) === me.id && <button className="btn ghost sm" onClick={() => decide(`/api/change-requests/${c.id}/withdraw`, 'Withdrawn')}>Withdraw</button>}</td></tr>
           {open === c.id && <tr><td colSpan={7}><Diff cr={c} />
-            {fin && Number(c.requested_by) !== me.id && <div className="bar" style={{ marginTop: 10 }}>
+            {!(c as any).can_decide && Number(c.requested_by) !== me.id && <p className="small">Decided by a {(c as any).approver_role ?? 'second user'}.</p>}
+            {(c as any).can_decide && <div className="bar" style={{ marginTop: 10 }}>
               <input placeholder="Note (optional)" value={note} onChange={e => setNote(e.target.value)} />
               <button className="btn sm" onClick={() => decide(`/api/change-requests/${c.id}/approve`, 'Approved and applied')}>Approve</button>
               <button className="btn ghost sm" onClick={() => decide(`/api/change-requests/${c.id}/reject`, 'Rejected')}>Reject</button></div>}</td></tr>}

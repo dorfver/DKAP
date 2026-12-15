@@ -17,7 +17,7 @@ const call = (method: any, url: string, payload?: any, c = idx) => app.inject({ 
 beforeAll(async () => {
   app = await freshApp();
   await makeUser('idx46j@dorfketal.com', ['INDEXER']);
-  await makeUser('fin1@dorfketal.com', ['AP_FINANCE']); await makeUser('fin2@dorfketal.com', ['AP_FINANCE']);
+  await makeUser('fin1@dorfketal.com', ['AP_FINANCE', 'AP_ADMIN']); await makeUser('fin2@dorfketal.com', ['AP_FINANCE', 'AP_ADMIN']);
   const s = await makeUser('sunil.uat@dorfketal.com', ['AP_FINANCE']); const a = await makeUser('amarjeet.uat@dorfketal.com', ['AP_FINANCE']);
   await pool.query(`UPDATE app_user SET full_name='Sunil Valjibhai Chavda' WHERE id=$1`, [s]);
   await pool.query(`UPDATE app_user SET full_name='Amarjeet Kumar' WHERE id=$1`, [a]);

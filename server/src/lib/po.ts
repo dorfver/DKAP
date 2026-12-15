@@ -12,12 +12,12 @@ import { pool } from '../db.js';
 import { audit } from './audit.js';
 
 export type PoMatch = { autoScore: number; lead: number; shortQtyPct: number; gstTolerance: number; dateWindowDays: number; unclaimedDays: number;
-  deliveryAlertDays: number; oracleAlertDays: number; fixReminderDays: number; receiptTermsWords: string[]; qcWaitStatuses: string[] };
-export type PoContacts = { stores: Record<string, string>; tax: string; buyerFallback: string; qc: Record<string, string> };
+  deliveryAlertDays: number; fixReminderDays: number; receiptTermsWords: string[]; qcWaitStatuses: string[] };
+export type PoContacts = { stores: Record<string, string>; tax?: string; buyerFallback: string; qc: Record<string, string> };   // v48e: tax removed (4.29 point 4)
 export type PoCopyCfg = { enabled: boolean; intervalMinutes: number; maxAttempts: number; emailSupplier: boolean; attachPdf: boolean };
 
 const DEF_MATCH: PoMatch = { autoScore: 80, lead: 20, shortQtyPct: 0.5, gstTolerance: 1, dateWindowDays: 60, unclaimedDays: 15, deliveryAlertDays: 5,
-  oracleAlertDays: 2, fixReminderDays: 2, receiptTermsWords: ['RECEIPT', 'GRN'], qcWaitStatuses: ['Awaiting_QC_approval'] };
+  fixReminderDays: 2, receiptTermsWords: ['RECEIPT', 'GRN'], qcWaitStatuses: ['Awaiting_QC_approval'] };
 async function setting<T>(db: Q, key: string, def: T): Promise<T> {
   const v = (await db.query('SELECT value FROM setting WHERE key=$1', [key])).rows[0]?.value;
   return { ...def, ...(v && typeof v === 'object' ? v : {}) } as T;
@@ -692,8 +692,9 @@ const TEAM_OF: Record<string, string> = { PRICE: 'BUYER', HSN: 'BUYER', LD: 'BUY
 
 /** v47 (3.49 / 3.50): Stores contacts master - the OU / location's 1st owner, the 2nd when the 1st is away; one row of the OU when
  *  the location is not known. Null when the master has nobody (then the old po_contacts setting). */
-export async function storesContact(db: Q, orgId: number, location?: string | null): Promise<string | null> {
-  const rows = (await db.query(`SELECT * FROM stores_contact WHERE status='ACTIVE' AND org_id=$1 ORDER BY (lower(location)=lower($2)) DESC, id`, [orgId, location ?? ''])).rows;
+// v48e (4.29 point 3, Mitesh 15-Dec 11:38 "Like stores"): the same master holds the QC 1st / 2nd owners per unit and location (team QC)
+export async function storesContact(db: Q, orgId: number, location?: string | null, team: 'STORES' | 'QC' = 'STORES'): Promise<string | null> {
+  const rows = (await db.query(`SELECT * FROM stores_contact WHERE status='ACTIVE' AND org_id=$1 AND COALESCE(team,'STORES')=$3 ORDER BY (lower(location)=lower($2)) DESC, id`, [orgId, location ?? '', team])).rows;
   const r = location ? rows.find(x => String(x.location).toLowerCase() === location.toLowerCase()) ?? (rows.length === 1 ? rows[0] : null) : rows[0];
   if (!r) return null;
   const { isAway } = await import('./work.js');
@@ -709,12 +710,26 @@ export async function openFixTask(db: Q, ora: OracleSource | null, invoiceId: nu
   const inv = (await db.query(`SELECT i.portal_ref, i.invoice_num, i.org_id, i.po_header_id, i.po_number, c.legal_name, l.dashboard_location FROM invoice i JOIN supplier_case c ON c.id=i.case_id
                                  LEFT JOIN ou_location l ON l.id=i.ou_location_id WHERE i.id=$1`, [invoiceId])).rows[0];
   if (team === 'TAX') team = 'STORES';   // v48d (4.19 E49)
-  const email = await teamEmail(db, ora, team, Number(inv.org_id), Number(inv.po_header_id), inv.dashboard_location);
+  let email = await teamEmail(db, ora, team, Number(inv.org_id), Number(inv.po_header_id), inv.dashboard_location);
   const what = `${check.message}${check.expected ? ` (Oracle ${check.expected}, bill ${check.actual})` : ''}${note ? `. ${note}` : ''}`;
+  // v48e (4.29 point 1, Mitesh 15-Dec 11:27 "it should go to respective AP owner for redirection"): no buyer / Stores e-mail found ->
+  // the AP review owner of the unit / location gets the request to pass it to the right person
+  const redirect = email ? null : await apReviewOwner(db, Number(inv.org_id), inv.dashboard_location);
+  if (!email && redirect) email = redirect;
   const t = (await db.query(`INSERT INTO po_fix_task(invoice_id, check_code, line_no, team, email, what, opened_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-    [invoiceId, check.code, check.line_no, team, email, what, actorId])).rows[0];
-  if (email) await sendMail(db, email, `Please correct Oracle for PO ${inv.po_number ?? ''} – portal bill ${inv.portal_ref}`, fixMailBody(inv, check, what, team));
-  return { id: Number(t.id), email };
+    [invoiceId, check.code, check.line_no, team, email, redirect ? `${what} [no ${team === 'BUYER' ? 'buyer' : 'Stores'} e-mail found: sent to the AP review owner to redirect]` : what, actorId])).rows[0];
+  if (email) await sendMail(db, email, `${redirect ? 'To redirect: ' : ''}Please correct Oracle for PO ${inv.po_number ?? ''} – portal bill ${inv.portal_ref}`,
+    (redirect ? redirectNote(team) : '') + fixMailBody(inv, check, what, team));
+  return { id: Number(t.id), email, redirected: !!redirect };
+}
+const redirectNote = (team: string) => `The portal found no ${team === 'BUYER' ? 'buyer e-mail on the PO' : team === 'QC' ? 'QC contact' : 'Stores contact'} for this unit / location, so it comes to you as the AP review owner. `
+  + `Please forward it to the right person${team === 'BUYER' ? '' : ` and ask the AP Admin to add them in Masters › Stores contacts${team === 'QC' ? ' (team QC)' : ''}`}.\n\n`;
+/** v48e (4.29 point 1): the AP review owner (Masters › Work owners) of the unit / location - login e-mail, or null */
+export async function apReviewOwner(db: Q, orgId: number, location?: string | null): Promise<string | null> {
+  const { ownerFor } = await import('./work.js');
+  const loc = location ?? (await db.query('SELECT dashboard_location FROM ou_location WHERE org_id=$1 ORDER BY id LIMIT 1', [orgId])).rows[0]?.dashboard_location ?? null;
+  const pick = await ownerFor(db, 'AP_REVIEW', { location: loc, orgId, billKind: 'PO' });
+  return pick.userId ? (await db.query(`SELECT login_id FROM app_user WHERE id=$1`, [pick.userId])).rows[0]?.login_id ?? null : null;
 }
 function fixMailBody(inv: Row, check: Row, what: string, team: string) {
   const doWhat = team === 'BUYER' ? 'Please revise the PO in Oracle (price / HSN / terms) and approve it again.'
@@ -770,9 +785,10 @@ export async function poBillTick(db: Q, ora?: OracleSource): Promise<{ synced: n
                                   WHERE i.kind='PO' AND i.status IN ('AP_REVIEW','RELEASED') AND i.po_stage='AWAITING_DELIVERY'
                                     AND i.po_stage_at < now() - make_interval(days => $1) AND NOT (i.po_alerted ? 'AWAITING_DELIVERY')`, [cfg.deliveryAlertDays])).rows;
   for (const w of waits) {
-    const to = await teamEmail(db, null, 'STORES', Number(w.org_id), 0, w.loc);
-    if (to) await sendMail(db, to, `Goods received but not delivered – PO ${w.po_number ?? ''}, portal bill ${w.portal_ref}`,
-      `The goods of supplier bill ${w.invoice_num} (portal ${w.portal_ref}) were received in Oracle more than ${cfg.deliveryAlertDays} days ago but are not yet delivered to stores. Please deliver them in Oracle.\n`);
+    const st = await teamEmail(db, null, 'STORES', Number(w.org_id), 0, w.loc);
+    const to = st ?? await apReviewOwner(db, Number(w.org_id), w.loc);   // v48e (4.29 point 1)
+    if (to) await sendMail(db, to, `${st ? '' : 'To redirect: '}Goods received but not delivered – PO ${w.po_number ?? ''}, portal bill ${w.portal_ref}`,
+      (st ? '' : redirectNote('STORES')) + `The goods of supplier bill ${w.invoice_num} (portal ${w.portal_ref}) were received in Oracle more than ${cfg.deliveryAlertDays} days ago but are not yet delivered to stores. Please deliver them in Oracle.\n`);
     await db.query(`UPDATE invoice SET po_alerted = po_alerted || jsonb_build_object('AWAITING_DELIVERY', now()::text) WHERE id=$1`, [w.id]);
     alerts++;
   }
@@ -786,9 +802,12 @@ export async function poBillTick(db: Q, ora?: OracleSource): Promise<{ synced: n
   if (qcWait.length) {
     const qc = (await poContacts(db)).qc ?? {};
     for (const w of qcWait) {
-      const to = qc[String(w.org_id)];
-      if (to) await sendMail(db, to, `Quality approval pending – PO ${w.po_number ?? ''}, supplier bill ${w.invoice_num} (portal ${w.portal_ref})`,
-        `Dorf Ketal AP portal\n\nSupplier ${w.legal_name} has billed PO ${w.po_number ?? ''} (bill ${w.invoice_num}, portal ${w.portal_ref}). ` +
+      // v48e (4.29 point 3): QC owner of the unit / location (Masters › Stores contacts, team QC), then po_contacts.qc, then the AP review owner
+      const loc = (await db.query(`SELECT l.dashboard_location FROM invoice i LEFT JOIN ou_location l ON l.id=i.ou_location_id WHERE i.id=$1`, [w.id])).rows[0]?.dashboard_location ?? null;
+      const qcTo = await storesContact(db, Number(w.org_id), loc, 'QC') ?? (qc[String(w.org_id)] || null);
+      const to = qcTo ?? await apReviewOwner(db, Number(w.org_id), loc);
+      if (to) await sendMail(db, to, `${qcTo ? '' : 'To redirect: '}Quality approval pending – PO ${w.po_number ?? ''}, supplier bill ${w.invoice_num} (portal ${w.portal_ref})`,
+        (qcTo ? '' : redirectNote('QC')) + `Supplier ${w.legal_name} has billed PO ${w.po_number ?? ''} (bill ${w.invoice_num}, portal ${w.portal_ref}). ` +
         `The goods are received in Oracle but the lot is not yet accepted by QC:\n\n  ${w.lots}\n\n` +
         `Please complete the quality check and change the lot status in Oracle. You will get this e-mail every day until the lot is accepted.\n`);
       await db.query(`UPDATE invoice SET po_alerted = po_alerted || jsonb_build_object('qcDay', $2::text) WHERE id=$1`, [w.id, today]);
@@ -943,7 +962,7 @@ async function collectRun(db: Q, ora: OracleSource): Promise<{ done: number; fai
       if (cfg.emailSupplier && c.vendor_id) {
         const to = await supplierEmails(db, Number(c.vendor_id));
         for (const t of to) await sendMail(db, t, `Dorf Ketal purchase order ${c.po_number}${Number(c.revision_num) ? ` revision ${c.revision_num}` : ''}`,
-          `Dear supplier,\n\nPlease find ${cfg.attachPdf ? 'attached' : 'on the supplier portal (My POs & GRNs)'} Dorf Ketal purchase order ${c.po_number}` +
+          `Please find ${cfg.attachPdf ? 'attached' : 'on the supplier portal (My POs & GRNs)'} Dorf Ketal purchase order ${c.po_number}` +
           `${Number(c.revision_num) ? ` revision ${c.revision_num}` : ''} (portal copy ${c.ref}).\nPlease submit the invoice on the Supplier Portal under Invoices › Submit invoice with this PO number.\n`,
           false, cfg.attachPdf ? [{ filename: name, content: pdf, contentType: 'application/pdf' }] : undefined);
         if (to.length) await db.query(`UPDATE po_copy SET emailed_at=now(), emailed_to=$2 WHERE id=$1`, [c.id, to.join(', ')]);

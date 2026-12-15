@@ -326,15 +326,16 @@ export async function customsForInvoice(db: Q, invoiceId: number): Promise<Custo
     const m = `The supplier already billed ${dups.map(r => `${String(r.charge_key).replace(/^TYPE:|^SAC:/, '')} for ${say(byId.get(Number(r.doc_id)))} on ${r.portal_ref} (${r.invoice_num})`).join('; ')}: possible duplicate, send only with a reason`;
     add('D · Not billed before', 'FAIL', m); stops.push(`D: ${m}`);
   } else if (docs.length) add('D · Not billed before', 'PASS', 'No other bill of this supplier for the same charge on these documents');
-  // E
+  // E - v48e (Decision Log 4.33, Mitesh 15-Dec 14:16 / 14:19): ports cannot be restricted to a unit, so customs_unit_ports lists the
+  // USUAL export ports of each unit and a shipping bill from another port is an Info line only (grey, no reason, never stops);
+  // bills of entry are not checked for the port ("for Import no specific port"). Dates: a bill dated before its document is a Warning.
   const ports = ((await db.query(`SELECT value FROM setting WHERE key='customs_unit_ports'`)).rows[0]?.value ?? {}) as Record<string, string[]>;
   const unitPorts = (ports[String(inv.org_id)] ?? []).map(p => String(p).toUpperCase());
   const early = docs.filter(d => d.doc_date && inv.d && inv.d < new Date(d.doc_date).toISOString().slice(0, 10));
-  const offPort = unitPorts.length ? docs.filter(d => d.port_code && !unitPorts.includes(String(d.port_code).toUpperCase())) : [];
-  if (early.length || offPort.length)
-    add('E · Dates and port', 'WARN', [early.length ? `The bill (${inv.d}) is dated before ${early.map(say).join(', ')}` : '',
-      offPort.length ? `Port ${[...new Set(offPort.map(d => d.port_code))].join(', ')} is not a port of the billed unit (${unitPorts.join(', ')})` : ''].filter(Boolean).join('; '));
-  else if (docs.length) add('E · Dates and port', 'PASS', unitPorts.length ? 'Bill dated after the documents; port of the billed unit' : 'Bill dated after the documents (ports of the unit not set: Masters › Settings › customs_unit_ports)');
+  const offPort = unitPorts.length ? docs.filter(d => d.doc_type === 'SB' && d.port_code && !unitPorts.includes(String(d.port_code).toUpperCase())) : [];
+  if (early.length) add('E · Dates', 'WARN', `The bill (${inv.d}) is dated before ${early.map(say).join(', ')}`);
+  else if (docs.length) add('E · Dates', 'PASS', 'Bill dated on or after the documents');
+  if (offPort.length) add('E · Usual port', 'INFO', `For information: shipping bill port ${[...new Set(offPort.map(d => d.port_code))].join(', ')} is not a usual export port of the billed unit (${unitPorts.join(', ')}) – check the bill belongs to this unit`);
   const links = (await db.query(`SELECT line_no, ref_kind, ref_value, doc_id FROM invoice_customs_link WHERE invoice_id=$1 ORDER BY line_no, ref_kind`, [invoiceId])).rows
     .map(r => ({ lineNo: Number(r.line_no), refKind: r.ref_kind, refValue: r.ref_value, docId: Number(r.doc_id) }));
   return { applies: true, docs: docs.map(d => ({ ...d, id: Number(d.id) })), links, unmatched, checks, stops };

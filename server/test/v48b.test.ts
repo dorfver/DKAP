@@ -244,12 +244,19 @@ describe('v48b checks A-E on the bill and the Stop at Send (Mitesh 20:58 "all ag
     await pool.query(`UPDATE invoice SET status='REJECTED' WHERE id=$1`, [a]);                                     // a rejected bill does not count
     expect((await customsForInvoice(pool, b)).stops).toEqual([]);
   });
-  it('E: bill dated before the document, or a port the unit does not use -> Warning', async () => {
+  it('E: bill dated before the document -> Warning; v48e (4.33): a shipping bill from an unusual port -> Info only, BOEs not checked for the port', async () => {
     const id = await bill({ num: 'CHA-5', date: '2026-08-01', lines: [{ importRef: '3037693', importRefType: 'BOE' }] });
     expect((await customsForInvoice(pool, id)).checks.find(x => x.check.startsWith('E '))!.result).toBe('WARN');
     await pool.query(`UPDATE setting SET value='{"722":["INNSA1","INBOM4"]}'::jsonb WHERE key='customs_unit_ports'`);
     const id2 = await bill({ num: 'CHA-6', date: '2026-10-01', lines: [{ importRef: '3037693', importRefType: 'BOE' }] });
-    expect((await customsForInvoice(pool, id2)).checks.find(x => x.check.startsWith('E '))!.message).toContain('INAJM6');
+    const c2 = (await customsForInvoice(pool, id2)).checks;
+    expect(c2.find(x => x.check === 'E · Usual port')).toBeUndefined();            // import: any port
+    expect(c2.find(x => x.check === 'E · Dates')!.result).toBe('PASS');
+    await pool.query(`UPDATE setting SET value='{"722":["INBOM4"]}'::jsonb WHERE key='customs_unit_ports'`);   // SB 9045538 is INNSA1
+    const id3 = await bill({ num: 'CHA-7', date: '2026-12-20', lines: [{ importRef: '9045538', importRefType: 'SB', sac: '996521' }] });
+    const e3 = (await customsForInvoice(pool, id3)).checks.find(x => x.check === 'E · Usual port')!;
+    expect(e3.result).toBe('INFO'); expect(e3.message).toMatch(/not a usual export port/);
+    expect((await customsForInvoice(pool, id3)).stops.join(' ')).not.toMatch(/port/);
     await pool.query(`UPDATE setting SET value='{}'::jsonb WHERE key='customs_unit_ports'`);
   });
   it('a bill without customs references gets no customs rows; the supplier never sees them', async () => {

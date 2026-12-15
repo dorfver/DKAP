@@ -14,6 +14,8 @@ export function CustomsMaster({ me }: { me: Me }) {
   const admin = has(me, 'ADMIN') && !me.readOnly;
   const [tab, setTab] = useState<'BOE' | 'SB' | 'bad' | 'admin'>('BOE');
   const [open, setOpen] = useState<number | null>(null);
+  // v48e (4.28, Mitesh 15-Dec 10:03): the search and filters of each list stay when coming back from a document
+  const [filters, setFilters] = useState<Record<string, DocFilter>>({ BOE: { ...NO_FILTER }, SB: { ...NO_FILTER } });
   if (open) return <CustomsDoc id={open} back={() => setOpen(null)} />;
   return <>
     <div className="head"><div><h1>Customs master</h1>
@@ -21,14 +23,15 @@ export function CustomsMaster({ me }: { me: Me }) {
         against them (checks A–E on the bill). Read only; nothing is sent to Oracle.</p></div></div>
     <div className="chips" style={{ marginBottom: 10 }}>{([['BOE', 'Bills of entry'], ['SB', 'Shipping bills'], ['bad', 'Not readable'], ...(admin ? [['admin', 'Intake and backlog']] : [])] as [typeof tab, string][]).map(([k, l]) =>
       <span key={k} className={`chip ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>{l}</span>)}</div>
-    {(tab === 'BOE' || tab === 'SB') && <DocList type={tab} onOpen={setOpen} />}
+    {(tab === 'BOE' || tab === 'SB') && <DocList key={tab} type={tab} onOpen={setOpen} f={filters[tab]} setF={x => setFilters(m => ({ ...m, [tab]: x }))} />}
     {tab === 'bad' && <NotReadable admin={admin} />}
     {tab === 'admin' && admin && <IntakeAdmin />}
   </>;
 }
 
-function DocList({ type, onOpen }: { type: 'BOE' | 'SB'; onOpen: (id: number) => void }) {
-  const [f, setF] = useState({ q: '', from: '', to: '', dkcil: 'Y', copy: 'ALL', check: 'ALL' });
+type DocFilter = { q: string; from: string; to: string; dkcil: string; copy: string; check: string };
+const NO_FILTER: DocFilter = { q: '', from: '', to: '', dkcil: 'Y', copy: 'ALL', check: 'ALL' };
+function DocList({ type, onOpen, f, setF }: { type: 'BOE' | 'SB'; onOpen: (id: number) => void; f: DocFilter; setF: (f: DocFilter) => void }) {
   const [d, setD] = useState<{ total: number; rows: any[] } | null>(null); const [err, setErr] = useState('');
   const qs = () => new URLSearchParams({ type, size: '500', ...Object.fromEntries(Object.entries(f).filter(([, v]) => v)) }).toString();
   const load = () => api<any>(`/api/customs/docs?${qs()}`).then(setD).catch(e => setErr(e.message));
@@ -53,7 +56,7 @@ function DocList({ type, onOpen }: { type: 'BOE' | 'SB'; onOpen: (id: number) =>
     { key: 'check', label: 'Check', render: (r: any) => r.check === 'OK' ? <Pill k="ok">OK</Pill> : <Pill k="bad">{r.check}</Pill> },
   ];
   return <>
-    <div className="card"><div className="form" style={{ gridTemplateColumns: 'repeat(6, minmax(0,1fr))' }}>
+    <div className="card" data-nodirty><div className="form" style={{ gridTemplateColumns: 'repeat(6, minmax(0,1fr))' }}>
       <Field label="Number" hint="BE / SB no., container, BL / AWB, invoice no., or a name"><input value={f.q} onChange={e => setF({ ...f, q: e.target.value })} onKeyDown={e => e.key === 'Enter' && load()} /></Field>
       <Field label="Date from"><input type="date" value={f.from} onChange={e => setF({ ...f, from: e.target.value })} /></Field>
       <Field label="Date to"><input type="date" value={f.to} onChange={e => setF({ ...f, to: e.target.value })} /></Field>
@@ -171,13 +174,16 @@ function IntakeAdmin() {
   };
   if (!s) return <p className="small">Loading…</p>;
   const c = s.counts; const running = s.runs.find((r: any) => r.status === 'RUNNING');
-  return <>
+  // v48e (4.28): the Folder box and the PDF upload start jobs - they are not data entry, so they never raise "Unsaved changes"
+  return <div data-nodirty>
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     <div className="card"><h3>Intake</h3><dl className="kv">
       <div><dt>Reader</dt><dd>{s.reader.ok ? <Pill k="ok">Running</Pill> : <Pill k="bad">Not reachable</Pill>} <span className="small hint">{s.reader.reader ?? s.reader.error}</span></dd></div>
       <div><dt>Mailbox</dt><dd>{s.mailbox ?? 'not set up on this server'} · ICEGATE mails from {s.settings.senders.join(', ')} with “{s.settings.subjects.join('”, “')}” in the subject; moved to “{s.settings.processedFolder}”</dd></div>
       <div><dt>Last ICEGATE mail</dt><dd>{c.last_mail ? fmtDT(c.last_mail) : 'none yet'}</dd></div>
-      <div><dt>Documents</dt><dd>{c.boe} bills of entry · {c.sb} shipping bills · {c.first_only} first copy only · {c.other_company} other companies · {c.not_ok} check not OK</dd></div>
+      <div><dt>Documents</dt><dd>{c.boe} bills of entry · {c.sb} shipping bills · {c.first_only} first copy only · {c.other_company} other companies · {c.not_ok} check not OK
+        {/* v48e (4.28): read again every document whose check is not OK (after a reader fix) */}
+        {c.not_ok > 0 && <> <button className="btn xs ghost" disabled={busy} onClick={() => confirm(`Read again the ${c.not_ok} document(s) with check not OK?`) && run(api('/api/customs/reread-not-ok', {}), 'Queued: the documents with check not OK are read again within a few minutes; the counts update as they finish.')}>Read again all with check not OK</button></>}</dd></div>
       <div><dt>Files</dt><dd>{c.files} kept · {c.waiting} waiting to be read · {c.not_readable} not readable</dd></div></dl></div>
     <div className="card"><h3>Backlog folder (one time)</h3>
       <p className="small">Copy the past ICEGATE mails (Ctrl + drag in Outlook) into a folder of {s.mailbox ?? 'the portal mailbox'} – not the Inbox – then start the job. It reads about 25 mails a minute,
@@ -192,7 +198,7 @@ function IntakeAdmin() {
     <div className="card"><h3>Upload PDFs</h3><p className="small">For copies that did not come by mail. Up to 100 PDFs (about 40 MB) at a time; a file already kept is not stored again.</p>
       <label className="btn ghost" style={{ cursor: 'pointer' }}>{busy ? 'Working…' : 'Pick PDF files'}<input type="file" hidden multiple accept=".pdf" disabled={busy} onChange={e => { if (e.target.files?.length) upload(e.target.files); e.target.value = ''; }} /></label>
       {prog && <div className="small" role="status" style={{ marginTop: 6 }}>{prog}</div>}</div>
-  </>;
+  </div>;
 }
 
 /** On the bill (AP, Dorf Ketal users): the BOE / shipping bills the bill's references point to, checks A-E, and the reason for a Stop. */
@@ -205,7 +211,7 @@ export function CustomsCard({ v, confirm }: { v: any; confirm?: { value: string;
         <td>{COPY[d.copy]?.[1] ?? d.copy}</td><td>{d.is_dkcil ? 'Dorf Ketal' : <Pill k="bad">{d.party_name ?? 'Other company'}</Pill>}</td>
         <td className="small">{c.links.filter((l: any) => l.docId === d.id).map((l: any) => `line ${l.lineNo} ${l.refKind.toLowerCase().replace('_', ' ')} ${l.refValue}`).join('; ')}</td></tr>)}</tbody></table>
       : <p className="small">No BOE or shipping bill in the Customs master matches the references on this bill yet.</p>}
-    <div style={{ marginTop: 8 }}>{rows.map((r: any, i: number) => <p key={i} className="small" style={{ margin: '3px 0' }}><Pill k={r.result === 'PASS' ? 'ok' : r.result === 'WARN' ? 'warn' : 'bad'}>{r.result === 'FAIL' ? 'Stop' : r.result === 'WARN' ? 'Warning' : 'OK'}</Pill> <b>{r.check}</b> – {r.message}</p>)}</div>
+    <div style={{ marginTop: 8 }}>{rows.map((r: any, i: number) => <p key={i} className="small" style={{ margin: '3px 0' }}><Pill k={r.result === 'PASS' ? 'ok' : r.result === 'WARN' ? 'warn' : r.result === 'INFO' ? '' : 'bad'}>{r.result === 'FAIL' ? 'Stop' : r.result === 'WARN' ? 'Warning' : r.result === 'INFO' ? 'Info' : 'OK'}</Pill> <b>{r.check}</b> – {r.message}</p>)}</div>
     {c.stops.length > 0 && confirm && <Field label="Send anyway – reason (logged)" hint="A Stop (B: another company's document, D: possible duplicate) needs your reason before the bill goes to Oracle">
       <input value={confirm.value} onChange={e => confirm.set(e.target.value)} placeholder="Why this bill is right" /></Field>}
   </div>;

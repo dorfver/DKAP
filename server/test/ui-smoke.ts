@@ -27,7 +27,7 @@ setOracleSource({
   },
   async call() { throw new Error('no Oracle in the smoke run'); },
 });
-const ROLES = ['REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'INDEXER', 'CFO', 'DIRECT_TAX', 'AP_MANAGER', 'AVP_FINANCE', 'GST_TAX', 'ADMIN'];
+const ROLES = ['REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'INDEXER', 'CFO', 'DIRECT_TAX', 'AP_MANAGER', 'AVP_FINANCE', 'GST_TAX', 'ADMIN', 'AP_ADMIN'];
 const PORT = Number(process.env.SMOKE_PORT ?? 8099);
 
 async function main() {

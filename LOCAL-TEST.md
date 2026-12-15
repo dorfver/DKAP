@@ -626,6 +626,21 @@ Oracle first (EBS_TEST): **views v1.38** (`Queries\DK_AP_Portal_Oracle_Views_v1.
 7. Setting `oracle_all_ou_resp` (Masters › Settings, maker-checker): `{"enabled": true, "respKey": "DKCIPL_PAYABLES_MANAGER"}`. Switched off, or package older than 3.9, or the responsibility not assigned (Oracle answers ALL_OU_RESP_MISSING): the portal submits one request per OU as before. Invoice imports and validation always keep the per-OU responsibilities.
 
 
+## v48e – AP Admin, Settings as forms, own role requests, PO fix routing, customs (Mitesh 15-Dec 14:42 "finalized everything with v48e"; Decision Log 4.28 – 4.35)
+Database change: migration 061 runs by itself (role AP Admin; Stores contacts Team column; work_sla ROLE_GRANT daily, PO_COPY_FAILED added if missing; po_contacts.tax and po_match.oracleAlertDays removed). No Oracle change (package v3.9, views v1.39). No .env change.
+Before you start: after the update nobody holds AP Admin, so settings and the AP Admin masters cannot be changed until two people have it.
+1. My account › About the portal: v48e.
+2. Users and roles › your own user › Change access: the note "Change to your own access – the other Admin approves it" shows. Tick Tax team (GST), Save. Waiting for approval shows it as **Self-request**; you cannot approve it; Amar approves it.
+3. Ask for AP Admin for the two AP Admins (e.g. you and Amar, or two AP users). For a person who also holds AP Finance or Approver, the second Admin sees a red segregation-of-duties **warning** (not a block).
+4. Make a mistake on purpose in Change access (e.g. untick every OU and tick a role): the error shows inside the form above Save, and the form stays open.
+5. Masters › Settings: settings grouped by subject; each shows its explanation, owner (AP Admin / IT Admin) and value in words. As AP Admin 1, Change "PO bill matching": labelled fields with units; send for approval. AP Finance and the IT Admin cannot approve it; AP Admin 2 can. IT settings (e.g. AI reading) are changed and approved by the IT Admins only.
+6. Masters › My work SLAs: one row per activity (days, level 1, level 2, daily reminder). Role grant request shows 1 day, Nobody / Nobody, daily reminder ticked.
+7. Masters › Settings › Usual export ports per unit (AP Admin): fill 1801 INAJM6; 1193 INBHD6; 722, 102 and 1499 INNSA1 and INBOM4. A clearing bill of a unit linked to a shipping bill of another port shows a grey **Info** line on the Customs master card (no reason asked); a bill linked to a BOE shows no port line.
+8. Masters › Stores and QC contacts: Team column (Stores / QC); add QC owners per unit and location (AP Admin, approved by the second AP Admin).
+9. PO bill with a GST rate issue › Ask: the choices are Supplier corrects the bill, Stores corrects the receipt tax, buyer corrects the tax on the PO. With no Stores contact for the unit, the request goes to the AP review owner (Work owners) with "To redirect" in the subject.
+10. Customs master: search Shipping bills for "Other companies", open one, ← Customs master: the search and filters are still there. Intake and backlog: type in Folder, then click another menu – no "Unsaved changes" message. **Read again all with check not OK**: the not-OK count drops as the files are read again (SB 2090303, 8953563, 8880520, 8948811 turn OK).
+11. Supplier registration: Email 1 reads "the invited e-mail".
+
 ## v48d1 – quick fix: Indexer bill opens on its own page (Mitesh 14-Dec 21:23; Decision Log 4.26)
 No database change, no Oracle change, no .env change. The customs-reader image is rebuilt.
 1. My account › About the portal: v48d1.

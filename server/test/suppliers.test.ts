@@ -63,7 +63,7 @@ beforeAll(async () => { app = await freshApp(); });
 afterAll(async () => { await app.close(); setOracleSource(null); });
 beforeEach(async () => {
   await resetDb(); data = {}; calls.length = 0; regs.clear(); failBank = false; rejectOnce = false; reloaded = null; rejectContact = false; contactsState = [];
-  for (const u of ['fin1', 'fin2', 'fin3']) await makeUser(`${u}@dorfketal.com`, ['AP_FINANCE']);
+  for (const u of ['fin1', 'fin2', 'fin3']) await makeUser(`${u}@dorfketal.com`, ['AP_FINANCE', 'AP_ADMIN']);   // v48e: settings by AP Admin
   await makeUser('md1@dorfketal.com', ['MASTER_DATA']);
   await makeUser('cfo1@dorfketal.com', ['CFO']);
   [fin1, fin2, fin3, md, cfo] = await Promise.all(['fin1', 'fin2', 'fin3', 'md1', 'cfo1'].map(u => signIn(app, `${u}@dorfketal.com`)));

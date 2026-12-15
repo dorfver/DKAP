@@ -38,13 +38,18 @@ describe('Add user with roles', () => {
 });
 
 describe('JSON settings', () => {
+  // v48e (4.32): ai_reading is an IT setting - an IT Admin asks, a second IT Admin approves; AP Finance may not
   it('ai_reading enabled true is accepted as JSON and applied after the second user approves', async () => {
     const cur = (await pool.query(`SELECT value FROM setting WHERE key='ai_reading'`)).rows[0].value;
-    const r = await app.inject({ method: 'POST', url: '/api/masters/setting/requests', headers: { cookie: f1 },
+    const no = await app.inject({ method: 'POST', url: '/api/masters/setting/requests', headers: { cookie: f1 },
+      payload: { action: 'UPDATE', key: 'ai_reading', values: { key: 'ai_reading', value: { ...cur, enabled: true } }, reason: 'Enabled' } });
+    expect(no.statusCode).toBe(403);
+    const r = await app.inject({ method: 'POST', url: '/api/masters/setting/requests', headers: { cookie: a1 },
       payload: { action: 'UPDATE', key: 'ai_reading', values: { key: 'ai_reading', value: { ...cur, enabled: true } }, reason: 'Enabled' } });
     expect(r.statusCode, r.body).toBe(200);
     const id = r.json().id;
-    const ap = await app.inject({ method: 'POST', url: `/api/change-requests/${id}/approve`, headers: { cookie: f2 }, payload: {} });
+    expect((await app.inject({ method: 'POST', url: `/api/change-requests/${id}/approve`, headers: { cookie: f2 }, payload: {} })).statusCode).toBe(403);
+    const ap = await app.inject({ method: 'POST', url: `/api/change-requests/${id}/approve`, headers: { cookie: a2 }, payload: {} });
     expect(ap.statusCode, ap.body).toBe(200);
     expect((await pool.query(`SELECT value FROM setting WHERE key='ai_reading'`)).rows[0].value.enabled).toBe(true);
   });

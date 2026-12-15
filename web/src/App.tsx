@@ -10,10 +10,11 @@ import { ChangePassword, Login, SetPassword } from './pages/Auth';
 import { DevMail } from './pages/DevMail';
 import { Users } from './pages/Users';
 import { Approvals, Audit } from './pages/Approvals';
-import { MASTERS, Masters } from './pages/Masters';
+import { AP_ADMIN_MASTERS, MASTERS, Masters } from './pages/Masters';
 import { DocChecklist } from './pages/DocChecklist';
 import { Recurring } from './pages/Recurring';
 import { roleName } from './pages/Users';
+import { SettingsPage } from './pages/Settings';
 import { OracleSync } from './pages/Oracle';
 import { VendorInvite } from './pages/VendorInvite';
 import { VendorOnboarding } from './pages/VendorOnboarding';
@@ -40,7 +41,7 @@ const PICON: Record<string, React.ReactNode> = { home: <IconHome {...I} />, mywo
 const SHORT: Record<string, string> = { Administration: 'Admin', 'My account': 'Account', 'Master data': 'Master data' };
 const PAGES: Page[] = [
   { id: 'home', label: 'Home', group: '', roles: [] },
-  { id: 'mywork', label: 'My work', group: '', roles: ['REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'ADMIN', 'INDEXER', 'DIRECT_TAX', 'CFO', 'AP_MANAGER', 'AVP_FINANCE', 'GST_TAX'] },
+  { id: 'mywork', label: 'My work', group: '', roles: ['REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'ADMIN', 'INDEXER', 'DIRECT_TAX', 'CFO', 'AP_MANAGER', 'AVP_FINANCE', 'GST_TAX', 'AP_ADMIN'] },
   // Vendor menu as in the prototype (Finance): Invite supplier, Vendor onboarding, Onboarding fields, Sanction screening, Bank change requests
   { id: 'invite', label: 'Invite supplier', group: 'Vendor', roles: ['AP_FINANCE'] },
   { id: 'onboarding', label: 'Vendor onboarding', group: 'Vendor', roles: ['AP_FINANCE'] },
@@ -83,9 +84,11 @@ const PAGES: Page[] = [
   { id: 'gstr2b', label: 'GSTR-2B match', group: 'Invoices', roles: ['GST_TAX', 'AP_FINANCE', 'AP_MANAGER', 'CFO'] },   // v47 (D19)
   { id: 'prov', label: 'Month-end provision', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'customs', label: 'Customs master', group: 'Invoices', roles: ['AP_FINANCE', 'AP_MANAGER', 'GST_TAX', 'ADMIN', 'AUDITOR'] },   // v48b (Decision Log 4.12)
-  { id: 'approvals', label: 'Waiting for approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN'] },
+  { id: 'approvals', label: 'Waiting for approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN'] },
   { id: 'users', label: 'Users and roles', group: 'Administration', roles: ['ADMIN'] },
-  ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact', 'department_cost_centre'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
+  // v48e (4.32): AP Admin changes Settings, My work SLAs, Work owners, Stores and QC contacts, cost centre HOD, OU and location master; others view them
+  ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN', 'AP_ADMIN'] : AP_ADMIN_MASTERS.includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER', 'AP_ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact', 'department_cost_centre'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
+  { id: 'slas', label: 'My work SLAs', group: 'Masters', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AP_MANAGER'] },
   { id: 'audit', label: 'Audit trail', group: 'Administration', roles: ['ADMIN'] },
   { id: 'oracle', label: 'Oracle connection', group: 'Administration', roles: ['ADMIN', 'AP_FINANCE'] },
   { id: 'recon', label: 'Portal ↔ Oracle reconciliation', group: 'Administration', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'ADMIN'] },   // v47 ITGC A5
@@ -315,7 +318,9 @@ export function App() {
       {cur.id === 'polook' && <PurchaseOrders me={me} />}
       {cur.id === 'ersun' && <ErsUnclaimed />}
       {cur.id === 'm:doc_checklist' && <DocChecklist key={cur.id} me={me} />}
-      {cur.id.startsWith('m:') && cur.id !== 'm:doc_checklist' && <Masters key={cur.id} me={me} entity={cur.id.slice(2)} />}
+      {cur.id === 'm:setting' && <SettingsPage key="settings" me={me} />}
+      {cur.id === 'slas' && <SettingsPage key="slas" me={me} only="work_sla" />}
+      {cur.id.startsWith('m:') && cur.id !== 'm:doc_checklist' && cur.id !== 'm:setting' && <Masters key={cur.id} me={me} entity={cur.id.slice(2)} />}
     </main>
     {/* v48d (4.18 point 2, Mitesh 12-Dec 21:03 "it should have about under My Account"): no version line in the menu; version and build time are in My account › About the portal */}
   </div>;

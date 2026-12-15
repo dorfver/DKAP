@@ -134,7 +134,7 @@ function Review({ id, me, back }: { id: number; me: Me; back: () => void }) {
     <div style={{ marginTop: 10 }}><CheckTable checks={area('GST')} /></div></div>;
   else if (t === 'ct') body = <div className="card"><h3>Contacts</h3><dl className="kv kv2" style={{ marginTop: 10 }}>
     {kv('Name', [d.first, d.middle, d.last].filter(Boolean).join(' '))}{kv('Job title / department', `${d.title ?? ''} · ${d.dept ?? ''}`)}{kv('Phone', `${d.phone ?? ''}${d.ext ? ` ext ${d.ext}` : ''}`)}
-    {kv('Fax', d.fax)}{kv('Email 1 (portal admin)', d.cemail)}{kv('Other emails', [d.email2, d.email3, d.email4].filter(Boolean).join(', '))}</dl></div>;
+    {kv('Fax', d.fax)}{kv('Email 1 (the invited e-mail, portal admin)', d.cemail)}{kv('Other emails', [d.email2, d.email3, d.email4].filter(Boolean).join(', '))}</dl></div>;
   else if (t === 'chk') body = <div className="card"><div className="sec-title"><h3>Automated checks</h3>
     <div className="prow"><Pill k={pillKind(worst(cs))}>{fails ? `${fails} fail` : 'No fails'}</Pill>{can && <button className="btn sm ghost" disabled={busy} onClick={() => act('recheck')}>Run checks again</button>}</div></div>
     <CheckTable checks={cs} /></div>;

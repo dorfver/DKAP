@@ -1,3 +1,4 @@
+import { ROLE_WORDS, settingRole } from '../lib/owners.js';
 import type { FastifyInstance } from 'fastify';
 import { ouName, ouNames } from '../lib/ou.js';
 import { z, type ZodTypeAny } from 'zod';
@@ -16,6 +17,7 @@ type Master = {
   table: string; key: string; keyIsNumber?: boolean; label: string;
   listFrom?: string;   // list query source when the page shows more than the table (e.g. names)
   editRoles: string[];                  // who may request a change
+  approveRoles?: string[];              // v48e (4.32): who approves (default AP Finance); never the requester
   schema: z.ZodObject<z.ZodRawShape>;   // fields a change may set
   search: string[];                     // columns searched by ?q=
   order: string;
@@ -26,6 +28,12 @@ type Master = {
   /** field → list of values it must come from (checked for every field the request sets) */
   lov?: Record<string, string | ((v: Record<string, unknown>) => { set: string; parent?: string; value?: unknown })>;
 };
+
+/** Who may request / approve a change of this entry of the master (v48e 4.32: lib/owners.ts). */
+export function rolesOf(m: { table: string; editRoles: string[]; approveRoles?: string[] }, key?: string | null): { edit: string[]; approve: string[] } {
+  if (m.table === 'setting' && key) { const r = settingRole(key); return { edit: [r], approve: [r] }; }
+  return { edit: m.editRoles, approve: m.approveRoles ?? ['AP_FINANCE'] };
+}
 
 const UNIT_COMPANY: Record<string, string> = { 'Taloja / Mumbai': '11', Taloja: '11', Dadra: '12', Dahej: '13', Lote: '14', Mundra: '21' };
 
@@ -63,7 +71,7 @@ export const MASTERS: Record<string, Master> = {
   },
   // v44 (Mitesh 26-Nov): who owns which work, by location and bill kind; 1st owner, then 2nd owner when the 1st is away
   work_owner: {
-    table: 'work_owner', key: 'id', keyIsNumber: true, label: 'Work owners (My work)', editRoles: ['AP_FINANCE', 'AP_MANAGER'], order: 'work_type, location, bill_kind',
+    table: 'work_owner', key: 'id', keyIsNumber: true, label: 'Work owners (My work)', editRoles: ['AP_ADMIN'], approveRoles: ['AP_ADMIN'], order: 'work_type, location, bill_kind',
     search: ['work_type', 'location', 'owner1_name', 'owner2_name', 'owner1_login', 'owner2_login', 'note'],
     schema: z.object({
       work_type: z.enum(['AP_REVIEW', 'INDEXING', 'DIRECT_TAX', 'MSME_UPDATE', 'BANK_CHANGE']), location: opt(z.string().max(60)),
@@ -99,9 +107,10 @@ export const MASTERS: Record<string, Master> = {
   },
   // v47 (3.49 / 3.50): who in Stores fixes GRNs, per OU and location - 1st owner, 2nd when the 1st is away (portal logins)
   stores_contact: {
-    table: 'stores_contact', key: 'id', keyIsNumber: true, label: 'Stores contacts (GRN fixes)', editRoles: ['AP_FINANCE', 'AP_MANAGER'], order: 'org_id, location',
-    search: ['location', 'owner1_name', 'owner2_name', 'owner1_login', 'owner2_login', 'note'],
-    schema: z.object({ org_id: z.coerce.number().int(), location: z.string().trim().min(2).max(60),
+    table: 'stores_contact', key: 'id', keyIsNumber: true, label: 'Stores and QC contacts', editRoles: ['AP_ADMIN'], approveRoles: ['AP_ADMIN'], order: 'org_id, location, team',
+    search: ['location', 'team', 'owner1_name', 'owner2_name', 'owner1_login', 'owner2_login', 'note'],
+    // v48e (4.29 point 3): team STORES (GRN / receipt fixes, delivery) or QC (quality approval pending), one row per unit, location and team
+    schema: z.object({ org_id: z.coerce.number().int(), location: z.string().trim().min(2).max(60), team: z.enum(['STORES', 'QC']).default('STORES'),
       owner1_login: z.string().trim().min(3).max(120), owner2_login: opt(z.string().trim().max(120)), note: opt(z.string().max(200)) }),
     lov: { org_id: 'ou', location: 'work_location', owner1_login: 'staff_user', owner2_login: 'staff_user' },
     fill: async (c, v) => {
@@ -110,13 +119,13 @@ export const MASTERS: Record<string, Master> = {
     },
     validate: async (c, v) => {
       if (v.owner2_login && v.owner1_login === v.owner2_login) return 'The 2nd owner must be a different person';
-      return (await c.query(`SELECT 1 FROM stores_contact WHERE status='ACTIVE' AND org_id=$1 AND lower(location)=lower($2) AND ($3::int IS NULL OR id<>$3)`,
-        [v.org_id, v.location, v.id != null ? Number(v.id) : null])).rowCount ? 'This unit and location already have Stores contacts: change that row instead' : null;
+      return (await c.query(`SELECT 1 FROM stores_contact WHERE status='ACTIVE' AND org_id=$1 AND lower(location)=lower($2) AND COALESCE(team,'STORES')=$4 AND ($3::int IS NULL OR id<>$3)`,
+        [v.org_id, v.location, v.id != null ? Number(v.id) : null, v.team ?? 'STORES'])).rowCount ? `This unit and location already have ${v.team === 'QC' ? 'QC' : 'Stores'} contacts: change that row instead` : null;
     },
     end: async (c, k) => { await c.query(`UPDATE stores_contact SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   department_hod: {
-    table: 'department_hod', key: 'department', label: 'Department HOD (escalations)', editRoles: ['AP_FINANCE', 'AP_MANAGER'], order: 'department',
+    table: 'department_hod', key: 'department', label: 'Department HOD (escalations)', editRoles: ['AP_ADMIN'], approveRoles: ['AP_ADMIN'], order: 'department',
     search: ['department', 'hod_login', 'hod_name', 'note'],
     schema: z.object({ department: z.string().trim().min(2).max(80), hod_login: z.string().trim().max(120), note: opt(z.string().max(200)) }),
     lov: { department: 'department', hod_login: 'staff_user' },
@@ -125,7 +134,7 @@ export const MASTERS: Record<string, Master> = {
   },
   // v46d (Mitesh 30-Nov point 5): HOD per OU + cost centre; empty OU = all OUs
   cost_centre_hod: {
-    table: 'cost_centre_hod', key: 'id', keyIsNumber: true, label: 'Department HOD (OU + cost centre)', editRoles: ['AP_FINANCE', 'AP_MANAGER'], order: 'cost_centre, org_id NULLS FIRST',
+    table: 'cost_centre_hod', key: 'id', keyIsNumber: true, label: 'Department HOD (OU + cost centre)', editRoles: ['AP_ADMIN'], approveRoles: ['AP_ADMIN'], order: 'cost_centre, org_id NULLS FIRST',
     search: ['cost_centre', 'hod_login', 'hod_name', 'note'],
     schema: z.object({ org_id: z.coerce.number().int().nullable().optional(), cost_centre: z.string().trim().min(2).max(10), hod_login: z.string().trim().max(120), note: opt(z.string().max(200)) }),
     lov: { org_id: 'ou', cost_centre: 'gl_cost_centre', hod_login: 'staff_user' },
@@ -201,7 +210,7 @@ export const MASTERS: Record<string, Master> = {
     end: async (c, k) => { await c.query('DELETE FROM ineligible_hsn WHERE code=$1', [k]); },
   },
   ou_location: {
-    table: 'ou_location', key: 'id', keyIsNumber: true, label: 'OU and location master', editRoles: ['AP_FINANCE'], order: 'org_id, location_code',
+    table: 'ou_location', key: 'id', keyIsNumber: true, label: 'OU and location master', editRoles: ['AP_ADMIN'], approveRoles: ['AP_ADMIN'], order: 'org_id, location_code',
     search: ['ou_name', 'location_code', 'dashboard_location', 'dk_gstin'],
     schema: z.object({
       org_id: z.number().int(), ou_name: z.string().min(3).max(80), company_segment: seg(2), inv_org_id: z.number().int(),
@@ -388,7 +397,7 @@ export const MASTERS: Record<string, Master> = {
     end: async (c, k) => { await c.query(`UPDATE tds_section_map SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   setting: {
-    table: 'setting', key: 'key', label: 'Settings', editRoles: ['AP_FINANCE', 'ADMIN'], order: 'key',
+    table: 'setting', key: 'key', label: 'Settings', editRoles: ['AP_ADMIN', 'ADMIN'], approveRoles: ['AP_ADMIN', 'ADMIN'], order: 'key',   // per key: settingRole()
     search: ['key', 'description'],
     schema: z.object({ key: z.string(), value: z.union([z.number(), z.string(), z.boolean(), z.array(z.any()), z.record(z.string(), z.any())]) }),
     // a setting keeps its type: a list setting (JSON object) cannot be replaced by plain text and vice versa
@@ -466,10 +475,17 @@ export default async function masterRoutes(app: FastifyInstance) {
     return { wrong, unmapped };
   });
 
-  app.get('/api/masters', { preHandler: requireUser() }, async () =>
-    Object.entries(MASTERS).map(([k, m]) => ({ entity: k, label: m.label, editRoles: m.editRoles })));
+  // v48e (4.32): what the Settings forms need - who owns each setting, the My work activities in words
+  app.get('/api/settings/meta', { preHandler: requireUser() }, async () => {
+    const { WORK_LABEL } = await import('../lib/work.js');
+    const keys = (await pool.query(`SELECT key FROM setting ORDER BY key`)).rows.map(r => String(r.key));
+    return { owners: Object.fromEntries(keys.map(k => [k, settingRole(k)])), workTypes: Object.entries(WORK_LABEL).map(([code, label]) => ({ code, label })) };
+  });
 
-  app.get('/api/masters/:entity', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'MASTER_DATA') }, async (req, reply) => {
+  app.get('/api/masters', { preHandler: requireUser() }, async () =>
+    Object.entries(MASTERS).map(([k, m]) => ({ entity: k, label: m.label, editRoles: m.editRoles, approveRoles: m.approveRoles ?? ['AP_FINANCE'] })));
+
+  app.get('/api/masters/:entity', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'MASTER_DATA', 'AP_ADMIN', 'AP_MANAGER') }, async (req, reply) => {
     const m = MASTERS[(req.params as { entity: string }).entity];
     if (!m) return reply.code(404).send({ error: 'Unknown master' });
     const { q = '', limit = '200', offset = '0' } = req.query as Record<string, string>;
@@ -486,9 +502,10 @@ export default async function masterRoutes(app: FastifyInstance) {
     const entity = (req.params as { entity: string }).entity;
     const m = MASTERS[entity];
     if (!m) return reply.code(404).send({ error: 'Unknown master' });
-    if (!hasRole(req.user, ...m.editRoles)) return reply.code(403).send({ error: 'Your role does not allow this' });
     const b = requestBody.safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'Action and reason are required' });
+    const who = rolesOf(m, b.data.key !== undefined ? String(b.data.key) : null);
+    if (!hasRole(req.user, ...who.edit)) return reply.code(403).send({ error: `Your role does not allow this: ${who.edit.map(r => ROLE_WORDS[r] ?? r).join(' / ')} changes it` });
     const { action, reason } = b.data;
     let key = b.data.key !== undefined ? String(b.data.key) : undefined;
     let values: Record<string, unknown> = {};
@@ -546,17 +563,23 @@ export default async function masterRoutes(app: FastifyInstance) {
     return { id, status: 'PENDING' };
   });
 
-  app.get('/api/change-requests', { preHandler: requireUser('AP_FINANCE', 'ADMIN') }, async (req) => {
+  app.get('/api/change-requests', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AP_MANAGER') }, async (req) => {
     const { status = 'PENDING', entity = '' } = req.query as Record<string, string>;
+    // v48e (4.32): each request says whether this user may decide it, and which role decides
     return (await pool.query(
       `SELECT cr.*, u.login_id AS requested_by_login, d.login_id AS decided_by_login
          FROM change_request cr JOIN app_user u ON u.id = cr.requested_by LEFT JOIN app_user d ON d.id = cr.decided_by
-        WHERE cr.status = $1 AND ($2 = '' OR cr.entity = $2) ORDER BY cr.requested_at DESC LIMIT 500`, [status, entity])).rows;
+        WHERE cr.status = $1 AND ($2 = '' OR cr.entity = $2) ORDER BY cr.requested_at DESC LIMIT 500`, [status, entity])).rows.map(cr => {
+        const m = Object.values(MASTERS).find(x => x.table === cr.entity);
+        const r = m ? rolesOf(m, cr.entity_key) : { approve: ['AP_FINANCE'] };
+        return { ...cr, approver_role: r.approve.map(x => ROLE_WORDS[x] ?? x).join(' / '),
+          can_decide: cr.status === 'PENDING' && Number(cr.requested_by) !== req.user!.id && hasRole(req.user, ...r.approve) };
+      });
   });
 
   const noteBody = z.object({ note: z.string().trim().max(300).optional() });
   for (const verdict of ['approve', 'reject'] as const) {
-    app.post(`/api/change-requests/:id/${verdict}`, { preHandler: requireUser('AP_FINANCE') }, async (req, reply) => {
+    app.post(`/api/change-requests/:id/${verdict}`, { preHandler: requireUser('AP_FINANCE', 'AP_ADMIN', 'ADMIN') }, async (req, reply) => {
       const id = Number((req.params as { id: string }).id);
       const note = noteBody.safeParse(req.body ?? {}).data?.note ?? null;
       return tx(async c => {
@@ -564,6 +587,8 @@ export default async function masterRoutes(app: FastifyInstance) {
         if (!cr || cr.status !== 'PENDING') return reply.code(400).send({ error: 'Nothing pending with this id' });
         if (Number(cr.requested_by) === req.user!.id) return reply.code(403).send({ error: 'A second user must approve your own request' });
         const m = Object.values(MASTERS).find(x => x.table === cr.entity)!;
+        const who = rolesOf(m, cr.entity_key);
+        if (!hasRole(req.user, ...who.approve)) return reply.code(403).send({ error: `A second ${who.approve.map(r => ROLE_WORDS[r] ?? r).join(' / ')} decides this change` });
         if (verdict === 'approve') {
           // v46j (3.44 point 1): the master's own check again at approval (the data may have changed since the request);
           // a database refusal is shown in plain words instead of "Something went wrong"

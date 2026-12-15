@@ -472,7 +472,7 @@ export async function gstNoticeTick(db: Q, now = new Date()) {
        WHERE m.status='NOT_IN_2B' AND to_char(i.invoice_date,'YYYY-MM') <= $1 GROUP BY c.id, c.legal_name, c.contact_email, u.login_id`, [period])).rows;
     for (const s of sup) {
       const to = s.login_id ?? s.contact_email; if (!to || !(await once('SUPPLIER_2B', `${s.id}:${today.slice(0, 7)}`))) continue;
-      await sendMail(db, to, `Dorf Ketal: invoices not in our GSTR-2B/GSTR-6A`, `Dear ${s.legal_name},\n\nThese invoices of yours are not in Dorf Ketal's GSTR-2B/GSTR-6A yet:\n- ${s.bills.join('\n- ')}\n\nPlease report them in your GSTR-1 / IFF. Until they appear, the GST part of a payment may be held. The status shows on the supplier portal (Invoices › Payments).\n\nDorf Ketal AP`);
+      await sendMail(db, to, `Dorf Ketal: invoices not in our GSTR-2B/GSTR-6A`, `Dear ${s.legal_name},\n\nThese invoices of yours are not in Dorf Ketal's GSTR-2B/GSTR-6A yet:\n- ${s.bills.join('\n- ')}\n\nPlease report them in your GSTR-1 / IFF. Until they appear, the GST part of a payment may be held. The status shows on the supplier portal (Invoices › Payments).`);   // v48e: sign-off added by sendMail (4.19)
       await db.query(`UPDATE gst_match m SET supplier_told_at=now() FROM invoice i WHERE i.id=m.invoice_id AND i.case_id=$1 AND m.status='NOT_IN_2B'`, [s.id]);
       n++;
     }

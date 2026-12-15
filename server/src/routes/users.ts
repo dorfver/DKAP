@@ -35,6 +35,9 @@ const SOD_WARN: [string, string, string][] = [
   ['AP_FINANCE', 'APPROVER', 'the same person could approve a bill and then code and send it to Oracle (the portal still stops this on each bill)'],
   ['AP_FINANCE', 'MASTER_DATA', 'the same person could invite or approve a supplier and also create it in Oracle'],
   ['MASTER_DATA', 'APPROVER', 'the same person could create a supplier in Oracle and approve its bills'],
+  // v48e (4.32, Mitesh 15-Dec 13:14 "1b waring for Segregation of duties"): AP Admin sets the rules the others work by
+  ['AP_ADMIN', 'AP_FINANCE', 'the same person could change a rule (setting, owner, contact) and then work bills under it'],
+  ['AP_ADMIN', 'APPROVER', 'the same person could change a rule (SLA, HOD, owner) and approve bills under it'],
 ];
 const ADMIN_CONFLICTS = () => config.adminWithFinance ? ['APPROVER', 'MASTER_DATA'] : ['AP_FINANCE', 'APPROVER', 'MASTER_DATA'];
 
@@ -302,11 +305,10 @@ export default async function userRoutes(app: FastifyInstance) {
     const d = p.data;
     const u = (await pool.query('SELECT id, login_id, full_name, user_type, status, employee_code, mobile, ou_access, valid_until FROM app_user WHERE id=$1', [id])).rows[0];
     if (!u || ['DISABLED', 'ENDED'].includes(u.status)) return reply.code(400).send({ error: 'User not found or ended' });
-    if (id === req.user!.id && d.add.length) return reply.code(403).send({ error: 'Another Admin changes your own roles' });
+    // v48e (4.34, Mitesh 15-Dec 14:32): an Admin may ask for their own role changes; the other Admin approves (never the person changed)
     for (const o of d.ouAccess) if (!(await inLov(pool, 'ou', o))) return reply.code(400).send({ error: `ORG_ID ${o} is not an operating unit in scope` });
     const grants = (await pool.query(`SELECT id, role_code, org_id, status, remove_request_id FROM role_grant WHERE app_user_id=$1 AND status IN ('ACTIVE','PENDING')`, [id])).rows
       .map(g => ({ id: Number(g.id), role: g.role_code as string, orgId: g.org_id == null ? null : Number(g.org_id), status: g.status as string, removing: g.remove_request_id != null }));
-    if (id === req.user!.id && d.remove.length) return reply.code(403).send({ error: 'Another Admin changes your own roles' });
     for (const r of d.remove) if (grants.find(g => g.id === r)?.removing) return reply.code(409).send({ error: 'This role is already waiting to be removed' });
     for (const r of d.remove) if (!grants.some(g => g.id === r)) return reply.code(400).send({ error: 'A role to remove is not held by this user' });
     const keep = grants.filter(g => !d.remove.includes(g.id));
@@ -383,7 +385,7 @@ export default async function userRoutes(app: FastifyInstance) {
     for (const r of reqs) {
       const g = (await pool.query(`SELECT id, role_code, org_id, status, remove_request_id FROM role_grant WHERE app_user_id=$1 AND status IN ('ACTIVE','PENDING') ORDER BY role_code, org_id NULLS FIRST`, [r.app_user_id])).rows;
       out.push({ id: Number(r.id), ref: r.ref, kind: r.kind, userId: Number(r.app_user_id), loginId: r.login_id, fullName: r.full_name, reason: r.reason, requestedAt: r.requested_at,
-        requestedBy: r.requested_by_name ?? r.requested_by_login, requestedById: Number(r.requested_by), ouBefore: r.ou_before, ouAfter: r.ou_after ?? r.ou_access, removed: r.removed,
+        requestedBy: r.requested_by_name ?? r.requested_by_login, requestedById: Number(r.requested_by), self: Number(r.requested_by) === Number(r.app_user_id), ouBefore: r.ou_before, ouAfter: r.ou_after ?? r.ou_access, removed: r.removed,
         asked: g.filter(x => x.status === 'PENDING').map(x => ({ grantId: Number(x.id), role: x.role_code, orgId: x.org_id == null ? null : Number(x.org_id) })),
         holds: g.filter(x => x.status === 'ACTIVE').map(x => ({ role: x.role_code, orgId: x.org_id == null ? null : Number(x.org_id), removing: x.remove_request_id != null })),
         // v48a point 10: removals waiting for this request's decision
@@ -432,7 +434,7 @@ export default async function userRoutes(app: FastifyInstance) {
     const id = Number((req.params as { id: string }).id);
     const g = (await pool.query(`SELECT g.*, u.login_id, u.ou_access FROM role_grant g JOIN app_user u ON u.id=g.app_user_id WHERE g.id=$1 AND g.status IN ('ACTIVE','PENDING')`, [id])).rows[0];
     if (!g) return reply.code(400).send({ error: 'Nothing to revoke' });
-    if (Number(g.app_user_id) === req.user!.id) return reply.code(403).send({ error: 'Another Admin changes your own roles' });
+    // v48e (4.34): own roles too - an approved role waits for the other Admin to remove it
     if (g.remove_request_id != null) return reply.code(409).send({ error: 'This role is already waiting to be removed' });
     const out = await tx(async c => {
       if (g.status === 'PENDING') {

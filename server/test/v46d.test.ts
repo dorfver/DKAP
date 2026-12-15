@@ -15,7 +15,7 @@ const approve = async (id: number) => (await inj(fin2, 'POST', `/api/change-requ
 
 beforeAll(async () => {
   app = await freshApp();
-  await makeUser('fin1@dorfketal.com', ['AP_FINANCE']); await makeUser('fin2@dorfketal.com', ['AP_FINANCE']);
+  await makeUser('fin1@dorfketal.com', ['AP_FINANCE', 'AP_ADMIN']); await makeUser('fin2@dorfketal.com', ['AP_FINANCE', 'AP_ADMIN']);
   await makeUser('admin1@dorfketal.com', ['ADMIN']); await makeUser('admin2@dorfketal.com', ['ADMIN']);
   await makeUser('hod.all@dorfketal.com', ['APPROVER']); await makeUser('hod.taloja@dorfketal.com', ['APPROVER']);
   userTaloja = await makeUser('emp.taloja@dorfketal.com', ['REQUESTER']); userMundra = await makeUser('emp.mundra@dorfketal.com', ['REQUESTER']);

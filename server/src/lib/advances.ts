@@ -186,7 +186,7 @@ export async function advanceReminderTick(db: Q, now = new Date()) {
         if (who) await sendMail(db, who.login_id, `Advance: invoice ${d >= 0 ? 'due' : 'overdue'} – ${sup?.legal_name ?? a.prepayNum}`, `${what}. The supplier's invoice ${when}. Ask the supplier to submit it on the portal; a new advance to this supplier needs the AP Manager and the AVP / VP Finance while this one is overdue.`);
         const to = sup?.login_id ?? sup?.contact_email;
         if (to) await sendMail(db, to, `Dorf Ketal advance ${a.prepayNum}: invoice ${d >= 0 ? 'due by' : 'overdue since'} ${a.expectedDate}`,
-          `Dear ${sup.legal_name},\n\nDorf Ketal paid you an advance (${a.prepayNum}, ${ouName(a.orgId)}); ${inr(a.left)} of it is not yet covered by your invoice. Your invoice ${when}. Please submit it on the Dorf Ketal supplier portal (Invoices › Submit invoice).\n\nDorf Ketal AP`);
+          `Dear ${sup.legal_name},\n\nDorf Ketal paid you an advance (${a.prepayNum}, ${ouName(a.orgId)}); ${inr(a.left)} of it is not yet covered by your invoice. Your invoice ${when}. Please submit it on the Dorf Ketal supplier portal (Invoices › Submit invoice).`);   // v48e: "Regards / Dorf Ketal" added by sendMail (4.19) – no second sign-off
         n++;
       }
       if (esc && await once(a.prepayInvoiceId, 'ESC30')) {

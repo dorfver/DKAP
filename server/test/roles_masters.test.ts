@@ -17,8 +17,8 @@ beforeEach(async () => {
   await pool.query(`INSERT INTO employee(code,name,unit,location,department,status) VALUES
      ('E9001','Ravi Kumar','Taloja','DK Tower #1','Purchase','ACTIVE'), ('E9002','Sunita Rao','Taloja','DK Tower #1','Finance & Accounts','ACTIVE'),
      ('E9003','Amit Shah','Taloja','DK Tower #1','Purchase','ACTIVE')`);
-  await makeUser('fin1@dorfketal.com', ['AP_FINANCE']);
-  await makeUser('fin2@dorfketal.com', ['AP_FINANCE']);
+  await makeUser('fin1@dorfketal.com', ['AP_FINANCE', 'AP_ADMIN']);
+  await makeUser('fin2@dorfketal.com', ['AP_FINANCE', 'AP_ADMIN']);
   userId = await makeUser('staff@dorfketal.com');
   [admin, admin2, fin1, fin2] = [await signIn(app, 'admin@dorfketal.com'), await signIn(app, 'admin2@dorfketal.com'),
                                   await signIn(app, 'fin1@dorfketal.com'), await signIn(app, 'fin2@dorfketal.com')];
@@ -196,7 +196,9 @@ describe('master changes go through maker-checker', () => {
   it('settings change needs approval and takes effect', async () => {
     const r = await post('/api/masters/setting/requests', admin, { action: 'UPDATE', key: 'otp_valid_minutes', values: { value: 5 }, reason: 'Shorter code life' });
     expect(r.statusCode).toBe(200);
-    expect((await post(`/api/change-requests/${r.json().id}/approve`, fin1)).statusCode).toBe(200);
+    // v48e (4.32): otp_valid_minutes is an IT setting - a second IT Admin approves, not AP Finance
+    expect((await post(`/api/change-requests/${r.json().id}/approve`, fin1)).statusCode).toBe(403);
+    expect((await post(`/api/change-requests/${r.json().id}/approve`, admin2)).statusCode).toBe(200);
     expect((await pool.query(`SELECT value FROM setting WHERE key='otp_valid_minutes'`)).rows[0].value).toBe(5);
   });
 

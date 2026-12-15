@@ -211,8 +211,8 @@ const SUGGEST: Record<string, string> = {
   LD: 'Check the LD clause in the PO (proposal below). Finance decides.',
   INV_REF: 'The GRN does not quote this invoice number: check the GRN with Stores; accept if it is the right receipt.',
   GSTIN: 'The bill must be addressed to the Dorf Ketal unit of the PO: ask the supplier for a corrected invoice.',
-  GST_AMT: 'Compare with the receipt tax in Oracle: ask the supplier, or Tax to correct the receipt tax.',
-  GST_RATE: 'Compare with the receipt tax in Oracle: ask the supplier, or Tax to correct the receipt tax.',
+  GST_AMT: 'Compare with the receipt tax in Oracle: ask the supplier, Stores to correct the receipt tax, or the buyer to correct the tax on the PO.',
+  GST_RATE: 'Compare with the receipt tax in Oracle: ask the supplier, Stores to correct the receipt tax, or the buyer to correct the tax on the PO.',
   TOTAL: 'Bill total against Oracle\'s ERS invoice(s) after debit notes and adjustments.',
 };
 /** Q1 (Mitesh 27-Nov 19:15): two buttons, Accept / Ask, with a choice only where more than one outcome applies; the suggested one first. */
@@ -231,7 +231,8 @@ function optionsOf(c: Row, cfg: { shortQtyPct: number }): { accept: Opt[]; ask: 
         preset: minor ? { action: 'ACCEPT', value: 'ADJUSTMENT' } : { action: 'ASK', value: 'SUPPLIER' } };
     }
     case 'HSN': return { accept: [A('AS_BILLED', 'as billed')], ask: [sup, fix], preset: { action: 'ASK', value: 'SUPPLIER' } };
-    case 'GST_RATE': case 'GST_AMT': return { accept: [], ask: [sup, fix], preset: { action: 'ASK', value: 'SUPPLIER' } };
+    // v48e (Decision Log 4.29, Mitesh 15-Dec 11:27 "tax on Receipt is wrong ... Stores ... if Tax on PO is wrong then it is buyer"): AP picks who corrects Oracle
+    case 'GST_RATE': case 'GST_AMT': case 'GST_TYPE': return { accept: [], ask: [sup, A('ORACLE:STORES', 'DK fixes Oracle (Stores corrects the receipt tax)'), A('ORACLE:BUYER', 'DK fixes Oracle (buyer corrects the tax on the PO)')], preset: { action: 'ASK', value: 'SUPPLIER' } };
     case 'GSTIN': return { accept: [A('AS_BILLED', 'as billed')], ask: [sup], preset: { action: 'ASK', value: 'SUPPLIER' } };
     case 'LD': return { accept: [A('AS_BILLED', 'no LD (comment why)')], ask: [], preset: null };
     default: return { accept: [A('AS_BILLED', 'as billed')], ask: [sup], preset: { action: 'ACCEPT', value: 'AS_BILLED' } };

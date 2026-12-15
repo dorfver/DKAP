@@ -8,7 +8,7 @@ import { History } from '../components/History';
 import { Field } from '../components/Ui';
 import { DraftList, useDrafts } from '../components/Drafts';
 
-const ROLES = [['REQUESTER', 'Requester'], ['APPROVER', 'Approver'], ['AP_FINANCE', 'AP Finance'], ['MASTER_DATA', 'Master Data'], ['INDEXER', 'Indexer'], ['CFO', 'CFO'], ['DIRECT_TAX', 'Direct Tax'], ['AP_MANAGER', 'AP Manager'], ['AVP_FINANCE', 'AVP / VP Finance'], ['GST_TAX', 'Tax team (GST)'], ['AUDITOR', 'Auditor (read-only)'], ['ADMIN', 'Admin'], ['SUPPLIER', 'Supplier']];
+const ROLES = [['REQUESTER', 'Requester'], ['APPROVER', 'Approver'], ['AP_FINANCE', 'AP Finance'], ['MASTER_DATA', 'Master Data'], ['INDEXER', 'Indexer'], ['CFO', 'CFO'], ['DIRECT_TAX', 'Direct Tax'], ['AP_MANAGER', 'AP Manager'], ['AVP_FINANCE', 'AVP / VP Finance'], ['GST_TAX', 'Tax team (GST)'], ['AUDITOR', 'Auditor (read-only)'], ['AP_ADMIN', 'AP Admin'], ['ADMIN', 'Admin'], ['SUPPLIER', 'Supplier']];
 const OUS = [[722, 'Taloja / Mumbai (722)'], [102, 'Dadra (102)'], [1193, 'Dahej (1193)'], [1499, 'Filtra / Lote (1499)'], [1801, 'Mundra (1801)']] as const;
 export const roleName = (c: string) => ROLES.find(r => r[0] === c)?.[1] ?? c;
 export const ouShort = (o: number) => OUS.find(x => x[0] === o)?.[1].replace(/ \(\d+\)$/, '') ?? String(o);
@@ -39,6 +39,9 @@ export function Users({ me }: { me: Me }) {
   const [msg, setMsg] = useState<{ t: 'ok' | 'err'; s: string } | null>(null);
   const load = () => api<U[]>(`/api/users?q=${encodeURIComponent(q)}`).then(setRows).catch(e => setMsg({ t: 'err', s: e.message }));
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [q]);
+  // v48e (4.34): an error from a form shows inside that form (above Save) and the form stays open; the list shows only results
+  const formErr = modal && msg?.t === 'err' ? msg.s : null;
+  useEffect(() => { setMsg(null); }, [modal]);
   const act = async (f: () => Promise<unknown>, ok: string) => { try { await f(); setMsg({ t: 'ok', s: ok }); setModal(null); load(); } catch (e) { setMsg({ t: 'err', s: (e as Error).message }); } };
   const admin = has(me, 'ADMIN'); const readOnly = !!me.readOnly; const [, setLast] = useState<any>(null);
   // v47h (3.75 / 3.76 point 6): Dorf Ketal users and supplier users on two tabs (Administration only)
@@ -78,15 +81,15 @@ export function Users({ me }: { me: Me }) {
           <button className="btn ghost sm" onClick={() => setModal({ kind: 'details', u })}>Change access</button>{' '}
           {u.status === 'LOCKED' && <button className="btn ghost sm" onClick={() => act(() => api(`/api/users/${u.id}/unlock`, {}), 'Unlocked')}>Unlock</button>}{' '}
           <button className="btn ghost sm" onClick={() => act(() => api(`/api/users/${u.id}/resend-invite`, {}), 'Set-password link sent')}>Send link</button>{' '}
-          {u.id !== me.id && <button className="btn ghost sm" onClick={() => setModal({ kind: 'end', u })}>End</button>}</>}{' '}
+          {Number(u.id) !== Number(me.id) && <button className="btn ghost sm" onClick={() => setModal({ kind: 'end', u })}>End</button>}</>}{' '}
           <button className="btn ghost sm" onClick={() => setModal({ kind: 'history', u })}>History</button></span> },
     ]} />
-    {modal?.kind === 'new' && <NewUser onClose={() => setModal(null)} onSave={b => act(() => api('/api/users', b), `User created; a set-password link has been e-mailed to ${b.loginId}${b.roles?.length ? `; ${b.roles.length} role(s) wait for a second Admin` : ''}`)} />}
+    {modal?.kind === 'new' && <NewUser err={formErr} onClose={() => setModal(null)} onSave={b => act(() => api('/api/users', b), `User created; a set-password link has been e-mailed to ${b.loginId}${b.roles?.length ? `; ${b.roles.length} role(s) wait for a second Admin` : ''}`)} />}
     {modal?.kind === 'view' && <Details view u={modal.u} onClose={() => setModal(null)} onSave={() => setModal(null)} />}
-    {modal?.kind === 'details' && <Details u={modal.u} onClose={() => setModal(null)} onSave={b => act(async () => { const r = await api<any>(`/api/users/${modal.u.id}/access`, b); setLast(r); },
+    {modal?.kind === 'details' && <Details u={modal.u} me={me} err={formErr} onClose={() => setModal(null)} onSave={b => act(async () => { const r = await api<any>(`/api/users/${modal.u.id}/access`, b); setLast(r); },
       `Saved${b.add.length ? `; ${b.add.length} role(s) sent to a second Admin as one request` : ''}${b.remove.length ? `; ${b.remove.length} role removal(s) wait for a second Admin` : ''}`)} />}
         {modal?.kind === 'history' && <History entity="app_user" keyValue={modal.u.login_id} title={modal.u.full_name} onClose={() => setModal(null)} />}
-    {modal?.kind === 'end' && <EndUser u={modal.u} onClose={() => setModal(null)} onSave={b => act(() => api(`/api/users/${modal.u.id}/end`, b), 'User ended; sessions closed and roles removed')} />}
+    {modal?.kind === 'end' && <EndUser u={modal.u} err={formErr} onClose={() => setModal(null)} onSave={b => act(() => api(`/api/users/${modal.u.id}/end`, b), 'User ended; sessions closed and roles removed')} />}
   </>;
 }
 
@@ -132,7 +135,7 @@ function RoleMatrix({ ous, roles, held, add, remove, onChange, view }: { ous: nu
     <p className="small">Ticked = held now. Tick to add (waits for a second Admin, as one request); untick to remove (at once). Waiting = already sent for approval.</p></div>;
 }
 
-function NewUser({ onClose, onSave }: { onClose: () => void; onSave: (b: any) => void }) {
+function NewUser({ onClose, onSave, err }: { onClose: () => void; onSave: (b: any) => void; err?: string | null }) {
   const [emp, setEmp] = useState<LovItem | null>(null);
   const [b, setB] = useState({ loginId: '', mobile: '', ouAccess: [] as number[], validUntil: '', requestRef: '' });
   const [add, setAdd] = useState<{ role: string; orgId: number }[]>([]);
@@ -161,6 +164,7 @@ function NewUser({ onClose, onSave }: { onClose: () => void; onSave: (b: any) =>
     <RoleMatrix ous={OUS.map(o => o[0] as number).filter(o => b.ouAccess.includes(o))} roles={staffRoles} held={[]} add={add} remove={[]} onChange={a => setAdd(a)} />
     <p className="small">Name, unit, department and location come from the employee master. The person gets an e-mail with a single-use link (24 hours) to set their password. Admin cannot be held together with Approver or Master Data. Supplier users are created by supplier onboarding.</p>
     {why && <div className="small" style={{ color: 'var(--warn)' }}>To create: {why}.</div>}
+    {err && <div className="msg err" role="alert">{err}</div>}
     <div className="row"><button className="btn ghost" onClick={onClose}>Cancel</button>
       <button className="btn ghost" onClick={() => dr.save(`${emp?.meaning ?? 'No employee yet'}${b.loginId ? ` · ${b.loginId}` : ''}`, { emp, b, add })}>Save</button>
       <button className="btn" disabled={!ok} onClick={async () => { await dr.done(); onSave({ ...b, employeeCode: emp!.code, mobile: b.mobile || undefined, validUntil: b.validUntil || undefined, roles }); }}>Create</button></div>
@@ -169,7 +173,7 @@ function NewUser({ onClose, onSave }: { onClose: () => void; onSave: (b: any) =>
   </Modal>;
 }
 
-function Details({ u, onClose, onSave, view }: { u: U; onClose: () => void; onSave: (b: any) => void; view?: boolean }) {
+function Details({ u, onClose, onSave, view, me, err }: { u: U; onClose: () => void; onSave: (b: any) => void; view?: boolean; me?: Me; err?: string | null }) {
   // one form for details, OU access and roles (Mitesh 24-Nov); name, unit, department and location come from the employee master
   const [b, setB] = useState({ mobile: u.mobile ?? '', ouAccess: u.ou_access, validUntil: u.valid_until ? String(u.valid_until).slice(0, 10) : '', reason: '', employeeCode: '' });
   const [add, setAdd] = useState<{ role: string; orgId: number }[]>([]); const [remove, setRemove] = useState<number[]>([]);
@@ -177,6 +181,7 @@ function Details({ u, onClose, onSave, view }: { u: U; onClose: () => void; onSa
   const opts = ROLES.filter(r => (u.user_type === 'SUPPLIER') === (r[0] === 'SUPPLIER'));
   const lost = u.roles.filter(r => r.orgId != null && !b.ouAccess.includes(r.orgId) && !remove.includes(r.id));
   return <Modal title={`${view ? 'View access' : 'Access'} – ${u.full_name}`} onClose={onClose}>
+    {!view && me && Number(u.id) === Number(me.id) && <div className="msg info">Change to your own access – the other Admin approves it (you cannot approve it yourself).</div>}
     {view && <div className="msg info">View only – {u.status}. Nothing can be changed here{u.status === 'ENDED' || u.status === 'DISABLED' ? '' : '; use Change access to ask for a change'}.</div>}
     <div className="form4">
       <div className="span2"><Field label={`Employee${link ? ' (link once)' : ''}`} hint={link ? 'Created at install without an employee code: link the employee master row once.' : undefined}>{link
@@ -197,18 +202,20 @@ function Details({ u, onClose, onSave, view }: { u: U; onClose: () => void; onSa
     {!view && <div className="form4" style={{ marginTop: 10 }}><div className="span4"><Field label="Request reference for this change" req>
       <input value={b.reason} onChange={e => setB({ ...b, reason: e.target.value })} placeholder="Who asked, e-mail or ticket no." /></Field></div></div>}
     <p className="small">Added {fmt(u.created_at)} by {u.created_by_name ?? 'install'}{u.request_ref ? ` · original request: ${u.request_ref}` : ''}. The user ID cannot be changed; end the user and add a new one if needed. Admin cannot be held together with Approver or Master Data.</p>
+    {err && <div className="msg err" role="alert">{err}</div>}
     {view ? <div className="row"><button className="btn" onClick={onClose}>Close</button></div> : <div className="row"><button className="btn ghost" onClick={onClose}>Cancel</button>
       <button className="btn" disabled={!b.ouAccess.length || b.reason.trim().length < 3} onClick={() => onSave({ ...b, add: add.filter(a => b.ouAccess.includes(a.orgId)), remove })}>
         {add.length || remove.length ? 'Save and send for approval' : 'Save'}</button></div>}
   </Modal>;
 }
 
-function EndUser({ u, onClose, onSave }: { u: U; onClose: () => void; onSave: (b: any) => void }) {
+function EndUser({ u, onClose, onSave, err }: { u: U; onClose: () => void; onSave: (b: any) => void; err?: string | null }) {
   const [d, setD] = useState(new Date().toISOString().slice(0, 10)); const [reason, setReason] = useState('');
   return <Modal title={`End ${u.full_name}`} onClose={onClose}>
     <p>The login stops working at once, open sessions end and all roles are removed. The user and history stay for audit.</p>
     <div className="grid2"><div><label>End date</label><input type="date" value={d} onChange={e => setD(e.target.value)} /></div>
       <div><label>Reason</label><input value={reason} onChange={e => setReason(e.target.value)} placeholder="e.g. Left the company" /></div></div>
+    {err && <div className="msg err" role="alert">{err}</div>}
     <div className="row"><button className="btn ghost" onClick={onClose}>Cancel</button>
       <button className="btn danger" disabled={reason.trim().length < 3} onClick={() => onSave({ endDate: d, reason })}>End user</button></div>
   </Modal>;

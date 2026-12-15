@@ -7,8 +7,10 @@ import type { Q } from '../db.js';
 import { sendMail } from './mail.js';
 import { MAX_ROWS_IN_BODY, REGARDS, dear, dmy, textTable, xlsxAttachment } from './mailText.js';
 import { oracle, oracleConfigured } from './oracle.js';
+import { approverRole } from './owners.js';
 
-export type Sla = { days: number; esc1: string | null; esc2: string | null };
+/** daily (v48e, 4.31 point 1): a reminder every day from the due day until the item is decided, to every owner */
+export type Sla = { days: number; esc1: string | null; esc2: string | null; daily?: boolean };
 type Cand = { type: string; entity: string; entityId: number; step?: string; orgId?: number | null; location?: string | null; title: string;
   start: Date; ownerId?: number | null; ownerRole?: string | null; assignedBy?: string; ctx?: { billKind?: string; ownerType?: string; role?: string } };
 
@@ -30,8 +32,9 @@ const dayStart = (d: Date) => { const l = new Date(d.getTime() + IST); l.setUTCH
 export const WORK_ROLES: Record<string, string[]> = {
   AP_REVIEW: ['AP_FINANCE'], INDEXING: ['INDEXER', 'AP_FINANCE'], DIRECT_TAX: ['DIRECT_TAX'], MSME_UPDATE: ['MASTER_DATA', 'AP_FINANCE'],
   BANK_CHANGE: ['AP_FINANCE'], ORACLE_ERROR: ['AP_FINANCE'], REGISTRATION: ['AP_FINANCE'], ORACLE_SUPPLIER_ERROR: ['MASTER_DATA', 'AP_FINANCE'],
-  APPROVAL: ['APPROVER', 'REQUESTER'], SANCTION: ['AP_FINANCE', 'CFO'], CHANGE_REQUEST: ['AP_FINANCE', 'ADMIN'], ROLE_GRANT: ['ADMIN'], DOC_EXPIRY: ['AP_FINANCE'],
-  SUPPLIER_REPLY: ['SUPPLIER'], PO_COPY_FAILED: ['AP_FINANCE'],
+  APPROVAL: ['APPROVER', 'REQUESTER'], SANCTION: ['AP_FINANCE', 'CFO'], CHANGE_REQUEST: ['AP_FINANCE', 'AP_ADMIN', 'ADMIN'], ROLE_GRANT: ['ADMIN'], DOC_EXPIRY: ['AP_FINANCE'],
+  // v48e (4.31 point 2, Mitesh 15-Dec 12:58): a PO copy that could not be printed goes to Master Data (Work owners), escalation to their reporting manager
+  SUPPLIER_REPLY: ['SUPPLIER'], PO_COPY_FAILED: ['MASTER_DATA'],
   // v47
   GST_HOLD: ['AP_FINANCE'], GST_RELEASE: ['AP_FINANCE'], GST_PAID_NOT_IN_2B: ['AP_FINANCE', 'AP_MANAGER'], GST_2B_OVERDUE: ['AP_FINANCE', 'GST_TAX'],
   ADVANCE_APPLY: ['AP_FINANCE'], ADVANCE_CLOSE: ['AP_MANAGER'], BUYER_FLAG: ['AP_FINANCE'],
@@ -187,9 +190,11 @@ async function candidates(db: Q): Promise<Cand[]> {
     out.push({ type: 'DOC_EXPIRY', entity: 'supplier_doc', entityId: Number(d.id), title: `${d.kind} of ${d.legal_name} expires ${String(d.valid_to instanceof Date ? d.valid_to.toISOString().slice(0, 10) : d.valid_to)}`,
       start: new Date(d.valid_to), ownerId: Number(d.invited_by), assignedBy: 'Inviter' });
   for (const r of (await db.query(`SELECT id, entity, entity_key, requested_at, requested_by FROM change_request WHERE status='PENDING'`)).rows)
-    out.push({ type: 'CHANGE_REQUEST', entity: 'change_request', entityId: Number(r.id), title: `Change to ${r.entity} ${r.entity_key}`, start: new Date(r.requested_at), ownerRole: 'AP_FINANCE', assignedBy: 'Any checker other than the maker' });
-  for (const g of (await db.query(`SELECT g.id, g.role_code, g.requested_at AS created_at, u.full_name FROM role_grant g JOIN app_user u ON u.id=g.app_user_id WHERE g.status='PENDING'`)).rows)
-    out.push({ type: 'ROLE_GRANT', entity: 'role_grant', entityId: Number(g.id), title: `${g.role_code} for ${g.full_name}`, start: new Date(g.created_at), ownerRole: 'ADMIN', assignedBy: 'Any other Admin' });
+    out.push({ type: 'CHANGE_REQUEST', entity: 'change_request', entityId: Number(r.id), title: `Change to ${r.entity} ${r.entity_key}`, start: new Date(r.requested_at), ownerRole: approverRole(r.entity, r.entity_key), assignedBy: 'Any checker other than the maker' });
+  // v48e (4.31 point 1): role grants and role removals waiting for the second Admin - every Admin is reminded each day, no escalation
+  for (const g of (await db.query(`SELECT g.id, g.role_code, g.status, COALESCE(g.remove_requested_at, g.requested_at) AS created_at, u.full_name FROM role_grant g JOIN app_user u ON u.id=g.app_user_id
+                                    WHERE g.status='PENDING' OR (g.status='ACTIVE' AND g.remove_request_id IS NOT NULL)`)).rows)
+    out.push({ type: 'ROLE_GRANT', entity: 'role_grant', entityId: Number(g.id), step: g.status === 'PENDING' ? undefined : 'REMOVE', title: `${g.status === 'PENDING' ? '' : 'Remove '}${g.role_code} ${g.status === 'PENDING' ? 'for' : 'from'} ${g.full_name}`, start: new Date(g.created_at), ownerRole: 'ADMIN', assignedBy: 'Any other Admin' });
   // v47 GSTR-2B option A1 (3.56): the AP user who sent the bill decides / releases / follows up; Tax is told by e-mail
   for (const g of (await db.query(`SELECT m.*, i.portal_ref, i.invoice_num, i.org_id, i.ou_location_id, i.reviewed_by, i.updated_at, c.legal_name
                                     FROM gst_match m JOIN invoice i ON i.id=m.invoice_id JOIN supplier_case c ON c.id=i.case_id
@@ -317,9 +322,11 @@ export async function tickWork(db: Q, now = new Date()) {
     const due = new Date(w.due_at);
     const ownerName = w.owner_id ? (await activeUser(db, Number(w.owner_id)))?.full_name ?? '—' : (w.owner_role ?? '—');
     const base = { title: w.title, due: due.toISOString(), slaDays: w.sla_days, owner: ownerName, location: w.location ?? null };
-    if (!w.reminded_at && now >= dayStart(due) && w.work_type !== 'DOC_EXPIRY') {
+    // v48e (4.31 point 1): a "daily" item is reminded again each day until it is decided
+    const again = s.daily && w.reminded_at && dayStart(new Date(w.reminded_at)) < dayStart(now);
+    if ((!w.reminded_at || again) && now >= dayStart(due) && w.work_type !== 'DOC_EXPIRY') {
       await queue(await ownerEmails(db, w), 'DUE', w, base);
-      await db.query('UPDATE work_item SET reminded_at=now() WHERE id=$1', [w.id]); n++;
+      await db.query('UPDATE work_item SET reminded_at=$2 WHERE id=$1', [w.id, now]); n++;
     }
     if (!w.esc1_at && now > due) {
       let t = await target(db, s.esc1, w); let note = t?.note ?? '';

@@ -235,7 +235,7 @@ export function PoMatchTab({ id, v, me, supplier, onChanged }: { id: number; v: 
     setBusy(true); setMsg(null);
     try {
       const r = await api<any>(`/api/invoices/${id}/po/${path}`, body); setP(r);
-      let s = ok + (r.fix ? ` ${r.fix.email ? `E-mailed ${r.fix.email}.` : 'No e-mail set for that team (Masters › Settings › po_contacts).'}` : '');
+      let s = ok + (r.fix ? ` ${r.fix.email ? (r.fix.redirected ? `No contact found for that team: sent to the AP review owner ${r.fix.email} to redirect.` : `E-mailed ${r.fix.email}.`) : 'No contact found and no AP review owner for this unit (Masters › Stores contacts / Work owners).'}` : '');
       if (r.raiseDebitNote) {
         const dn = await api<any>('/api/ld-memos', { mode: 'AGAINST', caseId: v.caseId, against: r.raiseDebitNote.against ?? `P${id}`, ouLocationId: v.ouLocationId,
           amount: r.raiseDebitNote.amount, reason: r.raiseDebitNote.reason, reasonCode: r.raiseDebitNote.reasonCode, poNumber: v.poNumber }).catch((e: any) => ({ error: e.message }));

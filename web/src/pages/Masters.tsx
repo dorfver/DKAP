@@ -107,13 +107,14 @@ export const MASTERS: M[] = [
       { k: 'cost_centre', label: 'Cost centre', type: 'lov', lov: 'gl_cost_centre', req: true },
       { k: 'hod_login', label: 'HOD (portal user)', type: 'lov', lov: 'staff_user', showCode: false, req: true }, { k: 'note', label: 'Note' }] },
   // v47 (Decision Log 3.49 / 3.50): who in Stores corrects GRNs, per unit and location (portal logins; 2nd when the 1st is away)
-  { entity: 'stores_contact', table: 'stores_contact', title: 'Stores contacts (GRN fixes)', key: 'id', canEnd: true,
-    intro: 'When AP finds a receipt (GRN) to correct in Oracle – quantity, receipt details, delivery to stores – the request and its reminders go to the 1st Stores owner of the bill\'s unit and location; to the 2nd owner when the 1st is away (Out of office). GST rate and HSN issues go to the PO buyer instead (Flag to buyer).',
-    cols: ['org_id', 'location', 'owner1_name', 'owner1_login', 'owner2_name', 'owner2_login', 'note', 'status', 'updated_at'],
+  { entity: 'stores_contact', table: 'stores_contact', title: 'Stores and QC contacts', key: 'id', canEnd: true,
+    intro: 'Team Stores: when AP finds a receipt (GRN) to correct in Oracle – quantity, receipt details, receipt tax, delivery to stores – the request and its reminders go to the 1st owner of the bill\'s unit and location; to the 2nd owner when the 1st is away (Out of office). Team QC: the daily "quality approval pending" e-mail. With no row, the request goes to the AP review owner of the unit to redirect. Changed and approved by AP Admin.',
+    cols: ['org_id', 'location', 'team', 'owner1_name', 'owner1_login', 'owner2_name', 'owner2_login', 'note', 'status', 'updated_at'],
     colLabels: { org_id: 'Unit', owner1_name: '1st owner', owner1_login: '1st owner login', owner2_name: '2nd owner', owner2_login: '2nd owner login' },
     head: r => `${ouName(r.org_id)} · ${r.location}`, render: { org_id: r => ouName(r.org_id) },
     fields: [{ k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true },
       { k: 'location', label: 'Location', type: 'lov', lov: 'work_location', showCode: false, req: true },
+      { k: 'team', label: 'Team', type: 'select', opts: ['STORES', 'QC'], req: true, def: 'STORES', hint: 'STORES = GRN / receipt fixes; QC = quality approval pending' },
       { k: 'owner1_login', label: '1st owner (portal user)', type: 'lov', lov: 'staff_user', showCode: false, req: true },
       { k: 'owner2_login', label: '2nd owner (portal user)', type: 'lov', lov: 'staff_user', showCode: false }, { k: 'note', label: 'Note' }] },
   // v48a point 12 (Decision Log 4.05 / 4.06): which cost centres belong to which department; the employee master offers only these
@@ -235,9 +236,11 @@ export const MASTERS: M[] = [
     fields: [{ k: 'oracle_section', label: 'Oracle section', type: 'lov', lov: 'tds_section', showCode: false, req: true, hint: 'TDS sections set up in Oracle' }, { k: 'payee_type', label: 'Payee type', type: 'select', opts: ['ANY', 'INDIVIDUAL/HUF', 'OTHERS'], req: true, def: 'ANY' },
       { k: 'sec393_code', label: 'Sec 393 code' }, { k: 'effective_from', label: 'From invoice date', type: 'date', def: '2026-04-01' }, { k: 'description', label: 'Description' }, { k: 'note', label: 'Note' }] },
   { entity: 'setting', table: 'setting', title: 'Settings', key: 'key', canEnd: false,
-    intro: 'Rules the portal runs by. A change applies once a second AP Finance user approves it.',
+    intro: 'Rules the portal runs by. A change applies once a second AP Admin (IT settings: IT Admin) approves it.',
     cols: ['key', 'value', 'description'], colLabels: { key: 'Setting', value: 'Value' }, fields: [{ k: 'value', label: 'New value', req: true }] },
 ];
+/** v48e (4.32): masters changed and approved by AP Admin (server: lib/owners.ts) */
+export const AP_ADMIN_MASTERS = ['work_owner', 'stores_contact', 'department_hod', 'cost_centre_hod', 'ou_location'];
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const LABELS: Record<string, string> = Object.fromEntries(MASTERS.map(m => [m.table, m.title]));
 
@@ -276,7 +279,9 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
   const [edit, setEdit] = useState<null | { action: 'CREATE' | 'UPDATE' | 'END'; row?: any; preset?: V; reason0?: string }>(null);
   const dr = useDrafts<{ v: V; reason: string }>(`master:${m.entity}`);
   const [msg, setMsg] = useState<{ t: 'ok' | 'err'; s: string } | null>(null);
-  const canEdit = m.entity === 'setting' ? has(me, 'AP_FINANCE', 'ADMIN') : has(me, 'AP_FINANCE');
+  const apAdmin = AP_ADMIN_MASTERS.includes(m.entity);
+  const canEdit = !me.readOnly && (apAdmin ? has(me, 'AP_ADMIN') : has(me, 'AP_FINANCE'));
+  const who = apAdmin ? 'AP Admin' : 'AP Finance user';
   const showAct = true;   // action column first, so it never scrolls out of view; History is there for every viewer
   const [hist, setHist] = useState<string | null>(null);
 
@@ -291,12 +296,12 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [q, page, entity]);
 
   return <>
-    <h1>{m.title}</h1><p className="sub">{m.intro} Every change is a request that a second AP Finance user approves.</p>
+    <h1>{m.title}</h1><p className="sub">{m.intro} Every change is a request that a second {who} approves.</p>
     <div className="filters"><div className="fld wide"><label>Search</label><input placeholder="any part of any column" value={q} onChange={e => { setQ(e.target.value); setPage(0); }} /></div>
       <span className="small cnt">{data.total} rows{data.pending.length ? ` · ${data.pending.length} waiting for approval` : ''}</span>
       {canEdit && m.entity !== 'setting' && <button className="btn" onClick={() => { dr.setId(null); setEdit({ action: 'CREATE' }); }}>Add</button>}</div>
     {canEdit && <DraftList d={dr} what="entry" onOpen={x => setEdit({ action: 'CREATE', preset: x.v, reason0: x.reason })} />}
-    {!canEdit && <div className="msg info">View only. Changes to this master are requested by AP Finance users and approved by a second AP Finance user{has(me, 'ADMIN') ? ' (an Admin cannot change masters – segregation of duties, FSD s.3)' : ''}.</div>}
+    {!canEdit && <div className="msg info">View only. Changes to this master are requested by {who}s and approved by a second {who}{has(me, 'ADMIN') && !apAdmin ? ' (an Admin cannot change masters – segregation of duties, FSD s.3)' : ''}.</div>}
     {msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     <DataTable id={`m.${m.entity}`} title={m.title} rows={data.rows} sticky={2} rowKey={r => String(r[m.key])} empty="No rows."
       rowClass={r => data.pending.includes(String(r[m.key])) ? 'chg' : undefined}
@@ -315,11 +320,11 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
       <button className="btn ghost sm" disabled={(page + 1) * 1000 >= data.total} onClick={() => setPage(page + 1)}>Next 1000</button></div>}
     {m.entity === 'department_cost_centre' && <CostCentreCheck />}
     {hist && <History entity={m.table} keyValue={hist} title={`${m.title} ${hist}`} onClose={() => setHist(null)} />}
-    {edit && <Edit m={m} {...edit} drafts={edit.action === 'CREATE' ? dr : undefined} onClose={() => setEdit(null)} onSaved={async s => { if (edit.action === 'CREATE') await dr.done(); setEdit(null); setMsg({ t: 'ok', s }); load(); }} />}
+    {edit && <Edit m={m} who={who} {...edit} drafts={edit.action === 'CREATE' ? dr : undefined} onClose={() => setEdit(null)} onSaved={async s => { if (edit.action === 'CREATE') await dr.done(); setEdit(null); setMsg({ t: 'ok', s }); load(); }} />}
   </>;
 }
 
-export function Edit({ m: m0, action, row, onClose, onSaved, preset, reason0, drafts }: { m: M; action: 'CREATE' | 'UPDATE' | 'END'; row?: any; onClose: () => void; onSaved: (s: string) => void; preset?: V;
+export function Edit({ m: m0, action, row, onClose, onSaved, preset, reason0, drafts, who = 'AP Finance user' }: { m: M; action: 'CREATE' | 'UPDATE' | 'END'; row?: any; onClose: () => void; onSaved: (s: string) => void; preset?: V; who?: string;
   reason0?: string; drafts?: ReturnType<typeof useDrafts<{ v: V; reason: string }>> }) {
   const m: M = { ...m0, fields: m0.fields.filter(f => !f.only || f.only === action) };   // v48d: add-only / change-only fields
   const init: V = {};
@@ -354,7 +359,7 @@ export function Edit({ m: m0, action, row, onClose, onSaved, preset, reason0, dr
     if (action === 'UPDATE' && Object.keys(values).length === 0) return setErr('Nothing changed');
     try {
       const r = await api(`/api/masters/${m.entity}/requests`, { action, key: row ? row[keyField] : undefined, values: action === 'END' ? {} : Object.fromEntries(Object.entries(values).filter(([k]) => !k.startsWith('_'))), reason });
-      onSaved(`Request #${r.id} sent; a second AP Finance user must approve it`);
+      onSaved(`Request #${r.id} sent; a second ${who} must approve it`);
     } catch (e) { setErr((e as Error).message); }
   };
   const what = row ? (m.head ? m.head(row) : m.entity === 'setting' ? row.key : String(row[keyField])) : '';

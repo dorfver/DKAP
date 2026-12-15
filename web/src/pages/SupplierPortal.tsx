@@ -220,7 +220,7 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
     {show('contact') && T('first', 'First name', { req: reqF('contact'), max: 15 })}{T('middle', 'Middle name', { max: 15 })}{show('contact') && T('last', 'Last name', { req: reqF('contact'), max: 20 })}
     {show('title') && T('title', 'Job title', { req: reqF('title'), max: 30 })}{T('dept', 'Department', { max: 60 })}
     {show('phone') && T('phone', 'Phone', { req: reqF('phone'), max: 16 })}{T('ext', 'Phone extension', { max: 6 })}{T('fax', 'Fax', { max: 15 })}
-    {T('cemail', 'Email 1 (becomes portal admin)', { req: true, type: 'email' })}{show('email2') && T('email2', 'Email 2 (accounts / remittance advice)', { req: reqF('email2'), type: 'email' })}
+    {T('cemail', 'Email 1 (the invited e-mail – becomes portal admin)', { req: true, type: 'email' })}{show('email2') && T('email2', 'Email 2 (accounts / remittance advice)', { req: reqF('email2'), type: 'email' })}
     {T('email3', 'Email 3', { type: 'email' })}{T('email4', 'Email 4', { type: 'email' })}
   </div>;
   if (step === 6) body = <><CheckTable checks={cs} />

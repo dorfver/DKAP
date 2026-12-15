@@ -15,7 +15,7 @@ const ask = (cookie: string, entity: string, values: any, action = 'CREATE', key
 beforeAll(async () => {
   app = await freshApp();
   await makeUser('adm1@dorfketal.com', ['ADMIN']); await makeUser('adm2@dorfketal.com', ['ADMIN']);
-  await makeUser('fin1@dorfketal.com', ['AP_FINANCE']); await makeUser('fin2@dorfketal.com', ['AP_FINANCE']);
+  await makeUser('fin1@dorfketal.com', ['AP_FINANCE', 'AP_ADMIN']); await makeUser('fin2@dorfketal.com', ['AP_FINANCE', 'AP_ADMIN']);
   [a1, a2, f1, f2] = await Promise.all(['adm1', 'adm2', 'fin1', 'fin2'].map(u => signIn(app, `${u}@dorfketal.com`)));
 });
 afterAll(async () => { await app.close(); });

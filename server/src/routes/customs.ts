@@ -122,6 +122,15 @@ export default async function customsRoutes(app: FastifyInstance) {
     return readFile(pool, id, me(req));
   });
 
+  // v48e (Decision Log 4.28): read again every file of the documents whose check is not OK (e.g. after a reader fix); the reader job
+  // takes them like new files, a few at a time, and the document keeps its links to bills
+  app.post('/api/customs/reread-not-ok', { preHandler: requireUser('ADMIN') }, async (req) => {
+    const r = await pool.query(`UPDATE customs_file SET status='NEW', tries=0, error=NULL
+                                 WHERE doc_id IN (SELECT id FROM customs_doc WHERE check_result <> 'OK') RETURNING id`);
+    await audit(pool, { actorId: me(req), action: 'CUSTOMS_REREAD_NOT_OK', entity: 'customs_file', entityKey: 'not-ok', newValue: { files: r.rowCount }, ip: req.ip });
+    return { ok: true, files: r.rowCount };
+  });
+
   app.post('/api/customs/upload', { preHandler: requireUser('ADMIN'), bodyLimit: 60 * 1024 * 1024 }, async (req, reply) => {
     const p = z.object({ files: z.array(z.object({ name: z.string().min(1).max(200), base64: z.string().min(4) })).min(1).max(100) }).safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: 'Pick up to 100 PDF files (about 40 MB in one go)' });

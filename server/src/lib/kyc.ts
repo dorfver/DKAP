@@ -2,7 +2,7 @@
 // Tax / statutory points here are FOR TAX TEAM REVIEW (PAN holder types, GSTIN rules, MSME), not final treatment.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 
-export type Result = 'PASS' | 'WARN' | 'FAIL';
+export type Result = 'PASS' | 'WARN' | 'FAIL' | 'INFO';   // v48e: INFO = for information only (grey; no reason, never stops)
 export type Owner = 'Supplier' | 'Finance' | 'Tax' | 'Master Data';
 /** One check as shown in the prototype's table: Area, Check, Result, Detail, Owner. */
 export type Check = { area: string; check: string; result: Result; message: string; owner: Owner };
