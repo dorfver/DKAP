@@ -1,4 +1,4 @@
-import { IconBuildingStore, IconCash, IconCircleCheck, IconDatabase, IconDatabaseImport, IconFileInvoice, IconHome, IconInbox, IconListCheck, IconSettings, IconUserCircle } from '@tabler/icons-react';
+import { IconBuildingBank, IconHelp, IconReportAnalytics, IconBuildingStore, IconCash, IconCircleCheck, IconDatabase, IconDatabaseImport, IconFileInvoice, IconHome, IconInbox, IconListCheck, IconSettings, IconUserCircle } from '@tabler/icons-react';
 import { DirectTax } from './pages/DirectTax';
 import { DocExpiry } from './pages/DocExpiry';
 import { MyWork } from './pages/MyWork';
@@ -10,7 +10,7 @@ import { ChangePassword, Login, SetPassword } from './pages/Auth';
 import { DevMail } from './pages/DevMail';
 import { Users } from './pages/Users';
 import { Approvals, Audit } from './pages/Approvals';
-import { AP_ADMIN_MASTERS, MASTERS, Masters } from './pages/Masters';
+import { AP_ADMIN_MASTERS, AR_MASTERS, MASTERS, Masters } from './pages/Masters';
 import { DocChecklist } from './pages/DocChecklist';
 import { Recurring } from './pages/Recurring';
 import { roleName } from './pages/Users';
@@ -27,6 +27,8 @@ import { AboutModal, EnvLabel, UpdateNote, VersionLine, useAbout } from './compo
 import { AdvanceAgeing, Colours, Gstr2b, Recon } from './pages/V47';
 import { ApprovalSetup, SupplierPreload } from './pages/V47g';
 import { CustomsMaster } from './pages/Customs';
+import { ArAdvances, ArControl, ArDeductions, ArReceipts, ArRealisation, ArRegister, ArStatements, BankGuarantees } from './pages/V48g';
+import { AgeingReport, BrsAccounts, BrsMonthly, BrsOwners, BrsQueue, BrsRules, BrsScrolls, BrsStatements, Help } from './pages/V48f';
 import { OracleCopyBanner } from './components/OracleCopyBanner';
 import { AgreementChase, Agreements } from './pages/Agreements';
 import { AdvanceLedger, AdvanceRequests, CompanyDocuments, LdMemos, MyAdvances, NewAdvance, OutOfOffice, Provision, QuestionsToMe, SupplierAdvances, SupplierPayments } from './pages/NonPO';
@@ -36,9 +38,10 @@ type Page = { id: string; label: string; group: string; roles: string[] };
 const I = { size: 20, stroke: 1.75 };
 const ICON: Record<string, React.ReactNode> = { Vendor: <IconBuildingStore {...I} />, 'Master data': <IconDatabaseImport {...I} />, Supplier: <IconBuildingStore {...I} />,
   Invoices: <IconFileInvoice {...I} />, Approvals: <IconCircleCheck {...I} />, Advances: <IconCash {...I} />, Intake: <IconInbox {...I} />,
-  Administration: <IconSettings {...I} />, Masters: <IconDatabase {...I} />, 'My account': <IconUserCircle {...I} /> };
+  Administration: <IconSettings {...I} />, Masters: <IconDatabase {...I} />, 'My account': <IconUserCircle {...I} />,
+  'Bank reconciliation': <IconBuildingBank {...I} />, Reports: <IconReportAnalytics {...I} />, Help: <IconHelp {...I} /> };
 const PICON: Record<string, React.ReactNode> = { home: <IconHome {...I} />, mywork: <IconListCheck {...I} /> };
-const SHORT: Record<string, string> = { Administration: 'Admin', 'My account': 'Account', 'Master data': 'Master data' };
+const SHORT: Record<string, string> = { Administration: 'Admin', 'My account': 'Account', 'Master data': 'Master data', 'Bank reconciliation': 'BRS' };
 const PAGES: Page[] = [
   { id: 'home', label: 'Home', group: '', roles: [] },
   { id: 'mywork', label: 'My work', group: '', roles: ['REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'ADMIN', 'INDEXER', 'DIRECT_TAX', 'CFO', 'AP_MANAGER', 'AVP_FINANCE', 'GST_TAX', 'AP_ADMIN'] },
@@ -84,17 +87,36 @@ const PAGES: Page[] = [
   { id: 'gstr2b', label: 'GSTR-2B match', group: 'Invoices', roles: ['GST_TAX', 'AP_FINANCE', 'AP_MANAGER', 'CFO'] },   // v47 (D19)
   { id: 'prov', label: 'Month-end provision', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'customs', label: 'Customs master', group: 'Invoices', roles: ['AP_FINANCE', 'AP_MANAGER', 'GST_TAX', 'ADMIN', 'AUDITOR'] },   // v48b (Decision Log 4.12)
-  { id: 'approvals', label: 'Waiting for approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN'] },
+  // v48f (tracker row 27): bank reconciliation - existing roles plus EXIM Team (5.29)
+  { id: 'brsst', label: 'Daily statements', group: 'Bank reconciliation', roles: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'] },
+  { id: 'brsq', label: 'Work queue', group: 'Bank reconciliation', roles: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'] },
+  { id: 'brsrules', label: 'Charge rules', group: 'Bank reconciliation', roles: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER', 'CFO'] },
+  { id: 'brsmonth', label: 'Monthly BRS', group: 'Bank reconciliation', roles: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'] },
+  { id: 'brsscroll', label: 'Drawback scrolls', group: 'Bank reconciliation', roles: ['EXIM_TEAM', 'AP_FINANCE'] },
+  // v48g: AR receipt automation (tracker rows 40 - 54) and bank guarantees (rows 14 / 15)
+  { id: 'arrc', label: 'Customer receipts', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO', 'AVP_FINANCE', 'AP_MANAGER'] },
+  { id: 'arded', label: 'Deductions to approve', group: 'AR receipts', roles: ['SALES_HOD', 'SUPPLY_CHAIN', 'AR_APPROVER', 'AR_HEAD'] },
+  { id: 'arreg', label: 'Deduction register', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO', 'AVP_FINANCE', 'AP_MANAGER'] },
+  { id: 'aradv', label: 'Advances on account', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO'] },
+  { id: 'arctl', label: 'Daily control', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO', 'AVP_FINANCE', 'AP_MANAGER'] },
+  { id: 'arreal', label: 'Export realisation', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'EXIM_TEAM', 'CFO'] },
+  { id: 'arstmt', label: 'Outstanding statements', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'] },
+  { id: 'bg', label: 'Bank guarantees', group: 'Invoices', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'AVP_FINANCE', 'AP_ADMIN'] },
+  { id: 'ageing', label: 'Current ageing', group: 'Reports', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'AVP_FINANCE', 'GST_TAX', 'DIRECT_TAX', 'EXIM_TEAM'] },   // v48f row 39
+  { id: 'approvals', label: 'Waiting for approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AR_APPROVER', 'AR_HEAD'] },
   { id: 'users', label: 'Users and roles', group: 'Administration', roles: ['ADMIN'] },
   // v48e (4.32): AP Admin changes Settings, My work SLAs, Work owners, Stores and QC contacts, cost centre HOD, OU and location master; others view them
-  ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN', 'AP_ADMIN'] : AP_ADMIN_MASTERS.includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER', 'AP_ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact', 'department_cost_centre'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
+  ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: AR_MASTERS.includes(m.entity) ? ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'] : m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN', 'AP_ADMIN'] : AP_ADMIN_MASTERS.includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER', 'AP_ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact', 'department_cost_centre'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
   { id: 'slas', label: 'My work SLAs', group: 'Masters', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AP_MANAGER'] },
+  { id: 'brsacct', label: 'Bank accounts (BRS)', group: 'Masters', roles: ['AP_ADMIN', 'AP_FINANCE', 'AP_MANAGER', 'EXIM_TEAM'] },
+  { id: 'brsown', label: 'BRS owners', group: 'Masters', roles: ['AP_ADMIN', 'AP_FINANCE', 'AP_MANAGER', 'EXIM_TEAM'] },
   { id: 'audit', label: 'Audit trail', group: 'Administration', roles: ['ADMIN'] },
   { id: 'oracle', label: 'Oracle connection', group: 'Administration', roles: ['ADMIN', 'AP_FINANCE'] },
   { id: 'recon', label: 'Portal ↔ Oracle reconciliation', group: 'Administration', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'ADMIN'] },   // v47 ITGC A5
   { id: 'apsetup', label: 'Approval set-up check', group: 'Administration', roles: ['ADMIN', 'AP_MANAGER', 'AP_FINANCE', 'CFO'] },   // v47g point 7
   { id: 'preload', label: 'Supplier pre-load', group: 'Administration', roles: ['ADMIN'] },   // v47g point 6
   { id: 'aisvc', label: 'AI reading service', group: 'Administration', roles: ['ADMIN'] },   // v46d: Admin only (Mitesh 30-Nov)
+  { id: 'help', label: 'User manuals', group: 'Help', roles: [] },   // v48f row 26: every signed-in user, staff and suppliers
   { id: 'account', label: 'Change password', group: 'My account', roles: [] },
   { id: 'colours', label: 'Portal colours', group: 'My account', roles: [] },   // v47 (3.47): moved from the top bar
   { id: 'about', label: 'About the portal', group: 'My account', roles: [] },   // v46f; v47: opens as a pop-up (3.47)
@@ -248,7 +270,7 @@ export function App() {
         return <div key={g}>
           {g && (folding
             ? <button className={`grp fold ${g === cur.group ? 'cur' : ''} ${open ? 'open' : ''}`} aria-expanded={open} onClick={() => toggle(g)}>
-                <span className="gico">{ICON[g] ?? '•'}</span>{g}{!open && n > 0 && <span className="tag PENDING" style={{ marginLeft: 'auto' }}>{n}</span>}<span className="chev">⌄</span></button>
+                <span className="gico">{ICON[g] ?? '•'}</span>{g}{!open && n > 0 && <span className="tag PENDING" style={{ marginLeft: 'auto' }}>{n}</span>}<span className="chev" aria-hidden>›</span></button>
             : <div className="grp"><span className="gico">{ICON[g] ?? '•'}</span>{g}</div>)}
           {(() => { const items = listed.filter(p => p.group === g).map(p => <button key={p.id} tabIndex={open ? 0 : -1} className={`nav ${p.id === cur.id ? 'on' : ''} ${g ? '' : 'top-item'}`} onClick={() => { go(p.id); if (!pinned) setOpenMenu(false); }}>
               <span>{!g && <span className="gico">{PICON[p.id] ?? ''}</span>}{p.label}</span>{(counts[p.id] ?? 0) > 0 && <span className="tag PENDING">{counts[p.id]}</span>}</button>);
@@ -263,6 +285,23 @@ export function App() {
       <OracleCopyBanner staff={me.userType === 'STAFF'} />
       {aboutOpen && <AboutModal a={about} onClose={() => setAboutOpen(false)} />}
       {cur.id === 'colours' && <Colours me={me} onChange={setTheme} />}
+      {cur.id === 'arrc' && <ArReceipts me={me} />}
+      {cur.id === 'arded' && <ArDeductions me={me} />}
+      {cur.id === 'arreg' && <ArRegister />}
+      {cur.id === 'aradv' && <ArAdvances me={me} />}
+      {cur.id === 'arctl' && <ArControl me={me} />}
+      {cur.id === 'arreal' && <ArRealisation />}
+      {cur.id === 'arstmt' && <ArStatements me={me} />}
+      {cur.id === 'bg' && <BankGuarantees me={me} />}
+      {cur.id === 'brsst' && <BrsStatements me={me} />}
+      {cur.id === 'brsq' && <BrsQueue me={me} />}
+      {cur.id === 'brsrules' && <BrsRules me={me} />}
+      {cur.id === 'brsmonth' && <BrsMonthly me={me} />}
+      {cur.id === 'brsscroll' && <BrsScrolls />}
+      {cur.id === 'brsacct' && <BrsAccounts me={me} />}
+      {cur.id === 'brsown' && <BrsOwners me={me} />}
+      {cur.id === 'ageing' && <AgeingReport />}
+      {cur.id === 'help' && <Help me={me} />}
       {cur.id === 'apsetup' && <ApprovalSetup />}
       {cur.id === 'preload' && <SupplierPreload meId={me.id} />}
       {cur.id === 'customs' && <CustomsMaster me={me} />}

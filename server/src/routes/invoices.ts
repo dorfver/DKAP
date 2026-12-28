@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { chargeAccount, lineChecks, versionIds } from '../lib/agreements.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { billBlock, blockText, splitByTds } from '../lib/v48f.js';
 import { pool, settingNum, tx, type Q } from '../db.js';
 import { customsForInvoice, customsSendGate } from '../lib/customs.js';
 import { audit } from '../lib/audit.js';
@@ -180,7 +181,8 @@ async function invoiceView(db: Q, id: number, forSupplier = false) {
     // v44 item 14: the supplier also sees the TDS Oracle deducted (shown with the payments)
     tdsApplied: i.oracle_invoice_id && ['IN_ORACLE', 'PAID', 'PART_PAID'].includes(i.status) ? await tdsApplied(Number(i.oracle_invoice_id)) : null, oracleGlDate: oraGl ?? i.gl_date ?? null,
     oracleStatus: i.oracle_status, oracleHolds: i.oracle_holds,
-    lines: lines.map(l => ({ lineNo: l.line_no, description: l.description, hsnSac: l.hsn_sac, qty: Number(l.qty), uom: l.uom, rate: Number(l.rate), taxable: Number(l.taxable),
+    otv: forSupplier ? undefined : i.otv ?? null, splitOf: i.split_of ? Number(i.split_of) : null, splitPart: i.split_part ?? null,   // v48f rows 9 / 33
+    lines: lines.map(l => ({ lineNo: l.line_no, tdsSection: forSupplier ? undefined : l.tds_section ?? null, description: l.description, hsnSac: l.hsn_sac, qty: Number(l.qty), uom: l.uom, rate: Number(l.rate), taxable: Number(l.taxable),
       gstType: l.gst_type, gstRate: Number(l.gst_rate), gstAmount: Number(l.gst_amount),
       poLineLocationId: l.po_line_location_id ? Number(l.po_line_location_id) : null, poLineNum: l.po_line_num ?? null, poShipmentNum: l.po_shipment_num ?? null,
       salesDocNo: l.sales_doc_no, salesDocType: l.sales_doc_type, importRef: l.import_ref, importRefType: l.import_ref_type, containerNo: l.container_no, consignmentNo: l.consignment_no, lrNo: l.lr_no, vehicleNo: l.vehicle_no,
@@ -766,7 +768,9 @@ export default async function invoiceRoutes(app: FastifyInstance) {
     const canAct = inv.status === 'PENDING_APPROVAL' && inv.kind !== 'LD' && !!inv.current_approver_id && await actsFor(me(req), Number(inv.current_approver_id));
     // v46d point B: AP opening a non-PO bill re-runs the routing check (the matrix may have been fixed since submission)
     if (inv.kind === 'NONPO' && hasRole(req.user, 'AP_FINANCE') && !req.user!.readOnly) { try { await recheckRouting(pool, Number(inv.id), me(req)); } catch (e) { req.log.warn(e, 'routing re-check failed'); } }
-    return { ...(await invoiceView(pool, Number(inv.id))), canAct };
+    // v48f (tracker row 8): a blocked supplier shows a red pop-up on the bill while it waits for approval, AP review or Oracle
+    const blocked = ['PENDING_APPROVAL', 'AP_REVIEW', 'ORACLE_ERROR', 'ROUTING_FIX'].includes(inv.status) ? await billBlock(pool, Number(inv.id)) : null;
+    return { ...(await invoiceView(pool, Number(inv.id))), canAct, blocked: blocked?.blocked ? blocked : null, reviewTeam: inv.review_team, dbk: inv.dbk ?? null };
   });
 
   // approvers (approval & GL matrix, level by level): approve / query to supplier / reject. AP Finance may query or reject in AP review.
@@ -805,6 +809,7 @@ export default async function invoiceRoutes(app: FastifyInstance) {
       if (path !== 'approve' && !p.data.note) return reply.code(400).send({ error: 'Write what the supplier should know' });
       const at = new Date().toISOString();
       if (path === 'approve') {
+        { const blk = await billBlock(pool, id); if (blk.blocked) return reply.code(400).send({ error: blockText(blk), blocked: blk }); }   // v48f row 8
         let chain: ChainStep[] = inv.approval_chain ?? [];
         let matrixId = inv.matrix_id;
         if (!matrixId && inv.matrix_options?.length) {                       // the first approver picks the type of expense
@@ -1133,6 +1138,21 @@ Please approve it in the AP Portal › Approvals › My approvals.`);   // v48d 
     return issues;
   }
 
+  // v48f (tracker row 33): AP marks each line with its TDS section when one invoice carries two sections (a few cases)
+  app.put('/api/invoices/:id/line-tds', { preHandler: requireUser('AP_FINANCE') }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const b = z.object({ lines: z.array(z.object({ lineNo: z.coerce.number().int(), section: z.string().trim().max(60).nullable() })).max(500) }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: 'Give the TDS section of each line' });
+    const inv = (await pool.query('SELECT status, case_id, org_id FROM invoice WHERE id=$1', [id])).rows[0];
+    if (!inv || inv.status !== 'AP_REVIEW') return reply.code(400).send({ error: 'TDS per line can be set in AP review only' });
+    const known = new Set((await pool.query(`SELECT DISTINCT tds_section FROM supplier_oracle_site WHERE case_id=$1 AND org_id=$2 AND tds_section IS NOT NULL AND vendor_site_id IS NOT NULL`, [inv.case_id, inv.org_id])).rows.map(r => r.tds_section));
+    const bad = b.data.lines.filter(l => l.section && !known.has(l.section));
+    if (bad.length) return reply.code(400).send({ error: `No Oracle site of the supplier in this unit carries ${[...new Set(bad.map(l => l.section))].join(', ')}: Master Data adds the site first` });
+    for (const l of b.data.lines) await pool.query(`UPDATE invoice_line SET tds_section=$3 WHERE invoice_id=$1 AND line_no=$2`, [id, l.lineNo, l.section || null]);
+    await audit(pool, { actorId: me(req), action: 'INVOICE_LINE_TDS', entity: 'invoice', entityKey: String(id), newValue: b.data.lines, ip: req.ip });
+    return invoiceView(pool, id);
+  });
+
   app.post('/api/invoices/:id/send', { preHandler: requireUser('AP_FINANCE') }, async (req, reply) => {
     const id = Number((req.params as any).id);
     const inv = (await pool.query('SELECT * FROM invoice WHERE id=$1', [id])).rows[0];
@@ -1140,12 +1160,13 @@ Please approve it in the AP Portal › Approvals › My approvals.`);   // v48d 
     // v46e point 18: "Send now" (urgent) for a bill that waits for the next batch
     const now = !!(req.body as any)?.now;
     if (now && inv.status === 'POSTING' && inv.oracle_step === 'QUEUED') {
-      await pool.query(`UPDATE invoice SET oracle_step='LOAD', updated_at=now() WHERE id=$1`, [id]);
+      if (!(await pool.query(`UPDATE invoice SET oracle_step='LOAD', updated_at=now() WHERE id=$1 AND status='POSTING' AND oracle_step='QUEUED' RETURNING id`, [id])).rowCount) return invoiceView(pool, id);   // v48f row 32
       await audit(pool, { actorId: me(req), action: 'INVOICE_SENT_NOW', entity: 'invoice', entityKey: String(id), ip: req.ip });
       await advanceInvoice(id).catch(() => null);
       return invoiceView(pool, id);
     }
     if (inv.status !== 'AP_REVIEW') return reply.code(400).send({ error: 'Only an invoice in AP review can be sent' });
+    { const blk = await billBlock(pool, id); if (blk.blocked) return reply.code(400).send({ error: blockText(blk), blocked: blk }); }   // v48f row 8
     if ((inv.approval_chain ?? []).some((c: ChainStep) => c.status === 'APPROVED' && Number(c.by) === me(req))) return reply.code(403).send({ error: 'You approved this invoice; another AP Finance user sends it to Oracle' });
     // import of services: RCM IGST when the supplier's Oracle site is flagged for it (decision 10n, V30; for Tax team review)
     if (inv.is_import && !inv.reverse_charge && inv.vendor_site_id) {
@@ -1174,12 +1195,17 @@ Please approve it in the AP Portal › Approvals › My approvals.`);   // v48d 
     }
     const issues = await readiness(pool, { ...inv, reviewed_by: me(req) });
     if (issues.length) return reply.code(400).send({ error: `Not ready for Oracle: ${issues.join('; ')}` });
+    // v48f (tracker row 33): lines with two TDS sections -> one Oracle invoice per section (-A / -B) on the site carrying it
+    const split = await tx(db => splitByTds(db, id, me(req)));
+    if (split.error) return reply.code(400).send({ error: split.error });
     // v46e point 18: bills wait for the next batch of their OU; "Send now", advances and batches switched off go at once
     const queue = !now && inv.kind !== 'ADVANCE' && (await batchCfg(pool)).enabled;
-    await pool.query(`UPDATE invoice SET status='POSTING', oracle_step=$3, oracle_req=NULL, batch_id=NULL, queued_at=CASE WHEN $3='QUEUED' THEN now() END,
-                        reviewed_by=$2, reviewed_at=now(), gl_date=COALESCE(gl_date, CURRENT_DATE), updated_at=now() WHERE id=$1`, [id, me(req), queue ? 'QUEUED' : 'LOAD']);
-    await audit(pool, { actorId: me(req), action: 'INVOICE_SENT_TO_ORACLE', entity: 'invoice', entityKey: String(id), newValue: { batch: queue }, ip: req.ip });
-    if (!queue) await advanceInvoice(id).catch(() => null);       // first step now; the clock does the rest
+    for (const sid of split.ids) {
+      await pool.query(`UPDATE invoice SET status='POSTING', oracle_step=$3, oracle_req=NULL, batch_id=NULL, queued_at=CASE WHEN $3='QUEUED' THEN now() END,
+                          reviewed_by=$2, reviewed_at=now(), gl_date=COALESCE(gl_date, CURRENT_DATE), updated_at=now() WHERE id=$1`, [sid, me(req), queue ? 'QUEUED' : 'LOAD']);
+      await audit(pool, { actorId: me(req), action: 'INVOICE_SENT_TO_ORACLE', entity: 'invoice', entityKey: String(sid), newValue: { batch: queue, splitOf: split.ids.length > 1 ? id : undefined }, ip: req.ip });
+      if (!queue) await advanceInvoice(sid).catch(() => null);       // first step now; the clock does the rest
+    }
     return invoiceView(pool, id);
   });
 

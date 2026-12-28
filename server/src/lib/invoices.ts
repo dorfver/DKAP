@@ -12,7 +12,7 @@ import { audit } from './audit.js';
 import { sendMail } from './mail.js';
 import { billTable } from './mailText.js';
 import { oracle, oracleConfigured, type OracleSource } from './oracle.js';
-import { GSTIN_RE, STATES, gstinCheckDigit, type Check } from './kyc.js';
+import { GSTIN_RE, STATES, gstinCheckDigit, decrypt, type Check } from './kyc.js';
 import { matchesLcm, refChecks } from './dkRefs.js';
 import { inForceOn, lineChecks, versionIds } from './agreements.js';
 import { normDocNum } from './gstr2b.js';
@@ -323,6 +323,12 @@ export async function invoiceChecks(db: Q, caseId: number, d: InvDraft, selfId?:
                                   WHERE upper(il.lr_no)=upper($1) AND i.status NOT IN ('REJECTED','CANCELLED') AND i.id IS DISTINCT FROM $2 LIMIT 1`, [l.lrNo.trim(), selfId ?? null])).rows[0];
       if (x) add('Duplicates', `Line ${l.lineNo} LR number`, 'WARN', `LR ${l.lrNo} is already on ${x.portal_ref} (${x.invoice_num})`);
     }
+    // v48f (tracker row 34, Mitesh 22-Dec 19:43 "add - container number warning"): a container already on another bill
+    for (const cn of String((l as any).containerNo ?? '').toUpperCase().match(/[A-Z]{4}\d{7}/g) ?? []) {
+      const x = (await db.query(`SELECT i.portal_ref, i.invoice_num, c.legal_name FROM invoice_line il JOIN invoice i ON i.id=il.invoice_id JOIN supplier_case c ON c.id=i.case_id
+                                  WHERE upper(il.container_no) LIKE '%' || $1 || '%' AND i.status NOT IN ('REJECTED','CANCELLED') AND i.id IS DISTINCT FROM $2 LIMIT 1`, [cn, selfId ?? null])).rows[0];
+      if (x) add('Duplicates', `Line ${l.lineNo} container ${cn}`, 'WARN', `Container ${cn} is already on ${x.portal_ref} (${x.invoice_num}, ${x.legal_name}): billed twice?`);
+    }
     if (l.period && !/^\d{4}-\d{2}$/.test(l.period)) add('Lines', `Line ${l.lineNo} period`, 'FAIL', 'Period as YYYY-MM');
   }
   // a correction keeps the date the document first reached the portal (D12)
@@ -384,10 +390,15 @@ export async function invoiceChecks(db: Q, caseId: number, d: InvDraft, selfId?:
         if (need('EMPLOYEE') && !l.employeeCode?.trim() && !l.travellerName?.trim()) add('Lines', `Line ${l.lineNo} traveller`, 'WARN', 'Travel: add the Dorf Ketal employee code or the traveller / guest name');
       }
     }
+    // v48f (tracker row 28): LR / POD pages inside the invoice file itself (the AI reading lists the other documents of the file)
+    const inFile: { type: string; page: number | null }[] = d.readingId
+      ? ((await db.query(`SELECT result->'other_documents' AS o FROM doc_reading WHERE id=$1`, [d.readingId])).rows[0]?.o ?? []).filter((x: any) => x?.type) : [];
     if (accts.length === 1) for (const r of await requiredDocs(db, accts[0])) {
       const has = (d.docNames ?? []).includes(r.document); const onInv = (d.docsOnInvoice ?? []).includes(r.document);
-      add('Documents', r.document, has || onInv ? 'PASS' : r.level === 'M' ? 'FAIL' : 'WARN', has ? 'Attached' : onInv ? 'Shown on the invoice itself (ticked)'
-        : `${r.level === 'M' ? 'Required' : 'Expected'} for ${r.group}: attach it as a supporting document, or tick "Shown on the invoice itself"`);
+      const found = !has && !onInv ? inFile.find(x => docMatches(r.document, ({ LR: 'LR lorry receipt', POD: 'POD proof of delivery', EWAY: 'e-way bill', DC: 'delivery challan', PO: 'purchase order' } as Record<string, string>)[String(x.type).toUpperCase()] ?? String(x.type))) : null;
+      add('Documents', r.document, has || onInv || found ? 'PASS' : r.level === 'M' ? 'FAIL' : 'WARN', has ? 'Attached' : onInv ? 'Shown on the invoice itself (ticked)'
+        : found ? `Found${found.page ? ` on page ${found.page}` : ''} of the invoice file`
+        : `${r.level === 'M' ? 'Required' : 'Expected'} for ${r.group}: attach it as a supporting document, or – when it is in the same PDF as the invoice – tick "Shown on the invoice itself"`);
     }
   }
   // v47e: 5 s on the live checks; v47i (3.78 point 3): 20 s at Submit, the rest finishes in the background (opts.lateRefs)
@@ -456,6 +467,9 @@ export async function invoicePayload(db: Q, inv: any) {
     currency: 'INR', amount: sign * Number(inv.invoice_total), description: `${inv.portal_ref} ${inv.description ?? ''}`.trim().slice(0, 240),
     paymentMethod: pm, origInvoiceNum: sign < 0 ? inv.orig_invoice_num ?? null : null, origInvoiceDate: sign < 0 ? d(inv.orig_invoice_date) : null,
     lines: out, ...await peopleRefs(db, inv),
+    // v48f (tracker row 9): one-time vendor - header DFF "One Time Supplier" ATTRIBUTE10 account, 11 payee, 13 IFSC (package v4.0)
+    ...(inv.otv ? { paymentMethod: inv.otv.method ?? pm, dff: { context: 'One Time Supplier', attribute10: inv.otv_acct_enc ? decrypt(String(inv.otv_acct_enc)) : null,
+      attribute11: String(inv.otv.payeeName ?? '').slice(0, 150), attribute13: inv.otv.ifsc ?? null } } : {}),
   };
 }
 
@@ -513,6 +527,8 @@ export async function advanceInvoice(id: number): Promise<string> {
     // v46e point 18: a bill waiting for the next batch, or imported in a batch and waiting for the batch validation
     if (step === 'QUEUED' || step === 'IN_BATCH' || step === 'BATCH_VALIDATE') return 'POSTING';
     if (step === 'LOAD') {
+      // v48f (tracker row 32): one load per bill - claim the step first, so "Send now" and the scheduler never both load it
+      if (!(await pool.query(`UPDATE invoice SET oracle_step='LOADING', updated_at=now() WHERE id=$1 AND status='POSTING' AND COALESCE(oracle_step,'LOAD')='LOAD' RETURNING id`, [id])).rowCount) return 'POSTING';
       const p = await invoicePayload(pool, inv);
       const r = await call(ora, 'load_invoice', { portal_ref: oraKey(inv), payload: JSON.stringify(p) }, ['request_id', 'status', 'message']);
       await log(pool, id, step, 'OK', r.message, Number(r.request_id));
@@ -527,7 +543,12 @@ export async function advanceInvoice(id: number): Promise<string> {
       if (step === 'WAIT_IMPORT') {
         if (res.interfaceStatus !== 'PROCESSED' || !res.invoiceId) {
           const why = (res.rejections ?? []).map(x => `${x.level === 'LINE' ? `line ${x.line}: ` : ''}${x.code}`).join(', ');
-          throw fail(`Payables import: ${res.interfaceStatus ?? 'no row'}${why ? ` (${why})` : ''}`);
+          // v48f (tracker row 32): a DUPLICATE rejection beside a PROCESSED row of the same bill means the bill was created by its
+          // first interface row: link it and go on to validation instead of stopping
+          const dupOf = /DUPLICATE INVOICE NUMBER/i.test(why) ? await createdTwin(ora, inv) : null;
+          if (!dupOf) throw fail(`Payables import: ${res.interfaceStatus ?? 'no row'}${why ? ` (${why})` : ''}`);
+          res.invoiceId = dupOf.invoiceId; res.invoiceNum = dupOf.invoiceNum;
+          await log(pool, id, step, 'WARN', `Second interface row rejected as a duplicate; the bill's first row had created invoice ${dupOf.invoiceNum} (id ${dupOf.invoiceId}) – linked`, Number(inv.oracle_req));
         }
         await pool.query('UPDATE invoice SET oracle_invoice_id=$2 WHERE id=$1', [id, res.invoiceId]);
         await log(pool, id, step, 'OK', `Invoice ${res.invoiceNum} created in Oracle`, Number(inv.oracle_req));
@@ -549,6 +570,35 @@ export async function advanceInvoice(id: number): Promise<string> {
   } catch (e) {
     return oracleFail(inv, step, (e as Error).message);
   }
+}
+
+/** v48f (tracker row 32): the Oracle invoice the bill's own earlier interface row created (same OU, supplier site and invoice
+ *  number, created from the portal's interface source, not cancelled), or null. */
+export async function createdTwin(ora: OracleSource, inv: any): Promise<{ invoiceId: number; invoiceNum: string } | null> {
+  try {
+    const rows = await ora.select(`SELECT invoice_id, invoice_num, source FROM apps.xxdk_ap_portal_inv_v
+                                    WHERE org_id = :o AND vendor_site_id = :s AND UPPER(invoice_num) = UPPER(:n) AND cancelled_date IS NULL`,
+      { o: Number(inv.org_id), s: Number(inv.vendor_site_id), n: String(inv.oracle_invoice_num ?? inv.invoice_num) });
+    const mine = rows.filter(r => /PORTAL|DK_AP|XXDK/i.test(String(r.source ?? '')));
+    return mine.length === 1 ? { invoiceId: Number(mine[0].invoice_id), invoiceNum: String(mine[0].invoice_num) } : null;
+  } catch { return null; }
+}
+
+/** v48f (tracker row 32), once after install and then hourly: bills stopped by a DUPLICATE rejection whose first interface row
+ *  created the Oracle invoice are linked to it and go on to validation (e.g. WT112650606, voucher 1027076205). */
+export async function relinkDuplicates(): Promise<number> {
+  if (!oracleConfigured()) return 0;
+  const ora = await oracle(); let n = 0;
+  for (const inv of (await pool.query(`SELECT i.* FROM invoice i WHERE i.status='ORACLE_ERROR' AND i.oracle_invoice_id IS NULL
+                                        AND i.oracle_log::text ~* 'DUPLICATE INVOICE NUMBER'`)).rows) {
+    const t = await createdTwin(ora, inv);
+    if (!t) continue;
+    await pool.query(`UPDATE invoice SET oracle_invoice_id=$2, status='POSTING', oracle_step='VALIDATE', oracle_req=NULL, updated_at=now() WHERE id=$1`, [inv.id, t.invoiceId]);
+    await log(pool, Number(inv.id), 'WAIT_IMPORT', 'WARN', `Linked to invoice ${t.invoiceNum} (id ${t.invoiceId}) that the bill's first interface row created; the second row was the duplicate (v48f)`);
+    await audit(pool, { actorId: null, action: 'INVOICE_DUPLICATE_LINKED', entity: 'invoice', entityKey: String(inv.id), newValue: t });
+    n++;
+  }
+  return n;
 }
 
 async function oracleFail(inv: any, step: string, msg: string) {
@@ -627,6 +677,8 @@ export async function batchTick(force = false): Promise<{ batches: number; bills
     for (const id of ids) {
       const inv = (await pool.query('SELECT * FROM invoice WHERE id=$1', [id])).rows[0];
       if (!inv || inv.status !== 'POSTING' || inv.oracle_step !== 'QUEUED') continue;
+      // v48f (tracker row 32): claim the bill for this batch, so a "Send now" at the same moment cannot load it a second time
+      if (!(await pool.query(`UPDATE invoice SET oracle_step='LOADING', updated_at=now() WHERE id=$1 AND status='POSTING' AND oracle_step='QUEUED' RETURNING id`, [id])).rowCount) continue;
       try {
         const p = await invoicePayload(pool, inv);
         const r = await call(ora, 'load_invoice', { portal_ref: oraKey(inv), payload: JSON.stringify(p), batch_group: b.group_id, submit_import: 'N' }, ['request_id', 'status', 'message']);

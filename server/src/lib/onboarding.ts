@@ -82,13 +82,17 @@ export function stepErrors(step: number, d: Reg, gst: GstRow[], F: Fields, docs:
       if (g.pin && !imp(d) && !PIN_RE.test(g.pin)) e[p + 'pin'] = 'PIN code is 6 digits';
       // v46g point 6: suppliers outside India - state / province, postal code per country, address line 1 not the country
       if (imp(d)) for (const [k, m] of Object.entries(foreignAddressErrors(d.country, g))) e[p + k] = m;
+      // v48f (tracker row 7): one GSTIN may have several supply addresses; the certificate is uploaded once for the GSTIN
+      const sameGstinDoc = !!g.gstin && gst.some(o => o !== g && o.id && String(o.gstin ?? '').toUpperCase() === String(g.gstin).toUpperCase() && doc('GST', o.id));
       if (g.id && !g.oracleKnown) {
-        if (['Registered', 'Composite', 'SEZ'].includes(g.regType) && !doc('GST', g.id)) e[p + 'doc'] = 'Upload the GST registration certificate';
+        if (['Registered', 'Composite', 'SEZ'].includes(g.regType) && !doc('GST', g.id) && !sameGstinDoc) e[p + 'doc'] = 'Upload the GST registration certificate';
         if (g.regType === 'Unregistered' && !doc('GST_DECL', g.id)) e[p + 'doc'] = 'Upload the GST non-registration declaration';
       } else if (!g.oracleKnown && g.regType !== 'Importer') e[p + 'doc'] = 'Upload the GST certificate or declaration';
     });
-    const gs = gst.filter(g => g.gstin).map(g => String(g.gstin).toUpperCase());
-    if (new Set(gs).size !== gs.length) e.gst = 'The same GSTIN is entered twice';
+    // v48f (tracker row 7): the same GSTIN may come again with another supply address (each address = its own Oracle site);
+    // the same GSTIN with the same address is a duplicate
+    const ga = gst.filter(g => g.gstin).map(g => `${String(g.gstin).toUpperCase()}|${String(g.addressLine1 ?? '').trim().toUpperCase().replace(/\s+/g, ' ')}|${String(g.pin ?? '').trim()}`);
+    if (new Set(ga).size !== ga.length) e.gst = 'The same GSTIN is entered twice with the same address: add a different supply address, or remove the extra row';
   }
   if (step === 3 && !imp(d)) {   // MSME (MSMED Act) applies to Indian enterprises only (item 3)
     need('msme', 'Registered under MSMED Act');
@@ -274,7 +278,13 @@ export async function oracleDuplicates(k: any, pan: string, gstins: string[], ac
 
 const TDS_TYPE = (d: Reg) => d.domestic === 'Import' ? 'Foreign' : !d.pan ? 'No PAN' : CONSTITUTIONS[d.constitution]?.tds ?? 'Other Persons';
 export const tdsTypeOf = TDS_TYPE;
-export const termDays = (name?: string | null) => !name ? null : /immediate/i.test(name) ? 0 : Number((/(\d+)\s*days?/i.exec(name) ?? [])[1] ?? NaN);
+// v48f (tracker row 6, Decision Log 4.55): 100% advance terms are paid before supply, so they are within the MSME 45 days
+// (Sec 43B(h); Tax team to confirm). Terms that are an advance plus a balance count the balance's days ("20% advance, 80% 30 days" = 30).
+export const termDays = (name?: string | null) => {
+  if (!name) return null;
+  if (/immediate/i.test(name) || /100\s*%\s*(adv|advance)|^\s*(full\s+)?advance\b|against\s+(pi|proforma)/i.test(name)) return 0;
+  return Number((/(\d+)\s*days?/i.exec(name) ?? [])[1] ?? NaN);
+};
 
 /** Masked form as Finance / Master Data see it. */
 export function maskedForm(f: NonNullable<Awaited<ReturnType<typeof loadForm>>>) {

@@ -38,6 +38,9 @@ const SOD_WARN: [string, string, string][] = [
   // v48e (4.32, Mitesh 15-Dec 13:14 "1b waring for Segregation of duties"): AP Admin sets the rules the others work by
   ['AP_ADMIN', 'AP_FINANCE', 'the same person could change a rule (setting, owner, contact) and then work bills under it'],
   ['AP_ADMIN', 'APPROVER', 'the same person could change a rule (SLA, HOD, owner) and approve bills under it'],
+  // v48g (AR design note, roles and SoD): the person who prepares a receipt never approves it - the portal stops it on each receipt
+  ['AR_TEAM', 'AR_APPROVER', 'the same person could prepare a customer receipt and approve receipts (the portal still stops it on each receipt)'],
+  ['AR_TEAM', 'AR_HEAD', 'the same person could prepare a customer receipt and approve receipts above the limit (the portal still stops it on each receipt)'],
 ];
 const ADMIN_CONFLICTS = () => config.adminWithFinance ? ['APPROVER', 'MASTER_DATA'] : ['AP_FINANCE', 'APPROVER', 'MASTER_DATA'];
 

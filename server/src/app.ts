@@ -27,6 +27,11 @@ import poRoutes from './routes/po.js';
 import v47Routes from './routes/v47.js';
 import v47gRoutes from './routes/v47g.js';
 import customsRoutes from './routes/customs.js';
+import otvRoutes from './routes/otv.js';
+import v48fRoutes from './routes/v48f.js';
+import brsRoutes from './routes/brs.js';
+import arRoutes from './routes/ar.js';
+import bgRoutes from './routes/bg.js';
 import { loadCvr } from './lib/gl.js';
 
 export async function buildApp(opts: { logger?: boolean } = {}) {
@@ -85,6 +90,11 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   await app.register(v47Routes);   // v47
   await app.register(v47gRoutes);  // v47g
   await app.register(customsRoutes);  // v48b customs master (Decision Log 4.12)
+  await app.register(otvRoutes);      // v48f one-time vendor (tracker row 9)
+  await app.register(v48fRoutes);     // v48f help, ageing report, PO extras
+  await app.register(brsRoutes);      // v48f bank reconciliation (tracker row 27)
+  await app.register(arRoutes);       // v48g AR receipt automation (tracker rows 40 - 54)
+  await app.register(bgRoutes);       // v48g bank guarantees (tracker rows 14 / 15)
 
   const web = resolve(config.webDir);
   if (existsSync(web)) {

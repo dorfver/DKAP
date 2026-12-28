@@ -5,6 +5,7 @@
 // or to "Not an invoice" when it carries no usable attachment. A mail is never read twice (mail_intake, unique message id).
 // The Dorf Ketal unit is not taken from the mailbox: the reader finds it from the DK GSTIN, else the bill-to address; when
 // that is not sure, the Indexer picks it (both values shown).
+import { OTV_WORDS } from './otv.js';
 import { createHash } from 'node:crypto';
 import type { Q } from '../db.js';
 import { config } from '../config.js';
@@ -103,7 +104,7 @@ export async function intakeRun(db: Q, fetchImpl?: Fetch): Promise<{ mails: numb
   let mails = 0, items = 0, skipped = 0, customs = 0, replies = 0;
   try {
     const g = graph(f, await token(f));
-    const list = await g(`/mailFolders/inbox/messages?$top=${cfg.maxPerRun}&$orderby=receivedDateTime asc&$select=id,internetMessageId,subject,from,receivedDateTime,hasAttachments,internetMessageHeaders`);
+    const list = await g(`/mailFolders/inbox/messages?$top=${cfg.maxPerRun}&$orderby=receivedDateTime asc&$select=id,internetMessageId,subject,from,receivedDateTime,hasAttachments,internetMessageHeaders,body`);
     const maxMb = Number((await db.query(`SELECT value FROM setting WHERE key='supplier_doc_max_mb'`)).rows[0]?.value ?? 20) || 20;
     let processed: string | null = null, notInv: string | null = null, customsFolder: string | null = null, repliesFolder: string | null = null;
     let ccfg: Awaited<ReturnType<typeof customsCfg>> | undefined;
@@ -152,14 +153,22 @@ export async function intakeRun(db: Q, fetchImpl?: Fetch): Promise<{ mails: numb
       const intake = Number((await db.query(`INSERT INTO mail_intake(mailbox, message_id, received_at, mail_from, subject, attachments, items, status) VALUES ($1,$2,$3,$4,$5,$6,0,$7) RETURNING id`,
         [config.graph.mailbox, key, m.receivedDateTime ?? null, from, String(m.subject ?? '').slice(0, 300), raw, atts.length ? 'DONE' : 'NOT_INVOICE'])).rows[0].id);
       let made = 0;
+      // v48f (tracker row 9): "One Time Vendor" in the mail body marks the item(s); the mail text is kept for the approval in the chain.
+      // A one-time request without an attachment becomes one item with the mail text as its document.
+      const bodyText = htmlToText(String(m.body?.content ?? '')).slice(0, 100_000);
+      const otv = OTV_WORDS.test(bodyText) || OTV_WORDS.test(String(m.subject ?? ''));
+      if (otv && !atts.length) atts = [{ name: `Mail ${String(m.subject ?? '').replace(/[^\w .-]+/g, '').slice(0, 60) || 'request'}.txt`, mime: 'text/plain',
+        bytes: Buffer.from(`From: ${from ?? ''}\nSubject: ${m.subject ?? ''}\nReceived: ${m.receivedDateTime ?? ''}\n\n${bodyText}`, 'utf8') }];
       for (const a of atts) {
         const sha = createHash('sha256').update(a.bytes).digest('hex');
         // the same file already in the queue (sent twice, or also uploaded): not queued again
         if ((await db.query(`SELECT 1 FROM index_item i JOIN doc_reading r ON r.id=i.reading_id WHERE r.sha256=$1 AND i.status <> 'REJECTED' LIMIT 1`, [sha])).rowCount) continue;
         const rid = Number((await db.query(`INSERT INTO doc_reading(purpose, owner_id, file_name, mime, size_bytes, sha256, content) VALUES ('INVOICE',NULL,$1,$2,$3,$4,$5) RETURNING id`,
           [a.name, a.mime, a.bytes.length, sha, a.bytes])).rows[0].id);
-        await db.query(`INSERT INTO index_item(ref, reading_id, source, mail_from, mail_subject, mail_box, org_id, created_by, intake_id)
-                        VALUES ((SELECT next_ref('EM')),$1,'EMAIL',$2,$3,$4,NULL,NULL,$5)`, [rid, from, String(m.subject ?? '').slice(0, 300), config.graph.mailbox, intake]);
+        await db.query(`INSERT INTO index_item(ref, reading_id, source, mail_from, mail_subject, mail_box, org_id, created_by, intake_id, otv, otv_by, mail_body)
+                        VALUES ((SELECT next_ref('EM')),$1,'EMAIL',$2,$3,$4,NULL,NULL,$5,$6,$7,$8)`, [rid, from, String(m.subject ?? '').slice(0, 300), config.graph.mailbox, intake,
+          otv, otv ? 'MAIL' : null, otv ? bodyText : null]);
+        if (a.mime === 'text/plain') await db.query(`UPDATE doc_reading SET status='DONE', result='{}'::jsonb WHERE id=$1`, [rid]);   // nothing to read: the Indexer types it
         made++;
       }
       await db.query(`UPDATE mail_intake SET items=$2 WHERE id=$1`, [intake, made]);
@@ -188,4 +197,11 @@ export async function intakeStatus(db: Q) {
     // v48c (4.16): the same app and secret send the portal's e-mail
     sending: { configured: !!(config.graph.tenantId && config.graph.clientId && config.graph.clientSecret && config.mail.from), from: config.mail.from || null, logOnly: config.logMailInsteadOfSend },
     portalRepliesFolder: cfg.portalRepliesFolder };
+}
+
+/** Plain text of an HTML mail body (line breaks kept), for the one-time vendor approval in the chain. */
+export function htmlToText(h: string): string {
+  if (!/<[a-z][\s\S]*>/i.test(h)) return h;
+  return h.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '').replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\n{3,}/g, '\n\n').trim();
 }

@@ -28,7 +28,10 @@ export function MyWork({ me, go, openBill }: { me: Me; go: (id: string) => void;
     api<Sum>('/api/work/summary').then(setSum).catch(() => {});
   };
   useEffect(load, [scope]);
-  const open = (w: W) => w.entity === 'invoice' ? openBill(w.entityId) : w.entity === 'msme_task' ? setScope('msme') : PAGE_OF[w.entity] && go(PAGE_OF[w.entity]);
+  // v48f (tracker row 18): a PO copy item opens the PO page whatever the PO's status (also "Requires reapproval")
+  const open = (w: W) => w.entity === 'invoice' ? openBill(w.entityId) : w.entity === 'msme_task' ? setScope('msme')
+    : w.entity === 'po_copy' ? (() => { try { sessionStorage.setItem('dkap.po.openCopy', String(w.entityId)); } catch { /* private mode */ } go('polook'); })()
+    : w.entity === 'brs_queue' ? go('brsq') : w.entity === 'agreement' ? go('agr') : PAGE_OF[w.entity] && go(PAGE_OF[w.entity]);
   const shown = (rows ?? []).filter(w => !type || w.type === type);
 
   const cols: Col<W>[] = [

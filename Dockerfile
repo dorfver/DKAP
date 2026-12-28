@@ -65,6 +65,8 @@ COPY --from=server /src/server/node_modules ./node_modules
 COPY --from=server /src/server/dist ./dist
 COPY --from=server /src/server/package.json ./
 COPY server/db ./db
+# v48f (tracker row 26): user manuals shipped with the release, loaded into the Help page once
+COPY server/help ./help
 COPY --from=web /src/web/dist ./web
 # v46f: portal version (release.json) and the build time shown at the bottom right of every page
 COPY release.json ./release.json

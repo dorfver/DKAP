@@ -473,7 +473,7 @@ export function SubmitInvoice({ edit, done, preset, onDiscard, onBack, via, save
           {!via && !edit && !poMode && <button className="btn ghost" disabled={busy} onClick={() => dr.save(`${d.invoiceNum || 'No invoice number yet'}${file ? ` · ${file.fileName}` : ''}`, { d, file: file?.fileName ?? null },
             file ? (file.readingId ? { readingId: file.readingId } : { file: { fileName: file.fileName, mime: file.mime, base64: file.base64 } }) : undefined)}>Save</button>}
           {poMode && (!edit || edit.status === 'DRAFT') && <button className="btn ghost" disabled={busy || (fails > 0 && !grnOnly && !poRev)} onClick={() => submit('DRAFT')}>Save as draft</button>}
-          <button className="btn primary" disabled={busy || fails > 0} onClick={() => submit()}>{busy ? (busySec >= 4 ? `Submitting… checking in Oracle (${busySec} s)` : 'Submitting…') : edit && edit.status !== 'DRAFT' ? 'Submit again' : 'Submit invoice'}</button></span></div></div>
+          <button className="btn primary" disabled={busy || fails > 0} onClick={() => submit()}>{busy ? (busySec >= 4 ? `Submitting… (${busySec} s)` : 'Submitting…') : edit && edit.status !== 'DRAFT' ? 'Submit again' : 'Submit invoice'}</button></span></div></div>
         {(poRev || grnOnly) && <div className="note warn small">{poRev ? 'PO is currently under revision and approval. Save your invoice now; you can submit it once the updated PO is confirmed (we will e-mail you).' : 'A line has no GRN yet: save it as a draft. The portal e-mails you when the GRN is created.'}</div>}
         {via ? itemNote && <div className="small">{itemNote}</div> : dr.note && <div className="small">{dr.note}</div>}
         {!via && mineSaved.length > 0 && <DraftList d={{ ...dr, list: mineSaved }} what="invoice" onOpen={x => setD(x.d)} />}
@@ -673,6 +673,10 @@ export function SrcMark({ v, k }: { v: any; k: string }) {
 function BillHead({ v, internal }: { v: any; internal?: boolean }) {
   const fact = (k: string, val: React.ReactNode, sub?: React.ReactNode, src?: string) => <div><dt>{k}{internal && src && <SrcMark v={v} k={src} />}</dt><dd>{val}</dd>{sub && <div className="hint small">{sub}</div>}</div>;
   return <div className="card" style={{ marginTop: 10 }}>
+    {/* v48f (tracker row 8): blocked supplier - red pop-up naming the reason; the action is stopped */}
+    {v.blocked && <div className="block-pop" role="alert"><b>Supplier blocked</b> – {v.blocked.reasons.join('; ')}. Approval, AP review and sending to Oracle are stopped until the block is lifted.</div>}
+    {v.reviewTeam === 'EXIM' && <div className="note info">Duty drawback claimed by Dorf Ketal (Bill of Export {v.dbk?.billOfExport ?? '—'}, scheme {v.dbk?.scheme ?? '—'}): <b>pay from foreign currency inward</b> – reviewed by the EXIM Team instead of AP.</div>}
+    {v.otv && <div className="note info">One-time vendor payment to <b>{v.otv.payeeName}</b>{v.otv.online ? ' (online payment)' : ` · account XXXX${v.otv.last4 ?? ''} · IFSC ${v.otv.ifsc ?? ''}`} · approval in the mail: {v.otv.approval?.email} “{v.otv.approval?.words}”</div>}
     <div className="prow between"><h1 style={{ margin: 0 }}>{v.docType === 'Tax Invoice' ? 'Bill' : v.docType} #{v.invoiceNum} <St s={v.status} label={v.statusLabel} /></h1>
       <Flow s={v.status} po={v.kind === 'PO'} paid={v.kind === 'PO' && v.oracle?.paymentStatus === 'Y'} /></div>
     <dl className="kv kv2" style={{ marginTop: 10 }}>

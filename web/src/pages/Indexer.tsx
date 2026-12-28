@@ -127,10 +127,13 @@ function IndexerWork({ id, go, back }: { id: number; go: (id: number) => void; b
     <div className="prow" style={{ gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
       <button className="btn ghost danger" disabled={busy || !note.trim()} onClick={() => run(() => api(`/api/indexer/items/${v.id}/reject`, { note }), 'Rejected', true)}>Not an invoice / reject</button>
       <button className="btn ghost" disabled={busy} onClick={() => run(() => api(`/api/indexer/items/${v.id}/skip`, {}), 'Skipped for 4 hours', true)}>Skip for now</button>
+      <button className="btn ghost" disabled={busy} onClick={() => run(() => api(`/api/indexer/items/${v.id}/otv`, { otv: !v.otv }), v.otv ? 'No longer a one-time vendor payment' : 'Marked as a one-time vendor payment')}>{v.otv ? 'Not a one-time vendor payment' : 'One-time vendor payment'}</button>
       {v.status === 'TO_INDEX' && <button className="btn ghost" disabled={busy} title="Reads the file once more (PDF text, AI, QR). The supplier link and anything saved on this item stay."
         onClick={() => run(() => api(`/api/indexer/items/${v.id}/reread`, {}), 'Being read again – it is back in the queue in a minute or two', true)}>Read again</button>}</div></div>;
   // v46j (3.44 points 3, 5): a linked supplier opens the same invoice screen as Submit invoice (Dorf Ketal view): header, lines,
   // references, checks and the CONFIRM tick, with the invoice file beside it
+  // v48f (tracker row 9): one-time vendor request - marked from the mail ("One Time Vendor") or by the Indexer; its own form
+  if (editable && v.otv) return <>{head}{msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}<OtvForm id={v.id} done={() => { if (nxt) go(nxt); else back(); }} />{actions}</>;
   if (editable && v.caseId) return <>
     {head}{msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     {supplier}
@@ -230,4 +233,39 @@ function IntakeTask({ itemId, wait, onDone }: { itemId: number; wait: string | n
     <button className="btn" style={{ marginTop: 8 }} disabled={busy} onClick={go}>{site ? 'Add the site and send for approval' : 'Start the supplier registration'}</button>
     <span className="small hint" style={{ marginLeft: 8 }}>AP Finance only</span>
   </div>;
+}
+
+/** v48f one-time vendor (design note §2 - §5): payee, bank or online, amount, purpose, the approval read from the mail chain, bank check. */
+function OtvForm({ id, done }: { id: number; done: () => void }) {
+  const [o, setO] = useState<any>(null); const [d, setD] = useState<any>({ online: false, bankCheck: { done: false } }); const [checks, setChecks] = useState<any[]>([]); const [route, setRoute] = useState(''); const [msg, setMsg] = useState('');
+  useEffect(() => { api<any>(`/api/indexer/items/${id}/otv`).then(x => { setO(x); setD((p: any) => ({ ...p, approverEmail: x.approval?.email ?? '', approvedAt: x.approval?.at ?? '', approvalWords: x.approval?.words ?? '', orgId: x.units?.[0]?.orgId })); }).catch(e => setMsg(e.message)); }, [id]);
+  if (!o) return null;
+  const preview = async () => { try { const r = await api<any>(`/api/indexer/items/${id}/otv/preview`, d); setChecks(r.checks); setRoute(r.route ?? ''); setMsg(''); } catch (e: any) { setMsg(e.message); } };
+  const submit = async () => { try { await api(`/api/indexer/items/${id}/otv/submit`, d); done(); } catch (e: any) { setMsg(e.message); if (e.data?.checks) setChecks(e.data.checks); } };
+  const set = (k: string, v: any) => setD({ ...d, [k]: v });
+  return <div className="card"><h3>One-time vendor payment</h3>
+    <p className="small hint">Only where no TDS applies and no GST is on the bill; up to ₹ {Number(o.limit).toLocaleString('en-IN')} per payment; the same payee {o.maxPerPayee} times, then a vendor code is needed. The AP Manager of the unit approves, AP review does the accounting.</p>
+    {o.mailBody && <details><summary className="small">Mail text</summary><pre className="small" style={{ whiteSpace: 'pre-wrap', maxHeight: 240, overflow: 'auto' }}>{o.mailBody}</pre></details>}
+    <div className="filters">
+      <Field label="Unit" req><select value={d.orgId ?? ''} onChange={e => set('orgId', Number(e.target.value))}>{o.units.map((u: any) => <option key={u.orgId} value={u.orgId}>{u.name} (site {u.site})</option>)}</select></Field>
+      <Field label="Payee" req><input value={d.payeeName ?? ''} onChange={e => set('payeeName', e.target.value)} /></Field>
+      <Field label="Online payment (government fee / portal, no bank details)"><select value={d.online ? '1' : '0'} onChange={e => set('online', e.target.value === '1')}><option value="0">No – bank transfer</option><option value="1">Yes – online</option></select></Field>
+      {!d.online && <><Field label="Bank account" req><input value={d.account ?? ''} onChange={e => set('account', e.target.value)} /></Field>
+        <Field label="IFSC" req><input value={d.ifsc ?? ''} onChange={e => set('ifsc', e.target.value.toUpperCase())} /></Field>
+        <Field label="Bank check: name at the bank (penny drop / bank letter)" req><input value={d.bankCheck?.nameAtBank ?? ''} onChange={e => set('bankCheck', { ...d.bankCheck, nameAtBank: e.target.value })} /></Field>
+        <Field label="Bank check done"><label><input type="checkbox" checked={!!d.bankCheck?.done} onChange={e => set('bankCheck', { ...d.bankCheck, done: e.target.checked })} /> checked (recorded)</label></Field></>}
+      <Field label="Amount (₹)" req><input value={d.amount ?? ''} onChange={e => set('amount', e.target.value)} /></Field>
+      <Field label="Purpose" req><input value={d.purpose ?? ''} onChange={e => set('purpose', e.target.value)} /></Field>
+      <Field label="Invoice / reference (if any)"><input value={d.docRef ?? ''} onChange={e => set('docRef', e.target.value)} /></Field>
+      <Field label="Document date"><input type="date" value={d.docDate ?? ''} onChange={e => set('docDate', e.target.value)} /></Field>
+      <Field label="Approved by (e-mail, from the mail chain)" req><input value={d.approverEmail ?? ''} onChange={e => set('approverEmail', e.target.value)} /></Field>
+      <Field label="Approved on" req><input value={d.approvedAt ?? ''} onChange={e => set('approvedAt', e.target.value)} /></Field>
+      <Field label="Approval words" req full><input value={d.approvalWords ?? ''} onChange={e => set('approvalWords', e.target.value)} /></Field>
+      <Field label="GST shown on the bill?"><label><input type="checkbox" checked={!!d.gstOnBill} onChange={e => set('gstOnBill', e.target.checked)} /> yes</label></Field>
+      <Field label="TDS applies to this payee / purpose?"><label><input type="checkbox" checked={!!d.tdsApplies} onChange={e => set('tdsApplies', e.target.checked)} /> yes</label></Field>
+    </div>
+    {checks.length > 0 && <table className="tbl"><tbody>{checks.map((c, i) => <tr key={i}><td>{c.check}</td><td><Pill k={c.result === 'PASS' ? 'ok' : c.result === 'FAIL' ? 'bad' : c.result === 'WARN' ? 'warn' : ''}>{c.result}</Pill></td><td className="small">{c.message}</td></tr>)}</tbody></table>}
+    {route && <p className="small">Route: {route}</p>}
+    {msg && <div className="msg err">{msg}</div>}
+    <div className="prow" style={{ gap: 8 }}><button className="btn" onClick={preview}>Run the checks</button><button className="btn primary" onClick={submit}>Send to the AP Manager</button></div></div>;
 }

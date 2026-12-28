@@ -166,6 +166,45 @@ app registration as the invoice mailbox. There is no SMTP setting any more (IT e
   - `work_digest` – `{"time": "10:00"}`: the one daily My work mail (IST).
   - `gst_paid_digest` – `{"time": "19:00"}`: the one daily "Paid while not in GSTR-2B / GSTR-6A" mail (IST).
 
+## 3i. v48f – tracker items and bank reconciliation (Decision Log 5.55zh, 23-Dec)
+If v48f was never installed (UAT, 25-Dec), follow 3j instead: it installs v48f and v48g together.
+1. **Oracle first, on EBS_TEST** (Oracle team, as APPS): `Queries\DK_AP_Portal_Oracle_Views_v1.40.sql` (READ-ONLY views V60 – V69, save VA71 – VA76 as V140_VALIDATION.xlsx) and `Queries\DK_AP_Portal_Supplier_Pkg_v4.0.sql` (PK17 before, then PART 1, I0, PK18; save as PKG40_VALIDATION.xlsx). Until they are run the portal works as before: the new cards and the ageing report fall back to the portal's copy, BRS stays off. About the portal shows "needs package 4.0 / views 1.40".
+2. **Migration 062** runs by itself at the start (new role EXIM_TEAM, BRS tables, settings). It also marks the backlog of PO copies before go-live as SKIPPED (no bulk print, tracker row 25).
+3. **Bank statement inbox:** create the folder (`sudo mkdir -p /opt/dkap/brs-inbox && sudo chown 1000:1000 /opt/dkap/brs-inbox`), or set `BRS_INBOX_DIR` in `.env`. The H2H copy from the statement server 172.20.8.29 writes the Kotak / Citi / JPM files there; the portal moves each file it read to `done/`.
+4. **Passwords** (Citi statement PDFs, SMBC attachments): Mitesh types `BRS_PDF_PASSWORD_CITI`, `BRS_PDF_PASSWORDS_CITI_OLD` (comma-separated) and `BRS_ATTACHMENT_PASSWORD_SMBC` into `.env` himself. Never in a document, a mail or the zip.
+5. **Mailbox folder** "Bank statements" in the invoice mailbox (Outlook rule for the HSBC / SMBC / ICICI / DBS redirects); the portal moves read mails to "Bank statements – read". Real bank mails on UAT only during the test period.
+6. **BRS stays off** (`Masters › Settings › brs` enabled = false) until UAT. Before switching it on: fill `brs_activities` (Receivables activity and receipt method per unit and kind), check the two seeded accounts (Kotak CC 63011, Citi CC 35013) in Masters › Bank accounts, and name the item owners in Masters › BRS owners (maker-checker).
+7. `docker compose up -d` after the update; then check About the portal and `docker compose logs app | grep -i brs`.
+
+## 3j. Installing v48f and v48g together (25-Dec) – v48f was never installed
+v48g is built on v48f and contains all of it. Install **only the v48g zip**; this section replaces the steps of 3i (they are repeated here in order). Migrations 062 (v48f) and 063 (v48g) run by themselves, one after the other, at the first start.
+
+**A. Before (UAT server, IT + Mitesh)**
+1. Note what runs now: About the portal → version (v48e) and Oracle versions (package 3.9, views 1.39).
+2. Backup of the portal database (section 5): `docker compose exec -T db pg_dump -U dkap -Fc dkap > /backup/dkap_before_v48g_$(date +%F).dump`. Keep the v48e image tag for the rollback (step E).
+
+**B. Oracle on EBS_TEST first (Oracle team, as APPS; nothing for PROD before Mitesh has read the results – cutover items 68 / 71 / 73)**
+3. Views v1.40 (v48f): `Queries\DK_AP_Portal_Oracle_Views_v1.40.sql` – PART v1.40, then VA71 – VA76 → `V140_VALIDATION.xlsx`.
+4. Views v1.41 (v48g): `Queries\DK_AP_Portal_Oracle_Views_v1.41.sql` – PART v1.41, then VA77 – VA84 → `V141_VALIDATION.xlsx`. Read-only views only (V70 – V77).
+5. Package v4.1: `Queries\DK_AP_Portal_Supplier_Pkg_v4.1.sql`. It carries everything of v4.0, so **v4.0 is not run separately**. Run PK17 (v4.0 checks, BRS) and PK19 (v4.1 checks, AR APIs) first – STOP and send the result if a row is missing – then PART 1 (spec + body), I0 (both VALID), PK20 (= 4.1 (25-Dec-2026)) → `PKG41_VALIDATION.xlsx` (PK17 / PK19 / I0 / PK20 as sheets).
+6. Oracle set-up needed before AR goes on (Finance / Oracle team, EBS_TEST now, PROD at cutover): deduction activities per unit with their document sequences (item 71), DK_AP_PORTAL with the Receivables (DKCIPL AR User) and Cash Management (DKCIPL CM User) responsibilities and adjustment limits at least the highest portal approval limit, reconciliation rate type 1001 on every FC receiving account (item 72), Oracle team told about the clearing program for multi-unit lines (item 73).
+
+**C. Portal (UAT server, IT)**
+7. Copy `DK_AP_Portal_R1_v48g.zip` and check its MD5 against the one in the delivery message. Unzip over `/opt/dkap` (section 6) and build / start: `cd /opt/dkap/deploy && RELEASE=r1 docker compose build && RELEASE=r1 docker compose up -d`.
+8. Watch the start: `docker compose logs app | grep -i -E "migrat|error"` – expect migration 062 then 063 applied. About the portal: v48g, package 4.1, views 1.41 (or "needs package 4.1 / views 1.41" until step B is done – the portal works as before until then; BRS and AR stay off).
+9. v48f server items (from 3i): bank statement inbox `sudo mkdir -p /opt/dkap/brs-inbox && sudo chown 1000:1000 /opt/dkap/brs-inbox` (or `BRS_INBOX_DIR` in `.env`); Mitesh types `BRS_PDF_PASSWORD_CITI`, `BRS_PDF_PASSWORDS_CITI_OLD` and `BRS_ATTACHMENT_PASSWORD_SMBC` into `.env` himself (never in a document, mail or zip); mailbox folder "Bank statements" for the redirected HSBC / SMBC / ICICI / DBS mails. v48g needs **no new .env entry, port or service**.
+
+**D. Settings, roles and masters (Mitesh / AP Admin / AR Head, maker-checker)**
+10. Roles (Administration › Users and roles, a second Admin approves): EXIM Team (v48f); AR team for Priyesh and Ashwin; AR approver for Anita; AR Head for Mitesh; Sales HOD(s) for KPI deductions; Supply Chain for LD deductions. The page warns when one person holds AR team with AR approver / AR Head.
+11. BRS (v48f, `Masters › Settings › brs` stays **off** until UAT): fill `brs_activities`, check the accounts in Masters › Bank accounts (BRS), name the owners in Masters › BRS owners.
+12. AR masters (Masters, requested by the AR approver / AR Head, approved by the other): **AR receipt methods** (each account × unit), **AR deduction activities** (TDS per FY, IGST / CGST / SGST TDS, bank charges, rounding, KPI, LD per unit – the EBS_TEST ids now, PROD ids at cutover), **AR approval limits** (Anita INR 10,000 as on PROD today, other currencies as agreed – AR Head requests), **AR miscellaneous receipt rules** (the Water Division row is seeded with the EBS_TEST activity 12003 / CCID 5805057 – check for PROD), **AR UTR rules per bank** (five generic rules seeded; add bank rules from the sample files), **AR sales persons**.
+13. `Masters › Settings › ar_receipts` stays **off** (`enabled` false). Switch it on for UAT only after steps B and 12; set `go_live` to the first bank date the portal should take. Each bank account gets the UTR rules only after its own EBS_TEST load test: AR receipts › Daily control › Switch on (AR Head, with the evidence).
+14. `Masters › Settings › bg_control`: `letterNext` = the next return-letter number of the AP tracker (DKCL/RTN/BGnnn) before the first return; `abgForAdvanceFrom` and `holdFrom` stay empty (off) until AP has loaded the existing guarantees (Bank guarantees › Excel upload, a second AP user approves) – then set both to the go-live date.
+
+**E. Check, and roll back if needed**
+15. LOCAL-TEST.md v48f steps 1 – 15 and v48g steps 1 – 16 on UAT.
+16. Rollback: `docker compose down`, start the v48e image tag, restore the backup of step 2 (`pg_restore … --clean`). Oracle objects need no rollback: views v1.40 / v1.41 and package v4.1 only add (v48e never calls them); if needed the Oracle team re-runs package v3.9 PART 1.
+
 ## 4. Reverse proxy (example, nginx)
 ```nginx
 server {

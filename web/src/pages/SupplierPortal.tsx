@@ -175,7 +175,10 @@ function Wizard({ v, setV, ro = false }: { v: View; setV: (v: View) => void; ro?
           {!g.oracleKnown && g.regType !== 'Importer' && <Field label={g.regType === 'Unregistered' ? 'GST non-registration declaration' : 'GST registration certificate'} req err={e(n, 'doc')} full>
             <Upload label="Upload" file={v.docs.find(x => x.ref_id === g.id && ['GST', 'GST_DECL'].includes(x.kind))?.file_name} docId={v.docs.find(x => x.ref_id === g.id && ['GST', 'GST_DECL'].includes(x.kind))?.id} onFile={f => uploadGst(n, f)} /></Field>}
         </div></fieldset></div>)}
-      <div className="prow" style={{ marginTop: 10 }}><button className="btn ghost" type="button" onClick={() => setGst([...gst, { regType: imp ? 'Importer' : 'Registered' }])}>+ Add another GSTIN</button></div></>;
+      <div className="prow" style={{ marginTop: 10 }}><button className="btn ghost" type="button" onClick={() => setGst([...gst, { regType: imp ? 'Importer' : 'Registered' }])}>+ Add another GSTIN</button>
+        {/* v48f (tracker row 7): another supply address of the same GSTIN - each address becomes its own Dorf Ketal supplier site */}
+        {!imp && gst.some((g: any) => g.gstin) && <button className="btn ghost" type="button" onClick={() => { const last: any = [...gst].reverse().find((g: any) => g.gstin) ?? {}; setGst([...gst, { regType: last.regType, gstin: last.gstin, stateCode: last.stateCode }]); }}>+ Add another address for the same GSTIN</button>}</div>
+      {!imp && <p className="hint small">Supplying from more than one address under one GSTIN? Add each address: the certificate is uploaded once for the GSTIN, and your invoices pick the address printed on them.</p>}</>;
   }
   if (step === 3) body = imp ? <div className="msg info">MSME (Udyam) registration applies to Indian enterprises only; nothing to fill for a foreign supplier.</div> : <div className="form">
     {S('msme', 'Registered under MSMED Act (Udyam)?', ['Yes', 'No'], true)}

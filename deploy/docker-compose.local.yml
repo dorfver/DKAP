@@ -17,6 +17,7 @@ services:
     image: dkap-portal:local
     build: { context: .., dockerfile: Dockerfile }
     depends_on: { db: { condition: service_healthy }, customs-reader: { condition: service_started } }
+    volumes: [ "../brs-inbox:/data/brs-inbox" ]   # v48f: drop statement files here to test the H2H inbox
     environment:
       APP_ENV: dev
       CUSTOMS_READER_URL: http://customs-reader:8090   # v48b
@@ -35,6 +36,10 @@ services:
       GRAPH_CLIENT_SECRET: ${GRAPH_CLIENT_SECRET:-}
       INTAKE_MAILBOX: ${INTAKE_MAILBOX:-}
       # same as UAT: Admin may also hold AP Finance (never in PROD)
+      # v48f bank reconciliation: passwords only in deploy\.env (never send that file); local inbox folder brs-inbox next to deploy
+      BRS_PDF_PASSWORD_CITI: ${BRS_PDF_PASSWORD_CITI:-}
+      BRS_PDF_PASSWORDS_CITI_OLD: ${BRS_PDF_PASSWORDS_CITI_OLD:-}
+      BRS_ATTACHMENT_PASSWORD_SMBC: ${BRS_ATTACHMENT_PASSWORD_SMBC:-}
       ADMIN_WITH_FINANCE: "true"
       # Oracle read-back: only when started with start-local-oracle.cmd (asks for the XXDK_PORTAL password)
       ORACLE_CONNECT: ${ORACLE_CONNECT:-172.25.25.112:1531/EBS_TEST}

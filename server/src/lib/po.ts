@@ -881,8 +881,8 @@ export async function queuePoCopies(db: Q, ora: OracleSource): Promise<number> {
     for (const r of rows) {
       if (r.approved_date && new Date(r.approved_date) > top) top = new Date(r.approved_date);
       if (!vendors.has(Number(r.vendor_id))) continue;
-      const x = await db.query(`INSERT INTO po_copy(org_id, po_header_id, po_number, revision_num, vendor_id, reason) VALUES ($1,$2,$3,$4,$5,'APPROVED')
-                                ON CONFLICT (po_header_id, revision_num) DO NOTHING`, [r.org_id, r.po_header_id, r.po_number, num(r.revision_num), r.vendor_id]);
+      const x = await db.query(`INSERT INTO po_copy(org_id, po_header_id, po_number, revision_num, vendor_id, reason, approved_at) VALUES ($1,$2,$3,$4,$5,'APPROVED',$6)
+                                ON CONFLICT (po_header_id, revision_num) DO NOTHING`, [r.org_id, r.po_header_id, r.po_number, num(r.revision_num), r.vendor_id, r.approved_date ?? null]);
       n += x.rowCount ?? 0;
     }
     await db.query(`UPDATE ora_sync_state SET watermark=$1, updated_at=now() WHERE key='PO_COPY'`, [top]);
@@ -892,10 +892,14 @@ export async function queuePoCopies(db: Q, ora: OracleSource): Promise<number> {
                                   WHERE c.vendor_id IS NOT NULL AND c.status='ACTIVE' AND c.po_backfill_at IS NULL LIMIT 20`)).rows;
   const done = new Set<number>();
   for (const f of fresh) {
+    // v48f (tracker row 25, Mitesh 18-Dec 12:27): the open POs of a supplier approved before go-live (or while portal_go_live is empty)
+    // are NOT printed in bulk - a copy is printed when someone presses the PO copy button; later approvals are queued as before
+    const gl = await goLive(db);
     const pos = await supplierPoList(ora, Number(f.org_id), Number(f.vendor_id));
     for (const p of pos) {
-      const x = await db.query(`INSERT INTO po_copy(org_id, po_header_id, po_number, revision_num, vendor_id, reason) VALUES ($1,$2,$3,$4,$5,'ACTIVATION')
-                                ON CONFLICT (po_header_id, revision_num) DO NOTHING`, [f.org_id, p.po_header_id, p.po_number, num(p.revision_num), f.vendor_id]);
+      if (!gl || !p.approved_date || day(p.approved_date)! < gl) continue;
+      const x = await db.query(`INSERT INTO po_copy(org_id, po_header_id, po_number, revision_num, vendor_id, reason, approved_at) VALUES ($1,$2,$3,$4,$5,'ACTIVATION',$6)
+                                ON CONFLICT (po_header_id, revision_num) DO NOTHING`, [f.org_id, p.po_header_id, p.po_number, num(p.revision_num), f.vendor_id, p.approved_date ?? null]);
       n += x.rowCount ?? 0;
     }
     done.add(Number(f.id));
@@ -915,8 +919,13 @@ export async function processPoCopies(db: Q, ora: OracleSource, onlyId?: number)
     await db.query(`UPDATE po_copy SET attempts=$2, status=$3, last_error=$4, tried_at=now(), request_id=CASE WHEN $3='TO_PRINT' THEN NULL ELSE request_id END WHERE id=$1`, [c.id, a, st, msg.slice(0, 2000)]);
     if (st === 'FAILED') failed++;
   };
-  for (const c of (await db.query(`SELECT * FROM po_copy WHERE status='TO_PRINT' AND ($1::bigint IS NULL OR id=$1) ORDER BY id LIMIT 10`, [onlyId ?? null])).rows) {
+  for (const c of (await db.query(`SELECT * FROM po_copy WHERE status='TO_PRINT' AND ($1::bigint IS NULL OR id=$1)
+                                   AND ($1::bigint IS NOT NULL OR reapproval_seen_at IS NULL OR reapproval_seen_at < now() - interval '30 minutes') ORDER BY id LIMIT 10`, [onlyId ?? null])).rows) {
     try {
+      // v48f (tracker row 19): print only an Approved PO; while it requires reapproval wait quietly (no failure, no My work item, no mail)
+      const rev = await poRevision(ora, Number(c.org_id), Number(c.po_header_id));
+      if (rev.status && rev.status !== 'APPROVED') { await db.query(`UPDATE po_copy SET reapproval_seen_at=now(), last_error=NULL, waiting_note=$2 WHERE id=$1`, [c.id, `Waiting: PO is ${String(rev.status).toLowerCase()} – printed once approved`]); continue; }
+      if (c.waiting_note) await db.query(`UPDATE po_copy SET waiting_note=NULL, reapproval_seen_at=NULL WHERE id=$1`, [c.id]);
       const r = await ora.call!(`BEGIN apps.xxdk_ap_portal_pkg.submit_po_print(p_org_id => :o, p_po_header_id => :p, p_request_id => :r, p_program => :g, p_status => :s, p_message => :m); END;`,
         { o: Number(c.org_id), p: Number(c.po_header_id) }, ['r', 'g', 's', 'm']);
       if (r.s === 'S' && Number(r.r) > 0) {
@@ -946,11 +955,18 @@ async function collectRun(db: Q, ora: OracleSource): Promise<{ done: number; fai
     await db.query(`UPDATE po_copy SET attempts=$2, status=$3, last_error=$4, tried_at=now(), request_id=CASE WHEN $3='TO_PRINT' THEN NULL ELSE request_id END WHERE id=$1`, [c.id, a, st, msg.slice(0, 2000)]);
     if (st === 'FAILED') failed++;
   };
-  for (const c of (await db.query(`SELECT * FROM po_copy WHERE status='REQUESTED' ORDER BY id LIMIT 20`)).rows) {
+  // v48f (tracker row 21): every waiting copy is looked at, least recently checked first (the 20 oldest used to block the rest while
+  // they were still running in Oracle); a request still running after collectTimeoutHours fails with Oracle's phase / status
+  const timeoutH = Number((cfg as any).collectTimeoutHours ?? 24);
+  for (const c of (await db.query(`SELECT * FROM po_copy WHERE status='REQUESTED' ORDER BY checked_at NULLS FIRST, id LIMIT $1`, [Number((cfg as any).collectPerRun ?? 200)])).rows) {
     try {
       const r = await ora.call!(`BEGIN :res := apps.xxdk_ap_portal_pkg.po_print_url(p_request_id => :r); END;`, { r: Number(c.request_id) }, ['res']);
       const url = String(r.res ?? '');
-      if (url.startsWith('WAIT:')) continue;
+      await db.query(`UPDATE po_copy SET checked_at=now() WHERE id=$1`, [c.id]);
+      if (url.startsWith('WAIT:')) {
+        if (c.tried_at && Date.now() - new Date(c.tried_at).getTime() > timeoutH * 3_600_000) await fail(c, `Oracle request ${c.request_id} still not finished after ${timeoutH} hours (${url.slice(5) || 'pending / running'})`);
+        continue;
+      }
       if (url.startsWith('ERROR:') || !url) { await fail(c, `The Oracle print ended ${url || 'without output'}`); continue; }
       const pdf = await fetcher(url);
       if (pdf.subarray(0, 4).toString('latin1') !== '%PDF') { await fail(c, 'The output is not a PDF'); continue; }
@@ -959,7 +975,10 @@ async function collectRun(db: Q, ora: OracleSource): Promise<{ done: number; fai
       await db.query(`UPDATE po_copy SET status='DONE', content=$2, size_bytes=$3, sha256=$4, file_name=$5, done_at=now(), last_error=NULL WHERE id=$1`,
         [c.id, pdf, pdf.length, createHash('sha256').update(pdf).digest('hex'), name]);
       done++;
-      if (cfg.emailSupplier && c.vendor_id) {
+      // v48f (tracker row 25): no e-mail while portal_go_live is empty, nor for a PO approved / revised before go-live (copy stays on the portal)
+      const gl = await goLive(db);
+      const mailIt = !!gl && !!c.approved_at && day(c.approved_at)! >= gl;
+      if (cfg.emailSupplier && c.vendor_id && mailIt) {
         const to = await supplierEmails(db, Number(c.vendor_id));
         for (const t of to) await sendMail(db, t, `Dorf Ketal purchase order ${c.po_number}${Number(c.revision_num) ? ` revision ${c.revision_num}` : ''}`,
           `Please find ${cfg.attachPdf ? 'attached' : 'on the supplier portal (My POs & GRNs)'} Dorf Ketal purchase order ${c.po_number}` +

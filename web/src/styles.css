@@ -344,8 +344,8 @@ button.verline{cursor:pointer}button.verline:hover{color:var(--ink,#1f2a37);text
 /* v46g point 5 (Mitesh 01-Dec, Mockup_Menu_Animation.gif): only the menu moves; colours and layout as before.
    The clicked group heading fills white, its arrow turns, its pages slide open as tiles; the open page is a white tile with a dark inset bar. */
 .side .grp.fold{transition:background .2s,color .2s;border-radius:8px}
-.side .grp.fold .chev{margin-left:auto;width:auto;transform:none;transition:transform .22s;color:inherit}
-.side .grp.fold[aria-expanded="true"] .chev{transform:rotate(180deg)}
+.side .grp.fold .chev{margin-left:auto;width:16px;height:16px;display:inline-flex;align-items:center;justify-content:center;line-height:1;font-size:18px;transform:none;transition:transform .22s;color:inherit;flex:none}
+.side .grp.fold[aria-expanded="true"] .chev{transform:rotate(90deg)}   /* v48f row 16: one chevron, same place, points down when open */
 .side .grp.fold.open,.side .grp.fold.open:hover{background:#fff;color:var(--side-open-ink,var(--side-bg))}
 html[data-theme="green"] .side .grp.fold.open{color:var(--side-open-ink)}
 .side .subs{display:grid;grid-template-rows:0fr;transition:grid-template-rows .28s ease}
@@ -424,3 +424,8 @@ body.wideview .review.beside{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
 /* v48d (4.18 point 3): a list near the bottom (or above the Back / Next bar) opens upwards and is drawn over the bar */
 .lov-list.up{top:auto;bottom:100%;margin-top:0;margin-bottom:2px}
 .lov:focus-within{z-index:41;position:relative}
+
+/* v48f */
+.modal-back{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:flex-start;justify-content:center;z-index:60;overflow:auto;padding:40px 10px}
+.block-pop{border:2px solid #c0392b;background:#fdecea;color:#7b1e14;border-radius:8px;padding:12px 14px;margin:10px 0}
+@media print{.side,.top,.searchpanel,.btn{display:none!important}.brs-print{box-shadow:none;border:0}}

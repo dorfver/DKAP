@@ -16,7 +16,7 @@ setOracleSource({
   async select(sql: string, binds?: any) {
     // V26: GST location of Oracle invoice 8800501 = Taloja Plant (722 / 726 / 19207)
     // V09: open PO 4500123 of the supplier (advance against a PO, v41)
-    if (sql.includes('xxdk_ap_portal_po_v')) return [{ po_number: '4500123', currency: 'INR', auth: 'APPROVED', value: 60000, received_value: 40000 }];
+    if (sql.includes('xxdk_ap_portal_po_v')) return [{ po_number: '4500123', currency: 'INR', auth: 'APPROVED', value: 60000, received_value: 40000, terms_name: '50% advance, 50% against delivery' }];
     // V29: Oracle invoice 8800601 booked against a GRN (PO matched), CGST + SGST 9% each
     if (sql.includes('xxdk_ap_portal_inv_dist_v') && Number(binds?.i) === 8800601) return [{ account: '11.621101.1311.1201.301.103.00.0000.000', amount: 50000, po_matched: 'Y', tax_codes: 'P CGST 9% - TAL:9,P SGST 9% - TAL:9' }];
     if (sql.includes('xxdk_ap_portal_inv_loc_v') && [8800501, 8800601].includes(Number(binds?.id))) return [{ invoice_id: 8800501, org_id: 722, inv_org_id: 726, location_id: 19207, dk_gstin: '27AAACD3819P1ZB', tax_lines: 2 }];
@@ -44,7 +44,7 @@ const ACCT = '11.622319.9951.1201.211.103.00.0000.000';
 
 let app: FastifyInstance;
 let sup: string, appr: string, appr2: string, req1: string, fin1: string, fin2: string;
-let apprId: number, appr2Id: number, fin1Id: number, caseId: number, gstSite: number, taloja: number;
+let apprId: number, appr2Id: number, fin1Id: number, apmId: number, caseId: number, gstSite: number, taloja: number;
 beforeAll(async () => {
   app = await freshApp();
   const ou = readFileSync(join(process.cwd(), 'db/seed/ou_location.json'), 'utf8');
@@ -57,6 +57,7 @@ beforeAll(async () => {
   const reqId = await makeUser('amit@dorfketal.com', ['REQUESTER']);
   fin1Id = await makeUser('fin1@dorfketal.com', ['AP_FINANCE']);
   await makeUser('fin2@dorfketal.com', ['AP_FINANCE']);
+  apmId = await makeUser('rajesh@dorfketal.com', ['AP_MANAGER']);   // v48f row 5: 2nd approval of every advance
   await pool.query(`INSERT INTO employee(code, name) VALUES ('E100','Amit'),('E200','Ravi')`);
   await pool.query(`UPDATE app_user SET employee_code='E100' WHERE id=$1`, [reqId]);
   await pool.query(`UPDATE app_user SET employee_code='E200' WHERE id=$1`, [apprId]);
@@ -223,17 +224,20 @@ describe('non-PO: credit / debit and the rest (22-Nov)', () => {
   it('advance: against an open PO, checks before submit, proforma mandatory -> approver from the master -> AP -> PREPAYMENT', async () => {
     const adv = { caseId, orgId: 722, against: 'PO', poNumber: '4500123', amount: 25000, description: 'Advance for trucks', expectedInvoiceDate: '2099-12-31' };   // v47: mandatory
     expect((await inj(req1, 'POST', '/api/advances', { ...adv, amount: 200000, proforma: file })).json().error).toMatch(/limit/);
-    expect((await inj(req1, 'POST', '/api/advances', { ...adv, amount: 70000, proforma: file })).json().error).toMatch(/within the PO value/);
+    // v48f row 13: at most the PO terms' advance % (50%) of the PO basic value 60,000 = 30,000
+    expect((await inj(req1, 'POST', '/api/advances', { ...adv, amount: 35000, proforma: file })).json().error).toMatch(/within the PO terms.*50% of the PO basic value/);
     expect((await inj(req1, 'POST', '/api/advances', adv)).json().error).toMatch(/Proforma/);
     const pv = (await inj(req1, 'POST', '/api/advances/preview', { ...adv, hasProforma: true })).json();
     expect(pv.checks.find((c: any) => c.check === 'PO open and approved').result).toBe('PASS');
     expect(pv.checks.find((c: any) => c.check === 'GST').result).toBe('PASS');
-    expect(pv.route).toMatch(/AP check/);
+    expect(pv.route).toMatch(/AP Manager\) → AP check/);
     const r = await inj(req1, 'POST', '/api/advances', { ...adv, proforma: file });
     expect(r.statusCode).toBe(200);
     const id = r.json().id;
     expect((await inj(appr, 'GET', '/api/invoices?scope=approvals')).json().map((x: any) => x.id)).toContain(id);
-    expect((await inj(appr, 'POST', `/api/invoices/${id}/approve`, {})).json().status).toBe('AP_REVIEW');
+    expect((await inj(appr, 'POST', `/api/invoices/${id}/approve`, {})).json().status).toBe('PENDING_APPROVAL');   // v48f row 5: then the AP Manager
+    const apm = await signIn(app, 'rajesh@dorfketal.com');
+    expect((await inj(apm, 'POST', `/api/invoices/${id}/approve`, {})).json().status).toBe('AP_REVIEW');
     const v = (await inj(fin1, 'GET', `/api/invoices/${id}`)).json();
     expect(v).toMatchObject({ kind: 'ADVANCE', docType: 'Advance', invoiceNum: 'PRE-4500123', gst: 0, total: 25000 });
     await inj(fin1, 'PUT', `/api/invoices/${id}/coding`, { vendorSiteId: 5809300, lines: [{ lineNo: 1, glAccount: v.lines[0].glAccount }] });

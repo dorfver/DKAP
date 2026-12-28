@@ -10,12 +10,12 @@ type Found = { vendorId: number; supplierNumber: string; name: string; pan: stri
 
 export function VendorInvite({ me }: { me: Me }) {
   const blank = { name: '', email: '', purpose: 'PURCHASE & PAYMENT', sponsor: me.fullName, why: '', cc1: '', cc2: '' };
-  const [mode, setMode] = useState<'new' | 'existing' | 'foreign'>('new');
+  const [mode, setMode] = useState<'new' | 'existing' | 'foreign' | 'noportal'>('new');
   const [ous, setOus] = useState<number[]>([722]);
   const [f, setF] = useState(blank);
   const [ex, setEx] = useState(''); const [found, setFound] = useState<Found | null | undefined>(undefined); const [matches, setMatches] = useState<{ supplierNumber: string; name: string }[]>([]);
   const [msg, setMsg] = useState<{ t: string; s: string } | null>(null); const [busy, setBusy] = useState(false);
-  const dr = useDrafts<{ f: typeof blank; mode: 'new' | 'existing' | 'foreign'; ous: number[]; ex: string }>('invite');
+  const dr = useDrafts<{ f: typeof blank; mode: 'new' | 'existing' | 'foreign' | 'noportal'; ous: number[]; ex: string }>('invite');
   const set = (k: keyof typeof blank) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
 
   useEffect(() => {
@@ -30,9 +30,9 @@ export function VendorInvite({ me }: { me: Me }) {
   const send = async (e: React.FormEvent) => {
     e.preventDefault(); setMsg(null); setBusy(true);
     try {
-      const r = await api<{ ref: string; status: string }>('/api/suppliers/invite', { kind: mode === 'existing' ? 'EXISTING' : 'NEW', internalEntry: mode === 'foreign', legalName: f.name, email: portalMail ?? f.email, ouIds: ous,
+      const r = await api<{ ref: string; status: string }>('/api/suppliers/invite', { kind: mode === 'existing' ? 'EXISTING' : 'NEW', internalEntry: mode === 'foreign' || mode === 'noportal', internalKind: mode === 'noportal' ? 'NO_PORTAL' : 'FOREIGN', legalName: f.name, email: portalMail ?? f.email, ouIds: ous,
         purpose: f.purpose, sponsor: f.sponsor, justification: f.why, ccEmails: [f.cc1, f.cc2].map(x => x.trim()).filter(Boolean), oracleKey: mode === 'existing' ? ex.trim() : undefined });
-      setMsg({ t: 'ok', s: r.status === 'DRAFT' ? `Foreign supplier ${r.ref} created. Fill in its form from Vendor onboarding (your request › Fill in the form).` : r.status === 'INVITED' ? `Invite sent (${r.ref}). The link expires in 7 days.` : `Request ${r.ref} saved. A second Finance user approves it in Vendor onboarding before the supplier gets access.` });
+      setMsg({ t: 'ok', s: r.status === 'DRAFT' ? `${mode === 'noportal' ? 'Supplier without portal access' : 'Foreign supplier'} ${r.ref} created. Fill in its form from Vendor onboarding (your request › Fill in the form).` : r.status === 'INVITED' ? `Invite sent (${r.ref}). The link expires in 7 days.` : `Request ${r.ref} saved. A second Finance user approves it in Vendor onboarding before the supplier gets access.` });
       setF(blank); setEx(''); setFound(undefined); await dr.done();
     } catch (x) { setMsg({ t: 'err', s: (x as Error).message }); } finally { setBusy(false); }
   };
@@ -43,7 +43,10 @@ export function VendorInvite({ me }: { me: Me }) {
       <div className="vf" role="group" aria-label="Supplier type">
         <button type="button" aria-pressed={mode === 'new'} onClick={() => setMode('new')}>New supplier</button>
         <button type="button" aria-pressed={mode === 'existing'} onClick={() => setMode('existing')}>Existing Oracle supplier (portal access / new OU)</button>
-        <button type="button" aria-pressed={mode === 'foreign'} onClick={() => setMode('foreign')}>Foreign supplier (our team fills the form)</button></div>
+        <button type="button" aria-pressed={mode === 'foreign'} onClick={() => setMode('foreign')}>Foreign supplier (our team fills the form)</button>
+        <button type="button" aria-pressed={mode === 'noportal'} onClick={() => setMode('noportal')}>Supplier without portal access – our team fills the form</button></div>
+      {/* v48f (tracker row 10): low-volume Indian supplier - same KYC checks and documents (uploaded by AP), same maker-checker, no login; bills by e-mail intake */}
+      {mode === 'noportal' && <div className="note" style={{ marginTop: 10 }}><b>Supplier without portal access:</b> no invitation e-mail and no supplier login. You fill its registration yourself with the same KYC checks (PAN, GSTIN, MSME, bank) and upload its documents (Vendor onboarding › your request › Fill in the form). A second Finance user approves it as for any supplier. Its bills come through e-mail intake.</div>}
       {mode === 'foreign' && <div className="note" style={{ marginTop: 10 }}><b>Foreign supplier:</b> no invitation e-mail and no supplier login. You fill its registration yourself (Vendor onboarding › your request › Fill in the form): regular fields, no PAN, GST or MSME; bank as per international standard (account number, SWIFT, IBAN, bank name and address); company registration certificate if any. Then a second Finance user approves it as for any supplier. The e-mail is the supplier's contact for remittance advice.</div>}
       {mode === 'existing' && <>
         <div className="form" style={{ marginTop: 12 }}>
@@ -77,7 +80,10 @@ export function VendorInvite({ me }: { me: Me }) {
       {msg && <div className={`msg ${msg.t} f full`}>{msg.s}</div>}
       <div className="f full prow"><button className="btn" type="submit" disabled={busy || !ous.length || (mode === 'existing' && (!found || !!found.issues?.length))}>Send invite</button>
         <button className="btn ghost" type="button" onClick={() => dr.save(`${mode === 'existing' ? `Existing ${found?.name ?? ex}` : f.name || 'New supplier'}${f.email ? ` · ${f.email}` : ''}`, { f, mode, ous, ex })}>Save</button>
-        <button className="btn ghost" type="button" onClick={() => { setF(blank); setOus([722]); dr.setId(null); }}>Cancel</button>
+        <button className="btn ghost" type="button" onClick={() => {   // v48f (tracker row 20): Cancel closes the form; asks first when something was typed
+          const typed = JSON.stringify(f) !== JSON.stringify(blank) || ex.trim() !== '';
+          if (typed && !confirm('Close the form? What you typed is not kept.')) return;
+          setF(blank); setOus([722]); setEx(''); dr.setId(null); location.hash = 'onboarding'; }}>Cancel</button>
         <span className="hint">Link expires in 7 days (configurable).</span>{dr.note && <span className="small">{dr.note}</span>}</div>
     </form>
     <DraftList d={dr} what="invitation" onOpen={x => { setMode(x.mode); setF({ ...blank, ...x.f }); setOus(x.ous); setEx(x.ex); setMsg(null); }} />

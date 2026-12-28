@@ -323,3 +323,33 @@ const oracleCopy = async () => {
 setInterval(oracleCopy, 60_000).unref();
 setInterval(poJob, 300_000).unref();
 setTimeout(poJob, 60_000).unref();
+
+// v48f (tracker rows 32 / 37 / 27): bills stopped by a duplicate second load linked (hourly), agreement expiry notices (daily),
+// bank reconciliation intake, matching and receipts (every minute) - one server at a time
+let v48fBusy = false; let lastRelink = 0; let lastBg = 0;
+const v48fJob = async () => {
+  if (v48fBusy) return;
+  v48fBusy = true;
+  const c = await pool.connect();
+  try {
+    if (!(await c.query('SELECT pg_try_advisory_lock(7310148) AS ok')).rows[0].ok) return;
+    try {
+      if (Date.now() - lastRelink > 3_600_000) {
+        lastRelink = Date.now();
+        const { relinkDuplicates } = await import('./lib/invoices.js');
+        const n = await relinkDuplicates().catch(e => { app.log.error(e, 'duplicate relink failed'); return 0; });
+        if (n) app.log.info(`v48f: ${n} bill(s) linked to the invoice their first interface row created`);
+      }
+      const { agreementExpiryTick } = await import('./lib/agreements.js');
+      await agreementExpiryTick(pool).catch(e => app.log.error(e, 'agreement expiry notices failed'));
+      const { brsTick } = await import('./lib/brs/jobs.js');
+      await brsTick(pool, (m: string) => app.log.info(m)).catch(e => app.log.error(e, 'BRS job failed'));
+      // v48g: AR receipts every minute (T22 lines, hourly payer retry, posting, reconciliation, monthly reports); bank guarantees daily
+      const { arTick } = await import('./lib/ar/jobs.js');
+      await arTick(pool, (m: string) => app.log.info(m)).catch(e => app.log.error(e, 'AR receipts job failed'));
+      if (Date.now() - lastBg > 6 * 3_600_000) { lastBg = Date.now(); const { bgTick } = await import('./lib/bg.js'); await bgTick(pool).then(r => { if (r.reminders || r.expired || r.holds || r.releases) app.log.info(`BG: ${JSON.stringify(r)}`); }).catch(e => app.log.error(e, 'bank guarantee job failed')); }
+    } finally { await c.query('SELECT pg_advisory_unlock(7310148)'); }
+  } catch (e) { app.log.error(e, 'v48f job failed'); } finally { c.release(); v48fBusy = false; }
+};
+setInterval(v48fJob, 60_000).unref();
+setTimeout(v48fJob, 90_000).unref();

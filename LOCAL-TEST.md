@@ -725,3 +725,42 @@ No Oracle change (package v3.9, views v1.38). Migration 057 runs by itself. Full
 18. Administration › Supplier pre-load › tab **Pre-loaded suppliers**: every pre-loaded supplier with units, active sites, PAN / GSTIN masked, Oracle status, Last transaction, portal status, pre-load ref; "as of" time (refreshed every hour).
 19. MSME 45-day tracking between 00:00 and 05:30 IST: days left are the same as after 05:30.
 20. restore-local.cmd with a wrong file name: "was not found – nothing was changed"; with `backup\dkap_local_….sql` from the AP Automation folder: it is found.
+
+
+## v48f (23-Dec) – finalized tracker items and bank reconciliation
+Start with `start-local.cmd` (or `start-local-oracle.cmd` for the Oracle steps). Migration 062 runs by itself.
+1. **Advance, 2nd approval (row 5):** a non-PO advance → after the approver the AP Manager of the unit gets it in My work (ADVANCE_APM).
+2. **PO advance limit (rows 6 / 13):** a PO with terms "50% advance…" → an advance above 50 % of basic value is refused; MSME with 100 % advance terms passes the check.
+3. **Several addresses per GSTIN (row 7):** supplier registration › "+ Add another address for the same GSTIN".
+4. **Blocked supplier (row 8):** a supplier on hold in Oracle (or a sanction true match) → Approve / Send / Submit shows the pop-up and stops.
+5. **One-time vendor (row 9):** Indexer › an item › "One-time vendor" → fill payee, bank, IFSC, approver mail → Preview shows the checks → Submit makes a bill on supplier 10649 for the AP Manager.
+6. **Supplier without portal access (row 10):** Suppliers › Invite › "Fill for the supplier".
+7. **PO page (rows 12, 22, 35):** terms description, payment columns on the Invoices tab, DBK card (needs views v1.40).
+8. **Small fixes (rows 16 – 21, 23, 24, 29):** menu chevron, digest wording, My work PO link, Print only when Approved, Invite Cancel, Masters View, Users unit / dept / location, supplier sees "Submitting…".
+9. **Help (row 26):** menu Help › manual for your role.
+10. **Invoice reading (rows 28, 32 – 34):** LR / POD inside the invoice file is found; one load per bill; a bill with two TDS sections is split into -A / -B on Send; a container number billed twice shows a warning.
+11. **TDS card (rows 30 / 31):** the section and rate come from Oracle's set-up; a lower certificate shows its rate (views v1.40).
+12. **DBK to EXIM (row 36):** an advance on a PO with DBK claimed by DK goes to the EXIM Team.
+13. **Agreement expiry (row 37):** set an agreement to expire in 25 days → a My work item and a mail next minute.
+14. **Ageing (row 39):** Reports › Current ageing; Excel download.
+15. **Bank reconciliation (row 27):** Masters › Settings › brs › enabled on (local only). Bank reconciliation › Statements › Upload a *synthetic* MT940 / BAI2 file (never a real bank file on the PC) → lines, rules, queue; Monthly BRS › Prepare / Review by two users. Without Oracle the Oracle steps wait with "Oracle not connected".
+
+
+## v48g (25-Dec) – AR receipt automation (tracker rows 40 – 54) and bank guarantees (rows 14 / 15)
+Start with `start-local.cmd` (or `start-local-oracle.cmd` for the Oracle steps, after package v4.1 / views v1.41 are on EBS_TEST). Migrations 062 and 063 run by themselves. Give your test users the roles AR team, AR approver, AR Head, Sales HOD, Supply Chain (two different people for preparer and approver). Never a real bank file or a real advice with customer bank details on the PC: use synthetic files.
+1. **Masters (G12):** Masters › AR receipt methods / AR deduction activities / AR approval limits / AR miscellaneous receipt rules / AR UTR rules per bank / AR sales persons – a change by the AR approver waits for the AR Head (Administration › Waiting for approval) and the other way round.
+2. **UTR rules (G1):** AR receipts › Daily control › switch on the Kotak account (AR Head, evidence text). Bank reconciliation › Upload a synthetic MT940 with a customer credit whose text holds a UTR → the line shows item type T22 and "Number written" = the UTR (rule G1). Switched off: the bank's own number as in v48f.
+3. **Switch on AR (local only):** Masters › Settings › ar_receipts › enabled true. Within a minute the credit appears in AR receipts › Customer receipts as "Customer to confirm" with a suggested customer (G2 / G3).
+4. **Confirm the customer:** Confirm on a suggestion or search by name. Status "To prepare". A second credit with the same payer text later shows this customer first (learned).
+5. **Advice (G4 / G5):** Upload a synthetic CSV / Excel advice (columns Invoice No, Invoice Amount, TDS, GST TDS, KPI, Net Paid) → invoices and deductions filled; numbers not in Oracle are named; "Applied … – ties" when the advice adds up to the credit.
+6. **Send for approval / KPI owner / approve (G6):** Send → the KPI line waits for the Sales HOD (AR receipts › Deductions to approve); the preparer cannot approve; the approver above her limit gets "the AR Head approves"; the AR Head approves.
+7. **Posting (G7, Oracle):** within a minute the item shows "In Oracle" with the receipt id; Steps show the Oracle message; PK21 (package file) shows the receipt, applications and adjustments with the KPI account 12.624320.<product>.<client>.101.…; after AutoReconciliation the item is "Reconciled".
+8. **Refusal:** make Oracle refuse (e.g. an invoice already closed) → "Oracle refused" with the message, nothing kept in Oracle; Return → correct → approve again. "Post again" only for a temporary refusal.
+9. **Closed period:** a GL date in a closed period is refused at Send; an item held after approval gets a new GL date from the approver.
+10. **Advance (G8):** Kind "Customer advance (On Account)" → posted On Account; AR receipts › Advances on account › pick the receipt → apply to an invoice → the approver approves → applied, the bank line stays reconciled.
+11. **FC (G9):** an INR account credit for a USD invoice → invoice currency USD, net USD amount → the bank rate is shown; an FC account credit → receipt in the account currency (rate type 1001).
+12. **Several units (G10):** pick invoices of two units on one credit → two receipts with the same number, then the line is reconciled to both (Steps: CLEAR_MULTI).
+13. **Water Division / misc / not a receipt:** Kind Water Division → misc receipt in Taloja; "Not a customer receipt" sends the credit back to the BRS work queue (T19).
+14. **Register, control, My work (G11):** AR receipts › Deduction register (Excel), Daily control ties; My work shows Customer receipt to prepare / approve / deduction to approve.
+15. **Realisation and statements (G14 / G15):** AR receipts › Export realisation lists FC invoices 9 months after the BL date; Outstanding statements › Make a draft → remarks → Send (the mail goes to the sales person; locally only to the mail log).
+16. **Bank guarantees (rows 14 / 15):** Invoices › Bank guarantees › Record a PBG on a PO (the supplier comes from the PO; an expiry before the received date warns); PO guarantees › requirement (PBG 10 % suggested, ABG yes / no); with `bg_control.abgForAdvanceFrom` set, an advance on a PO without a received ABG stops at the checks; Extension makes a new record; Return → AP Manager approves (needs `letterNext`) → letter DKCL/RTN/BGnnn opens for print → enter courier and POD → Returned; an ABG return before expiry is refused; Excel upload → a second AP user approves; with `holdFrom` set, a PO bill in Oracle of a PO whose PBG is missing shows in Holds to apply.

@@ -31,6 +31,8 @@ type Master = {
 
 /** Who may request / approve a change of this entry of the master (v48e 4.32: lib/owners.ts). */
 export function rolesOf(m: { table: string; editRoles: string[]; approveRoles?: string[] }, key?: string | null): { edit: string[]; approve: string[] } {
+  // v48f (tracker row 9, one-time vendor design §3): the one-time vendor limit changes only with AVP / VP Finance approval
+  if (m.table === 'setting' && key === 'one_time_vendor') return { edit: ['AP_ADMIN'], approve: ['AVP_FINANCE'] };
   if (m.table === 'setting' && key) { const r = settingRole(key); return { edit: [r], approve: [r] }; }
   return { edit: m.editRoles, approve: m.approveRoles ?? ['AP_FINANCE'] };
 }
@@ -396,6 +398,64 @@ export const MASTERS: Record<string, Master> = {
       description: opt(z.string().max(160)), note: opt(z.string().max(300)), effective_from: opt(date) }),
     end: async (c, k) => { await c.query(`UPDATE tds_section_map SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
+  // ================================================================ v48g AR receipt automation masters (G12, maker-checker: AR approver / AR Head)
+  ar_receipt_method: {
+    table: 'ar_receipt_method', key: 'id', keyIsNumber: true, label: 'AR receipt methods (bank account + unit)', editRoles: ['AR_HEAD', 'AR_APPROVER'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'account_num, org_id',
+    search: ['account_num', 'method_name', 'note'],
+    schema: z.object({ account_num: z.string().trim().min(4).max(40), org_id: z.coerce.number().int(), receipt_method_id: z.coerce.number().int().positive(), method_name: opt(z.string().max(120)), note: opt(z.string().max(200)) }),
+    validate: async (c, v) => (await c.query(`SELECT 1 FROM brs_account WHERE account_num=$1`, [v.account_num])).rowCount ? null : 'The account is not in Masters › Bank accounts (BRS)',
+    end: async (c, k) => { await c.query(`UPDATE ar_receipt_method SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  ar_deduction_code: {
+    table: 'ar_deduction_code', key: 'code', label: 'AR deduction reason codes', editRoles: ['AR_HEAD', 'AR_APPROVER'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'sort, code',
+    search: ['code', 'label', 'note'],
+    schema: z.object({ code: z.string().trim().toUpperCase().regex(/^[A-Z_]{2,20}$/), label: z.string().trim().min(2).max(80), owner: z.enum(['AR', 'KPI', 'LD']).default('AR'), account_rule: z.enum(['ACTIVITY', 'SLA_CC']).default('ACTIVITY'),
+      cost_centre: opt(z.string().regex(/^\d{3}$/)), by_year: z.boolean().default(false), sort: z.coerce.number().int().default(100), note: opt(z.string().max(300)) }),
+    validate: async (_c, v) => v.account_rule === 'SLA_CC' && !v.cost_centre ? 'Built account (product / client from the invoice) needs the cost centre' : null,
+    end: async (c, k) => { await c.query(`UPDATE ar_deduction_code SET status='ENDED', updated_at=now() WHERE code=$1`, [k]); },
+  },
+  ar_activity_map: {
+    table: 'ar_activity_map', key: 'id', keyIsNumber: true, label: 'AR deduction activities (per unit)', editRoles: ['AR_HEAD', 'AR_APPROVER'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'code, org_id, fy',
+    search: ['code', 'activity_name', 'fy', 'note'],
+    schema: z.object({ code: z.string().trim().toUpperCase().max(20), org_id: z.coerce.number().int(), fy: opt(z.string().regex(/^\d{4}-\d{2}$/)), receivables_trx_id: z.coerce.number().int().positive(), activity_name: opt(z.string().max(120)), note: opt(z.string().max(200)) }),
+    validate: async (c, v) => {
+      const code = (await c.query(`SELECT by_year FROM ar_deduction_code WHERE code=$1 AND status='ACTIVE'`, [v.code])).rows[0];
+      if (!code) return 'Unknown reason code';
+      if (code.by_year && !v.fy) return 'This reason code has one activity per financial year: give the year (2026-27)';
+      return (await c.query(`SELECT 1 FROM ar_activity_map WHERE status='ACTIVE' AND code=$1 AND org_id=$2 AND COALESCE(fy,'-')=COALESCE($3,'-') AND ($4::bigint IS NULL OR id<>$4)`, [v.code, v.org_id, v.fy ?? null, v.id != null ? Number(v.id) : null])).rowCount
+        ? 'This reason code already has an activity for this unit (and year): change that row' : null;
+    },
+    end: async (c, k) => { await c.query(`UPDATE ar_activity_map SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  ar_approval_limit: {
+    table: 'ar_approval_limit', key: 'id', keyIsNumber: true, label: 'AR approval limits', editRoles: ['AR_HEAD'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'login_id, currency',
+    search: ['login_id', 'full_name', 'currency'],
+    schema: z.object({ login_id: z.string().trim().min(3).max(120), currency: z.string().trim().toUpperCase().length(3).default('INR'), max_amount: z.coerce.number().min(0), note: opt(z.string().max(200)) }),
+    lov: { login_id: 'staff_user' },
+    fill: async (c, v) => ({ full_name: (await c.query('SELECT full_name FROM app_user WHERE lower(login_id)=lower($1)', [v.login_id])).rows[0]?.full_name ?? null }),
+    end: async (c, k) => { await c.query(`UPDATE ar_approval_limit SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  ar_misc_rule: {
+    table: 'ar_misc_rule', key: 'id', keyIsNumber: true, label: 'AR miscellaneous receipt rules (Water Division …)', editRoles: ['AR_HEAD', 'AR_APPROVER'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'kind, name',
+    search: ['name', 'words', 'invoice_prefix', 'account', 'note'],
+    schema: z.object({ name: z.string().trim().min(3).max(120), kind: z.enum(['WATER', 'OTHER']).default('OTHER'), words: opt(z.string().max(200)), invoice_prefix: opt(z.string().max(20)), org_id: z.coerce.number().int(),
+      activity_id: z.coerce.number().int().positive(), ccid: opt(z.coerce.number().int().positive()), account: opt(z.string().max(120)), note: opt(z.string().max(300)) }),
+    end: async (c, k) => { await c.query(`UPDATE ar_misc_rule SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  ar_utr_rule: {
+    table: 'ar_utr_rule', key: 'id', keyIsNumber: true, label: 'AR UTR rules per bank', editRoles: ['AR_HEAD', 'AR_APPROVER'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'bank_code, priority',
+    search: ['bank_code', 'name', 'pattern', 'note'],
+    schema: z.object({ bank_code: z.string().trim().toUpperCase().max(20), name: z.string().trim().min(3).max(120), source: z.enum(['TEXT', 'UTR', 'BANK_REF', 'BANK_NUMBER', 'CUSTOMER_REF']).default('TEXT'),
+      pattern: z.string().min(3).max(300), strip_zeros: z.boolean().default(false), priority: z.coerce.number().int().default(100), note: opt(z.string().max(300)) }),
+    validate: async (_c, v) => { try { new RegExp(String(v.pattern), 'i'); return null; } catch { return 'The pattern is not a valid regular expression'; } },
+    end: async (c, k) => { await c.query(`UPDATE ar_utr_rule SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  ar_sales_person: {
+    table: 'ar_sales_person', key: 'id', keyIsNumber: true, label: 'AR sales persons (outstanding statements)', editRoles: ['AR_HEAD', 'AR_APPROVER', 'AR_TEAM'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'salesrep',
+    search: ['salesrep', 'email', 'note'],
+    schema: z.object({ salesrep: z.string().trim().min(2).max(120), email: z.string().trim().email(), org_id: opt(z.coerce.number().int()), note: opt(z.string().max(200)) }),
+    end: async (c, k) => { await c.query(`UPDATE ar_sales_person SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
   setting: {
     table: 'setting', key: 'key', label: 'Settings', editRoles: ['AP_ADMIN', 'ADMIN'], approveRoles: ['AP_ADMIN', 'ADMIN'], order: 'key',   // per key: settingRole()
     search: ['key', 'description'],
@@ -485,7 +545,7 @@ export default async function masterRoutes(app: FastifyInstance) {
   app.get('/api/masters', { preHandler: requireUser() }, async () =>
     Object.entries(MASTERS).map(([k, m]) => ({ entity: k, label: m.label, editRoles: m.editRoles, approveRoles: m.approveRoles ?? ['AP_FINANCE'] })));
 
-  app.get('/api/masters/:entity', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'MASTER_DATA', 'AP_ADMIN', 'AP_MANAGER') }, async (req, reply) => {
+  app.get('/api/masters/:entity', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'MASTER_DATA', 'AP_ADMIN', 'AP_MANAGER', 'AR_TEAM', 'AR_APPROVER', 'AR_HEAD') }, async (req, reply) => {
     const m = MASTERS[(req.params as { entity: string }).entity];
     if (!m) return reply.code(404).send({ error: 'Unknown master' });
     const { q = '', limit = '200', offset = '0' } = req.query as Record<string, string>;
@@ -563,7 +623,7 @@ export default async function masterRoutes(app: FastifyInstance) {
     return { id, status: 'PENDING' };
   });
 
-  app.get('/api/change-requests', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AP_MANAGER') }, async (req) => {
+  app.get('/api/change-requests', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AP_MANAGER', 'AR_APPROVER', 'AR_HEAD') }, async (req) => {
     const { status = 'PENDING', entity = '' } = req.query as Record<string, string>;
     // v48e (4.32): each request says whether this user may decide it, and which role decides
     return (await pool.query(
@@ -579,7 +639,7 @@ export default async function masterRoutes(app: FastifyInstance) {
 
   const noteBody = z.object({ note: z.string().trim().max(300).optional() });
   for (const verdict of ['approve', 'reject'] as const) {
-    app.post(`/api/change-requests/:id/${verdict}`, { preHandler: requireUser('AP_FINANCE', 'AP_ADMIN', 'ADMIN') }, async (req, reply) => {
+    app.post(`/api/change-requests/:id/${verdict}`, { preHandler: requireUser('AP_FINANCE', 'AP_ADMIN', 'ADMIN', 'AR_APPROVER', 'AR_HEAD') }, async (req, reply) => {
       const id = Number((req.params as { id: string }).id);
       const note = noteBody.safeParse(req.body ?? {}).data?.note ?? null;
       return tx(async c => {

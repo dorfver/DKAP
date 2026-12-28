@@ -8,7 +8,7 @@ import { History } from '../components/History';
 import { Field } from '../components/Ui';
 import { DraftList, useDrafts } from '../components/Drafts';
 
-const ROLES = [['REQUESTER', 'Requester'], ['APPROVER', 'Approver'], ['AP_FINANCE', 'AP Finance'], ['MASTER_DATA', 'Master Data'], ['INDEXER', 'Indexer'], ['CFO', 'CFO'], ['DIRECT_TAX', 'Direct Tax'], ['AP_MANAGER', 'AP Manager'], ['AVP_FINANCE', 'AVP / VP Finance'], ['GST_TAX', 'Tax team (GST)'], ['AUDITOR', 'Auditor (read-only)'], ['AP_ADMIN', 'AP Admin'], ['ADMIN', 'Admin'], ['SUPPLIER', 'Supplier']];
+const ROLES = [['REQUESTER', 'Requester'], ['APPROVER', 'Approver'], ['AP_FINANCE', 'AP Finance'], ['MASTER_DATA', 'Master Data'], ['INDEXER', 'Indexer'], ['CFO', 'CFO'], ['DIRECT_TAX', 'Direct Tax'], ['AP_MANAGER', 'AP Manager'], ['AVP_FINANCE', 'AVP / VP Finance'], ['GST_TAX', 'Tax team (GST)'], ['AUDITOR', 'Auditor (read-only)'], ['AP_ADMIN', 'AP Admin'], ['EXIM_TEAM', 'EXIM Team'], ['AR_TEAM', 'AR team (preparer)'], ['AR_APPROVER', 'AR approver'], ['AR_HEAD', 'AR Head'], ['SALES_HOD', 'Sales HOD (KPI deductions)'], ['SUPPLY_CHAIN', 'Supply Chain (LD deductions)'], ['ADMIN', 'Admin'], ['SUPPLIER', 'Supplier']];
 const OUS = [[722, 'Taloja / Mumbai (722)'], [102, 'Dadra (102)'], [1193, 'Dahej (1193)'], [1499, 'Filtra / Lote (1499)'], [1801, 'Mundra (1801)']] as const;
 export const roleName = (c: string) => ROLES.find(r => r[0] === c)?.[1] ?? c;
 export const ouShort = (o: number) => OUS.find(x => x[0] === o)?.[1].replace(/ \(\d+\)$/, '') ?? String(o);
@@ -178,6 +178,7 @@ function Details({ u, onClose, onSave, view, me, err }: { u: U; onClose: () => v
   const [b, setB] = useState({ mobile: u.mobile ?? '', ouAccess: u.ou_access, validUntil: u.valid_until ? String(u.valid_until).slice(0, 10) : '', reason: '', employeeCode: '' });
   const [add, setAdd] = useState<{ role: string; orgId: number }[]>([]); const [remove, setRemove] = useState<number[]>([]);
   const link = !view && !u.employee_code && u.user_type === 'STAFF';
+  const [picked, setPicked] = useState<any>(null);
   const opts = ROLES.filter(r => (u.user_type === 'SUPPLIER') === (r[0] === 'SUPPLIER'));
   const lost = u.roles.filter(r => r.orgId != null && !b.ouAccess.includes(r.orgId) && !remove.includes(r.id));
   return <Modal title={`${view ? 'View access' : 'Access'} – ${u.full_name}`} onClose={onClose}>
@@ -185,12 +186,13 @@ function Details({ u, onClose, onSave, view, me, err }: { u: U; onClose: () => v
     {view && <div className="msg info">View only – {u.status}. Nothing can be changed here{u.status === 'ENDED' || u.status === 'DISABLED' ? '' : '; use Change access to ask for a change'}.</div>}
     <div className="form4">
       <div className="span2"><Field label={`Employee${link ? ' (link once)' : ''}`} hint={link ? 'Created at install without an employee code: link the employee master row once.' : undefined}>{link
-        ? <Lov set="employee" value={b.employeeCode || null} onPick={c => setB({ ...b, employeeCode: c ?? '' })} placeholder="Type the employee code or name" />
+        ? <Lov set="employee" value={b.employeeCode || null} onPick={(c, i) => { setB({ ...b, employeeCode: c ?? '' }); setPicked(i); }} placeholder="Type the employee code or name" />
         : <input className="ro" disabled value={u.employee_code ? `${u.employee_code} – ${u.full_name}` : u.full_name} />}</Field></div>
-      <Field label="Unit"><input className="ro" disabled value={u.unit ?? ''} /></Field>
-      <Field label="Department"><input className="ro" disabled value={u.department ?? ''} /></Field>
+      {/* v48f (tracker row 24): link once - unit, department and location show as soon as the employee is picked */}
+      <Field label="Unit"><input className="ro" disabled value={picked?.attrs?.unit ?? u.unit ?? ''} /></Field>
+      <Field label="Department"><input className="ro" disabled value={picked?.attrs?.department ?? u.department ?? ''} /></Field>
       <Field label="User ID (DK e-mail)"><input className="ro" disabled value={u.login_id} /></Field>
-      <Field label="Location"><input className="ro" disabled value={u.location ?? ''} /></Field>
+      <Field label="Location"><input className="ro" disabled value={picked?.attrs?.location ?? u.location ?? ''} /></Field>
       <Field label="Mobile"><input value={b.mobile} disabled={view} className={view ? 'ro' : undefined} onChange={e => setB({ ...b, mobile: e.target.value })} placeholder={view ? '' : 'Optional'} /></Field>
       <Field label="Valid until"><input type="date" value={b.validUntil} disabled={view} className={view ? 'ro' : undefined} onChange={e => setB({ ...b, validUntil: e.target.value })} /></Field>
       <div className="span4"><Field label="OU access (operating units this user may work in)" req>{view ? <input className="ro" disabled value={b.ouAccess.map(o => ouName(o)).join(', ') || 'None'} /> : <OuPick value={b.ouAccess} onChange={ouAccess => setB({ ...b, ouAccess })} />}</Field></div>

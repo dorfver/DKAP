@@ -145,14 +145,24 @@ export async function refreshLov(): Promise<JobResult> {
   let sup: Record<string, any>[] = [];
   try {
     sup = await ora.select(
-      `SELECT DISTINCT supplier_number, vendor_name, vendor_id, vendor_site_id, vendor_site_code, org_id, tds_section
+      `SELECT DISTINCT supplier_number, vendor_name, vendor_id, vendor_site_id, vendor_site_code, org_id, tds_section, hold_all_payments_flag, enabled_flag,
+              TO_CHAR(end_date_active, 'YYYY-MM-DD') AS end_date_active
          FROM apps.xxdk_ap_portal_sup_v
         WHERE (inactive_date IS NULL OR inactive_date > SYSDATE) AND org_id IN (722, 102, 1193, 1499, 1801)`);
     for (const r of sup) {
-      add('oracle_supplier', String(r.supplier_number), String(r.vendor_name), { vendorId: Number(r.vendor_id) });
+      // v48f (tracker row 8): supplier inactive (enabled / end date) and site "Hold all payments" kept for the blocked-supplier pop-up
+      add('oracle_supplier', String(r.supplier_number), String(r.vendor_name), { vendorId: Number(r.vendor_id), enabled: r.enabled_flag ?? 'Y', endDate: r.end_date_active ?? null });
       add('oracle_site', String(r.vendor_site_id), `${r.vendor_site_code} · ${ouName(r.org_id)}`,
-        { orgId: Number(r.org_id), siteCode: r.vendor_site_code, tds: r.tds_section ?? null, supplierNumber: String(r.supplier_number) }, String(r.supplier_number));
+        { orgId: Number(r.org_id), siteCode: r.vendor_site_code, tds: r.tds_section ?? null, supplierNumber: String(r.supplier_number), vendorSiteId: Number(r.vendor_site_id),
+          holdAll: r.hold_all_payments_flag === 'Y' ? 'Y' : 'N' }, String(r.supplier_number));
     }
+    // supplier-level "Hold all payments" (views v1.40, V61); skipped until the view exists
+    try {
+      const held = await ora.select(`SELECT supplier_number FROM apps.xxdk_ap_portal_sup_hold_v WHERE hold_all_payments_flag = 'Y' OR NVL(enabled_flag,'Y') = 'N' OR end_date_active <= SYSDATE`);
+      const set = new Set(held.map(h => String(h.supplier_number)));
+      for (const row of sets.get('oracle_supplier') ?? []) if (set.has(row.code)) row.attrs = { ...(row.attrs ?? {}), holdAll: 'Y' };
+      detail.held_suppliers = held.length;
+    } catch (e) { detail.held_suppliers = `views v1.40 not run: ${(e as Error).message.slice(0, 80)}`; }
   } catch (e) { detail.suppliers = `not read: ${(e as Error).message.slice(0, 120)}`; }
   // v46i (3.41 pt 5, 3.42 pt 4): PIN code and town of each Dorf Ketal location (V49, views v1.34) - the reader matches the bill-to address
   try {
@@ -374,7 +384,7 @@ export type TdsCheck = {
   status: 'OK' | 'MISMATCH' | 'NO_TDS_SECTION' | 'NO_VENDOR_TYPE' | 'NO_SETUP_FOR_VENDOR_TYPE' | 'NO_RATE_IN_FORCE' | 'AMBIGUOUS';
   canLoad: boolean;
   message: string;
-  expected?: { section: string; rate: number; vendorType: string; setup: string; lowerDeduction: boolean; certificate: string | null; certificateFrom?: string | null; certificateTo?: string | null };
+  expected?: { section: string; rate: number; vendorType: string; setup: string; lowerDeduction: boolean; certificate: string | null; certificateFrom?: string | null; certificateTo?: string | null; upTo?: number | null };
 };
 
 const normSection = (s: unknown) => String(s ?? '').toUpperCase().replace(/[\s.]/g, '');
@@ -400,6 +410,7 @@ export function evaluateTds(rows: Row[], inv: { section?: string | null; rate?: 
     section: String(c.section_code), rate: rates[0], vendorType: String(c.tds_vendor_type), setup: String(c.threshold_setup_name),
     lowerDeduction: c.lower_deduction_flag === 'Y', certificate: c.certificate_number ?? null,
     certificateFrom: day(c.certificate_from) ?? null, certificateTo: day(c.certificate_to) ?? null,   // v47i (3.79 point 9)
+    upTo: c.slab_to_amount != null ? Number(c.slab_to_amount) : null,   // v48f: cumulative limit of a lower-deduction certificate
   };
   if (rates.length > 1) return { status: 'AMBIGUOUS', canLoad: false, expected, message: `Oracle has more than one TDS rate in force for this site (${rates.join('%, ')}%). AP must check the setup before loading.` };
   if (inv.section == null && inv.rate == null) return { status: 'OK', canLoad: true, expected, message: `Oracle will apply ${expected.section} at ${expected.rate}%.` };
@@ -418,6 +429,18 @@ export async function checkTds(vendorSiteId: number, inv: { section?: string | n
             certificate_from, certificate_to, threshold_type, slab_from_amount, tds_rate
        FROM apps.xxdk_ap_portal_tds_site_v
       WHERE vendor_site_id = :site`, { site: vendorSiteId });
+  // v48f (tracker rows 30 / 31, views v1.40 V62): a lower-deduction set-up keeps its rate on the tax category of its cumulative
+  // slab (JAI_AP_TDS_THHOLD_TYPES -> JAI_AP_TDS_THHOLD_TAXES -> JAI_TAX_CATEGORY_LINES -> tax rate), not on the slab table
+  if (rows.some(r => r.lower_deduction_flag === 'Y' && r.tds_rate == null)) {
+    try {
+      const low = await ora.select(`SELECT section_code, threshold_hdr_id, certificate_number, certificate_from, certificate_to, threshold_type, slab_from_amount, slab_to_amount, tds_rate, tax_rate_code
+                                      FROM apps.xxdk_ap_portal_tds_lower_v WHERE vendor_site_id = :site`, { site: vendorSiteId });
+      for (const l of low) {
+        const r = rows.find(x => x.lower_deduction_flag === 'Y' && x.tds_rate == null && (x.certificate_number ?? '') === (l.certificate_number ?? ''));
+        if (r && l.tds_rate != null && (l.slab_from_amount == null || Number(l.slab_from_amount) <= 1)) Object.assign(r, { tds_rate: l.tds_rate, slab_to_amount: l.slab_to_amount, setup_status: 'OK', tax_rate_code: l.tax_rate_code });
+      }
+    } catch { /* views v1.40 not run yet: the company rate stays */ }
+  }
   return evaluateTds(rows, inv);
 }
 

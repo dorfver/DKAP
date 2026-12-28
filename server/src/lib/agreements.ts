@@ -257,3 +257,35 @@ export function chargeAccount(charges: any[], description: string): string | nul
 }
 
 export const inForceOn = (a: any, date: string) => date >= String(a.valid_from) && (a.valid_to == null || date <= String(a.valid_to));
+
+// ---------------------------------------------------------------- v48f (tracker row 37): agreement expiry notices
+/** Daily: the agreement owner, AP Finance of the unit and the supplier are e-mailed at the agreement's renewal alert days
+ *  (default 90), then 30 and 7 days before it ends; owner and AP Finance also get a My work item (AGREEMENT_EXPIRY).
+ *  Each notice goes once (agreement_notice). The lock on bills dated after the end date is unchanged. */
+export async function agreementExpiryTick(db: Q, now = new Date()): Promise<number> {
+  const { sendMail } = await import('./mail.js');
+  const { roleUsers } = await import('./work.js');
+  const today = new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+  const rows = (await db.query(`SELECT a.id, a.agreement_no, a.org_id, a.supplier_number, a.valid_to::text AS vt, COALESCE(a.renewal_alert_days, 90) AS alert,
+                                       a.owner_name, a.created_by, (a.valid_to - $1::date) AS left
+                                  FROM agreement a WHERE a.status='ACTIVE' AND a.valid_to IS NOT NULL AND a.valid_to >= $1::date
+                                   AND (a.valid_to - $1::date) <= GREATEST(COALESCE(a.renewal_alert_days, 90), 30)`, [today])).rows;
+  let n = 0;
+  for (const a of rows) {
+    const left = Number(a.left);
+    const stage = left <= 7 ? 7 : left <= 30 ? 30 : Number(a.alert);
+    if (left > stage) continue;
+    if (!(await db.query(`INSERT INTO agreement_notice(agreement_id, stage) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING 1`, [a.id, stage])).rowCount) continue;
+    const owner = (await db.query(`SELECT login_id, full_name FROM app_user WHERE status='ACTIVE' AND (lower(full_name)=lower($1) OR id=$2) ORDER BY (lower(full_name)=lower($1)) DESC LIMIT 1`,
+      [a.owner_name ?? '', a.created_by ?? 0])).rows[0];
+    const ap = await roleUsers(db, ['AP_FINANCE'], Number(a.org_id));
+    const sup = (await db.query(`SELECT c.legal_name, u.login_id FROM supplier_case c LEFT JOIN app_user u ON u.id=c.app_user_id WHERE c.supplier_number=$1 AND c.status='ACTIVE' LIMIT 1`, [a.supplier_number])).rows[0];
+    const dmy = `${a.vt.slice(8, 10)}-${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(a.vt.slice(5, 7)) - 1]}-${a.vt.slice(0, 4)}`;
+    const subj = `Agreement ${a.agreement_no} ends on ${dmy} (${left} days)`;
+    const body = `Agreement ${a.agreement_no}${sup?.legal_name ? ` with ${sup.legal_name}` : ''} ends on ${dmy}, in ${left} days.\n\nBills dated after the end date cannot be submitted against it. Please renew or extend it in time (Agreements & rate contracts).`;
+    for (const to of [...new Set([owner?.login_id, ...ap.map(u => u.login_id)].filter(Boolean))]) await sendMail(db, to, subj, body);
+    if (sup?.login_id) await sendMail(db, sup.login_id, `Dorf Ketal agreement ${a.agreement_no} ends on ${dmy}`, `Your agreement ${a.agreement_no} with Dorf Ketal ends on ${dmy}, in ${left} days. Invoices dated after that date cannot be submitted against it. Please contact your Dorf Ketal contact to renew it.`);
+    n++;
+  }
+  return n;
+}

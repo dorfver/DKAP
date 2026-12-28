@@ -88,6 +88,17 @@ export function requireUser(...roles: string[]) {
     if (req.user.mustChangePassword) return reply.code(403).send({ error: 'Please change your password first', code: 'PASSWORD_CHANGE' });
     if (req.user.readOnly && !['GET', 'HEAD'].includes(req.method) && !auditorMayPost(req.url))
       return reply.code(403).send({ error: 'Auditor access is view only: nothing can be changed with it', code: 'READ_ONLY' });
+    // v48f (tracker row 36): an advance with DBK claimed by Dorf Ketal is reviewed by the EXIM Team instead of AP Finance.
+    // On such a bill the EXIM Team acts with AP Finance's rights, and AP Finance alone may only look.
+    const billId = /^\/api\/invoices\/(\d+)(\/|$|\?)/.exec(req.url)?.[1];
+    if (billId && roles.includes('AP_FINANCE')) {
+      const team = (await pool.query(`SELECT review_team FROM invoice WHERE id=$1`, [Number(billId)])).rows[0]?.review_team;
+      if (team === 'EXIM') {
+        if (hasRole(req.user, 'EXIM_TEAM')) { if (!hasRole(req.user, 'AP_FINANCE')) req.user.roles = [...req.user.roles, ...req.user.roles.filter(r => r.role === 'EXIM_TEAM').map(r => ({ role: 'AP_FINANCE', orgId: r.orgId }))]; return; }
+        if (!['GET', 'HEAD'].includes(req.method) && hasRole(req.user, 'AP_FINANCE') && !hasRole(req.user, ...roles.filter(r => r !== 'AP_FINANCE')))
+          return reply.code(403).send({ error: 'This advance is reviewed by the EXIM Team (duty drawback claimed by Dorf Ketal), not AP Finance' });
+      }
+    }
     if (roles.length && !hasRole(req.user, ...roles)) return reply.code(403).send({ error: 'Your role does not allow this' });
   };
 }

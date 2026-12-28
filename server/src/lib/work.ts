@@ -40,6 +40,12 @@ export const WORK_ROLES: Record<string, string[]> = {
   ADVANCE_APPLY: ['AP_FINANCE'], ADVANCE_CLOSE: ['AP_MANAGER'], BUYER_FLAG: ['AP_FINANCE'],
   // v47g (3.70 - 3.72 point 6)
   INTAKE_SUPPLIER: ['AP_FINANCE'],
+  // v48f (tracker rows 5 / 36 / 9 / 27)
+  ADVANCE_APM: ['AP_MANAGER'], EXIM_REVIEW: ['EXIM_TEAM'], ONE_TIME_VENDOR: ['AP_MANAGER'], BRS_ITEM: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER'],
+  AGREEMENT_EXPIRY: ['AP_FINANCE', 'REQUESTER', 'APPROVER'],
+  // v48g AR receipts (G6 / G11) and bank guarantees (rows 14 / 15)
+  AR_PREPARE: ['AR_TEAM'], AR_APPROVE: ['AR_APPROVER', 'AR_HEAD'], AR_DEDUCTION: ['SALES_HOD', 'SUPPLY_CHAIN'], AR_ERROR: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'], AR_MOVE: ['AR_APPROVER', 'AR_HEAD'],
+  BG_RECORD: ['AP_FINANCE'], BG_HOLD: ['AP_FINANCE'], BG_EXPIRY: ['AP_FINANCE'], BG_ACTION: ['AP_MANAGER'], BG_UPLOAD: ['AP_FINANCE'],
 };
 export const WORK_LABEL: Record<string, string> = {
   INDEXING: 'Indexing', APPROVAL: 'Approval', AP_REVIEW: 'AP review', DIRECT_TAX: 'Direct Tax review', ORACLE_ERROR: 'Oracle error on a bill',
@@ -50,6 +56,11 @@ export const WORK_LABEL: Record<string, string> = {
   GST_HOLD: 'GST not in 2B: hold the GST?', GST_RELEASE: 'In 2B now: release the held GST', GST_PAID_NOT_IN_2B: 'Paid while not in GSTR-2B',
   GST_2B_OVERDUE: 'Not in GSTR-2B for months', ADVANCE_APPLY: 'Open advances: apply in Oracle', ADVANCE_CLOSE: 'Advance closing to approve', BUYER_FLAG: 'Flagged to the buyer',
   INTAKE_SUPPLIER: 'E-mailed bill: add the supplier / GST site',
+  ADVANCE_APM: 'Advance: AP Manager approval', EXIM_REVIEW: 'EXIM review (advance with duty drawback)', ONE_TIME_VENDOR: 'One-time vendor payment to approve',
+  BRS_ITEM: 'Bank reconciliation item', AGREEMENT_EXPIRY: 'Agreement expiring',
+  AR_PREPARE: 'Customer receipt to prepare', AR_APPROVE: 'Customer receipt to approve', AR_DEDUCTION: 'Customer deduction to approve (KPI / LD)', AR_ERROR: 'Customer receipt: Oracle refused / held / not reconciled',
+  AR_MOVE: 'Advance to apply to invoices (approve)', BG_RECORD: 'Bank guarantee to record', BG_HOLD: 'Bank guarantee hold: apply / release in the Workbench', BG_EXPIRY: 'Bank guarantee expiring / expired',
+  BG_ACTION: 'Bank guarantee release / invocation to approve', BG_UPLOAD: 'Bank guarantee upload to approve',
 };
 
 export async function slaOf(db: Q): Promise<Record<string, Sla>> {
@@ -138,7 +149,7 @@ const firstLocOfOrg = async (db: Q, orgId: number | null) => orgId ? (await db.q
 async function candidates(db: Q): Promise<Cand[]> {
   const out: Cand[] = [];
   const bills = (await db.query(`SELECT i.id, i.portal_ref, i.invoice_num, i.kind, i.status, i.org_id, i.ou_location_id, i.approval_chain, i.dt_status, i.reviewed_by,
-                                        i.created_at, i.updated_at, i.po_stage, i.po_stage_at, c.legal_name, c.app_user_id
+                                        i.created_at, i.updated_at, i.po_stage, i.po_stage_at, i.review_team, (i.otv IS NOT NULL) AS is_otv, c.legal_name, c.app_user_id
                                    FROM invoice i JOIN supplier_case c ON c.id=i.case_id
                                   WHERE i.status IN ('PENDING_APPROVAL','AP_REVIEW','ORACLE_ERROR','SUPPLIER_CONFIRM','ROUTING_FIX') OR (i.status='RELEASED' AND i.po_stage='AP_TO_KEY') OR i.dt_status='PENDING'`)).rows;
   for (const b of bills) {
@@ -149,13 +160,15 @@ async function candidates(db: Q): Promise<Cand[]> {
     const base = { entity: 'invoice', entityId: Number(b.id), orgId: b.org_id, location, title };
     if (b.status === 'PENDING_APPROVAL') {
       const cur = chain.find(s => s.status === 'PENDING');
-      if (cur) out.push({ ...base, type: 'APPROVAL', step: `L${cur.level}`, start: lastAt ?? new Date(b.created_at), ownerId: cur.userId ? Number(cur.userId) : null, assignedBy: `Approval matrix level ${cur.level}` });
+      if (cur) out.push({ ...base, type: b.is_otv && cur.role === 'AP_MANAGER' ? 'ONE_TIME_VENDOR' : b.kind === 'ADVANCE' && cur.role === 'AP_MANAGER' ? 'ADVANCE_APM' : 'APPROVAL', step: `L${cur.level}`, start: lastAt ?? new Date(b.created_at), ownerId: cur.userId ? Number(cur.userId) : null,
+        assignedBy: b.kind === 'ADVANCE' && cur.role === 'AP_MANAGER' ? 'AP Manager of the unit (2nd advance approval)' : `Approval matrix level ${cur.level}` });
     }
     // v46: a PO bill is AP's work only at the stages AP acts on; the waits (Oracle fix, delivery, ERS) are chased by e-mail
     // v46a (prototype "PO invoices come straight here"): every PO bill in AP review is AP's; after release, again when the ERS invoice is to be keyed
     if (b.kind === 'PO' && (b.status === 'AP_REVIEW' || (b.status === 'RELEASED' && b.po_stage === 'AP_TO_KEY'))) {
       out.push({ ...base, type: 'AP_REVIEW', step: b.status === 'RELEASED' ? 'AP_TO_KEY' : (b.po_stage ?? 'CHECKS'), start: new Date(b.status === 'RELEASED' ? b.po_stage_at ?? b.updated_at : lastAt ?? b.updated_at), ctx: { billKind: 'PO' } });
-    } else if (b.status === 'AP_REVIEW') out.push({ ...base, type: 'AP_REVIEW', start: lastAt ?? new Date(b.updated_at), ctx: { billKind: 'NONPO' } });
+    } else if (b.status === 'AP_REVIEW' && b.review_team === 'EXIM') out.push({ ...base, type: 'EXIM_REVIEW', start: lastAt ?? new Date(b.updated_at), ownerRole: 'EXIM_TEAM', assignedBy: 'EXIM Team (duty drawback claimed by Dorf Ketal)' });
+    else if (b.status === 'AP_REVIEW') out.push({ ...base, type: 'AP_REVIEW', start: lastAt ?? new Date(b.updated_at), ctx: { billKind: 'NONPO' } });
     else if (b.status === 'ROUTING_FIX') out.push({ ...base, type: 'AP_REVIEW', step: 'ROUTING_FIX', start: new Date(b.updated_at), ctx: { billKind: 'NONPO' } });   // v46e point 4
     if (b.dt_status === 'PENDING') out.push({ ...base, type: 'DIRECT_TAX', start: new Date(b.updated_at), ctx: { billKind: 'NONPO' } });
     if (b.status === 'ORACLE_ERROR') out.push({ ...base, type: 'ORACLE_ERROR', start: new Date(b.updated_at), ownerId: b.reviewed_by ? Number(b.reviewed_by) : null, assignedBy: 'AP user who sent it to Oracle', ctx: { billKind: 'NONPO' } });
@@ -230,6 +243,59 @@ async function candidates(db: Q): Promise<Cand[]> {
   for (const p of (await db.query(`SELECT id, ref, org_id, po_number, revision_num, created_at FROM po_copy WHERE status='FAILED'`)).rows)
     out.push({ type: 'PO_COPY_FAILED', entity: 'po_copy', entityId: Number(p.id), orgId: Number(p.org_id), location: await firstLocOfOrg(db, Number(p.org_id)),
       title: `PO ${p.po_number} rev ${p.revision_num}: copy not printed (${p.ref})`, start: new Date(p.created_at), ownerRole: 'AP_FINANCE', assignedBy: 'Any AP user of the unit' });
+  // v48f (tracker row 37): agreement ending within its renewal alert days (notice e-mailed by agreementExpiryTick)
+  for (const a of (await db.query(`SELECT a.id, a.agreement_no, a.org_id, a.valid_to, n.sent_at FROM agreement a JOIN agreement_notice n ON n.agreement_id=a.id
+                                    WHERE a.status='ACTIVE' AND a.valid_to >= CURRENT_DATE AND n.stage = (SELECT min(stage) FROM agreement_notice x WHERE x.agreement_id=a.id)`)).rows)
+    out.push({ type: 'AGREEMENT_EXPIRY', entity: 'agreement', entityId: Number(a.id), orgId: Number(a.org_id), location: await firstLocOfOrg(db, Number(a.org_id)),
+      title: `Agreement ${a.agreement_no} ends ${String(a.valid_to instanceof Date ? a.valid_to.toISOString().slice(0, 10) : a.valid_to)}`, start: new Date(a.sent_at), ownerRole: 'AP_FINANCE', assignedBy: 'AP Finance of the unit (owner told by e-mail)' });
+  // v48f BRS (tracker row 27): open reconciliation queue items, owner from Masters > BRS owners
+  try {
+    for (const q of (await db.query(`SELECT q.id, q.item_type, q.title, q.created_at, q.owner_id, q.owner_role, a.org_id FROM brs_queue q JOIN brs_account a ON a.id=q.account_id WHERE q.status='OPEN'`)).rows)
+      out.push({ type: 'BRS_ITEM', entity: 'brs_queue', entityId: Number(q.id), step: q.item_type, orgId: q.org_id ? Number(q.org_id) : null, title: q.title, start: new Date(q.created_at),
+        ownerId: q.owner_id ? Number(q.owner_id) : null, ownerRole: q.owner_id ? null : q.owner_role ?? 'AP_FINANCE', assignedBy: 'Masters › BRS owners' });
+  } catch { /* BRS tables come with migration 062 */ }
+  // v48g AR receipts: preparing, approving, owners of KPI / LD deductions, Oracle refusals / held / not reconciled, advance moves
+  try {
+    for (const i of (await db.query(`SELECT i.id, i.ref, i.status, i.amount, i.currency, i.customer_name, i.payer_text, i.created_at, i.updated_at, i.prepared_by, i.approver_level, i.error, i.posted_at, a.org_id
+                                      FROM ar_item i JOIN brs_account a ON a.id=i.account_id
+                                     WHERE i.status IN ('NEW','TO_PREPARE','RETURNED','PREPARED','ERROR','HELD') OR (i.status='POSTED' AND i.error IS NOT NULL)`)).rows) {
+      const title = `${i.ref} ${Number(i.amount).toFixed(2)} ${i.currency} – ${i.customer_name ?? i.payer_text ?? 'payer not known'}`;
+      const base = { entity: 'ar_item', entityId: Number(i.id), orgId: i.org_id ? Number(i.org_id) : null, title };
+      if (['NEW', 'TO_PREPARE', 'RETURNED'].includes(i.status)) out.push({ ...base, type: 'AR_PREPARE', step: i.status, start: new Date(i.status === 'RETURNED' ? i.updated_at : i.created_at),
+        ownerId: i.status === 'RETURNED' && i.prepared_by ? Number(i.prepared_by) : null, ownerRole: i.status === 'RETURNED' && i.prepared_by ? null : 'AR_TEAM', assignedBy: i.status === 'RETURNED' ? 'AR user who prepared it' : 'AR team' });
+      else if (i.status === 'PREPARED') {
+        const waiting = (await db.query(`SELECT 1 FROM ar_deduction WHERE item_id=$1 AND owner_status='PENDING'`, [i.id])).rowCount;
+        if (!waiting) out.push({ ...base, type: 'AR_APPROVE', step: i.approver_level ?? 'APPROVER', start: new Date(i.updated_at), ownerRole: i.approver_level === 'HEAD' ? 'AR_HEAD' : 'AR_APPROVER', assignedBy: i.approver_level === 'HEAD' ? 'AR Head (above the AR approver\'s limit)' : 'AR approver' });
+      } else out.push({ ...base, type: 'AR_ERROR', step: i.status, start: new Date(i.updated_at), ownerRole: i.status === 'HELD' ? 'AR_APPROVER' : 'AR_TEAM', ownerId: i.status !== 'HELD' && i.prepared_by ? Number(i.prepared_by) : null,
+        assignedBy: i.status === 'HELD' ? 'AR approver decides the GL date' : 'AR user who prepared it' });
+    }
+    for (const d of (await db.query(`SELECT d.id, d.code, d.amount, c.owner, i.ref, i.customer_name, i.updated_at, l.trx_number, l.org_id FROM ar_deduction d JOIN ar_deduction_code c ON c.code=d.code JOIN ar_item i ON i.id=d.item_id JOIN ar_line l ON l.id=d.line_id
+                                     WHERE d.owner_status='PENDING' AND i.status='PREPARED'`)).rows)
+      out.push({ type: 'AR_DEDUCTION', entity: 'ar_deduction', entityId: Number(d.id), step: d.code, orgId: Number(d.org_id), title: `${d.ref} ${d.code} ${Number(d.amount).toFixed(2)} on ${d.trx_number} – ${d.customer_name ?? ''}`,
+        start: new Date(d.updated_at), ownerRole: d.owner === 'KPI' ? 'SALES_HOD' : 'SUPPLY_CHAIN', assignedBy: d.owner === 'KPI' ? 'Sales HOD' : 'Supply Chain' });
+    for (const m of (await db.query(`SELECT id, ref, org_id, customer_name, on_account, prepared_at FROM ar_move WHERE status='PREPARED'`)).rows)
+      out.push({ type: 'AR_MOVE', entity: 'ar_move', entityId: Number(m.id), orgId: Number(m.org_id), title: `${m.ref} advance of ${m.customer_name ?? ''} to invoices`, start: new Date(m.prepared_at), ownerRole: 'AR_APPROVER', assignedBy: 'AR approver (not the preparer)' });
+  } catch { /* AR tables come with migration 063 */ }
+  // v48g bank guarantees
+  try {
+    for (const r of (await db.query(`SELECT r.id, r.org_id, r.po_number, r.pbg_required, r.abg_required, r.decided_at, r.decided_by FROM bg_requirement r
+                                      WHERE (r.pbg_required AND NOT EXISTS (SELECT 1 FROM bank_guarantee g WHERE g.org_id=r.org_id AND g.po_number=r.po_number AND g.kind='PBG' AND g.status IN ('ACTIVE','RETURNED','INVOKED')))
+                                         OR (r.abg_required AND NOT EXISTS (SELECT 1 FROM bank_guarantee g WHERE g.org_id=r.org_id AND g.po_number=r.po_number AND g.kind='ABG' AND g.status IN ('ACTIVE','RETURNED','INVOKED')))`)).rows)
+      out.push({ type: 'BG_RECORD', entity: 'bg_requirement', entityId: Number(r.id), orgId: Number(r.org_id), location: await firstLocOfOrg(db, Number(r.org_id)), title: `PO ${r.po_number}: ${[r.pbg_required && 'PBG', r.abg_required && 'ABG'].filter(Boolean).join(' + ')} not recorded`,
+        start: new Date(r.decided_at), ownerId: r.decided_by ? Number(r.decided_by) : null, ownerRole: 'AP_FINANCE', assignedBy: 'AP user who set the requirement' });
+    for (const h of (await db.query(`SELECT h.id, h.kind, h.state, h.amount, h.org_id, h.po_number, h.created_at, i.portal_ref, i.reviewed_by FROM bg_hold h JOIN invoice i ON i.id=h.invoice_id WHERE h.state IN ('TO_HOLD','TO_RELEASE')`)).rows)
+      out.push({ type: 'BG_HOLD', entity: 'bg_hold', entityId: Number(h.id), step: h.state, orgId: Number(h.org_id), location: await firstLocOfOrg(db, Number(h.org_id)),
+        title: `${h.portal_ref} PO ${h.po_number}: ${h.state === 'TO_HOLD' ? 'hold' : 'release'} ${Number(h.amount).toFixed(2)} (${h.kind === 'PBG_RETENTION' ? 'PBG not received' : 'BG expired'})`, start: new Date(h.created_at),
+        ownerId: h.reviewed_by ? Number(h.reviewed_by) : null, assignedBy: 'AP user who sent the bill to Oracle' });
+    for (const g of (await db.query(`SELECT id, ref, bg_number, po_number, org_id, expiry_date, status, created_by FROM bank_guarantee WHERE (status='ACTIVE' AND expiry_date <= CURRENT_DATE + 15) OR status='EXPIRED'`)).rows)
+      out.push({ type: 'BG_EXPIRY', entity: 'bank_guarantee', entityId: Number(g.id), step: g.status, orgId: Number(g.org_id), location: await firstLocOfOrg(db, Number(g.org_id)),
+        title: `${g.bg_number} PO ${g.po_number} ${g.status === 'EXPIRED' ? 'expired' : 'expires'} ${String(g.expiry_date instanceof Date ? g.expiry_date.toISOString().slice(0, 10) : g.expiry_date)}: extension, return or invocation`,
+        start: new Date(g.expiry_date), ownerRole: 'AP_FINANCE', assignedBy: 'AP Finance of the unit' });
+    for (const a of (await db.query(`SELECT a.id, a.kind, a.requested_at, b.bg_number, b.po_number, b.org_id FROM bg_action a JOIN bank_guarantee b ON b.id=a.bg_id WHERE a.status='PENDING'`)).rows)
+      out.push({ type: 'BG_ACTION', entity: 'bg_action', entityId: Number(a.id), step: a.kind, orgId: Number(a.org_id), title: `${a.kind === 'RETURN' ? 'Return' : 'Invoke'} ${a.bg_number} (PO ${a.po_number})`, start: new Date(a.requested_at), ownerRole: 'AP_MANAGER', assignedBy: 'AP Manager (buyer confirmed)' });
+    for (const u of (await db.query(`SELECT id, file_name, uploaded_at FROM bg_upload WHERE status='PENDING'`)).rows)
+      out.push({ type: 'BG_UPLOAD', entity: 'bg_upload', entityId: Number(u.id), title: `Bank guarantee upload ${u.file_name}`, start: new Date(u.uploaded_at), ownerRole: 'AP_FINANCE', assignedBy: 'A second AP user (not the uploader)' });
+  } catch { /* BG tables come with migration 063 */ }
   return out;
 }
 
@@ -355,6 +421,7 @@ export async function sendWorkDigest(db: Q, now = new Date()): Promise<number> {
   if (!(await db.query(`INSERT INTO gst_notice(kind, key) VALUES ('WORK_DIGEST', $1) ON CONFLICT DO NOTHING RETURNING 1`, [day])).rowCount) return 0;
   const rows = (await db.query(`SELECT d.*, w.status AS item_status FROM work_digest d LEFT JOIN work_item w ON w.id=d.work_item_id
                                  WHERE d.sent_at IS NULL ORDER BY d.to_email, d.work_type, d.kind, d.id`)).rows;
+  const sla = await slaOf(db);   // v48f (tracker row 17): the wording follows the case - due today, daily reminder or escalated
   const groups = new Map<string, any[]>();
   for (const r of rows) { const k = `${r.to_email}|${r.work_type}`; if (!groups.has(k)) groups.set(k, []); groups.get(k)!.push(r); }
   let sent = 0;
@@ -370,7 +437,7 @@ export async function sendWorkDigest(db: Q, now = new Date()): Promise<number> {
       const label = WORK_LABEL[type] ?? type;
       const who = (await db.query(`SELECT full_name FROM app_user WHERE lower(login_id)=$1 LIMIT 1`, [to])).rows[0]?.full_name ?? null;
       const n = (kind: string) => items.filter(x => x.kind === kind).length;
-      const parts = [n('ESC2') && `${n('ESC2')} still overdue`, n('ESC1') && `${n('ESC1')} overdue`, n('DUE') && `${n('DUE')} due today`].filter(Boolean).join(', ');
+      const parts = [n('ESC2') && `${n('ESC2')} still overdue`, n('ESC1') && `${n('ESC1')} overdue`, n('DUE') && `${n('DUE')} ${sla[type]?.daily ? 'waiting for your decision' : 'due today'}`].filter(Boolean).join(', ');
       const KIND: Record<string, string> = { DUE: 'Due today', ESC1: 'Overdue – escalated', ESC2: 'Still overdue (level 2)' };
       const head = ['Status', 'Item', 'Due', 'Owner'];
       const lines = items.map(x => [KIND[x.kind], String(x.line.title), dmy(x.line.due), String(x.line.owner ?? '—')]);
@@ -383,7 +450,7 @@ ${label}: ${parts} as of ${dmy(now)}.${n('ESC1') + n('ESC2') ? ' The overdue ite
         + (attach ? `The ${items.length} items are in the attached Excel file.` : textTable(head, lines))
         + `
 
-Open them from My work in the AP Portal (overdue items show under "Overdue – escalated").
+${n('ESC1') + n('ESC2') ? 'Open them from My work in the AP Portal (overdue items show under "Overdue – escalated").' : sla[type]?.daily ? 'This is the daily reminder until they are decided; nothing is escalated. Open them from My work in the AP Portal.' : 'Open them from My work in the AP Portal.'}
 
 ${REGARDS}`;
       await sendMail(db, to, `AP Portal – ${label}: ${parts}`, body, false, attach);

@@ -565,11 +565,12 @@ export function TdsCard({ v, vendorSiteId, siteTds, confirm }: { v: any; vendorS
     {!vendorSiteId ? <p className="small" style={{ color: 'var(--fail)' }}>Pick the Oracle supplier site: its TDS section is the TDS Oracle deducts.</p>
       : <p className="small">Oracle site TDS: <b>{m?.section ?? siteTds ?? 'none'}</b> (applied at validation from the site, D15 1A).
           {m && <> New Sec 393 code: <b>{m.code ?? '—'}</b>{m.note ? <span className="hint"> · {m.note}</span> : null}</>}</p>}
-    {v.tdsHint?.length > 0 && <p className="small">From the line descriptions this looks like <b>{v.tdsHint.join(', ')}</b>
-      {differs ? <span style={{ color: 'var(--fail)' }}> — differs from the site's section: pick the site with the right section</span> : ''}.</p>}
+    {differs && <p className="small" style={{ color: 'var(--fail)' }}>Warning: from the line descriptions this looks like <b>{v.tdsHint.join(', ')}</b>, which differs from the site's section: pick the site with the right section.</p>}
+    {v.status === 'AP_REVIEW' && v.oracleSites?.length > 1 && <LineTds v={v} />}
     {/* v47i (3.78 / 3.79 point 9): what Oracle will deduct for the picked site (view V23), before sending; tax team review */}
     {vendorSiteId && v.tds && vendorSiteId === (v.vendorSiteId ?? v.oracleSites?.[0]?.vendorSiteId) && (v.tds.expected
-      ? <p className="small">Oracle will deduct <b>{v.tds.expected.section} at {v.tds.expected.rate}%</b>{v.tds.expected.amount != null ? <> ≈ <b>₹{Number(v.tds.expected.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</b> on the taxable value</> : ''}
+      ? v.tds.line ? <p className="small">Oracle will deduct <b>{v.tds.line}</b> <span className="hint">(the Oracle set-up of the site; tax team review)</span></p>   /* v48f rows 30 / 31 */
+      : <p className="small">Oracle will deduct <b>{v.tds.expected.section} at {v.tds.expected.rate}%</b>{v.tds.expected.amount != null ? <> ≈ <b>₹{Number(v.tds.expected.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</b> on the taxable value</> : ''}
           {v.tds.expected.lowerDeduction && <> · <b>lower-deduction certificate</b> {v.tds.expected.certificate ?? ''}{v.tds.expected.certificateFrom || v.tds.expected.certificateTo ? ` (${v.tds.expected.certificateFrom ?? '…'} to ${v.tds.expected.certificateTo ?? '…'})` : ''}</>}
           <span className="hint"> · set-up {v.tds.expected.setup}</span></p>
       : v.tds.message && <p className="small hint">{v.tds.message}</p>)}
@@ -600,4 +601,22 @@ export function LateGstCard({ v, onDone }: { v: any; onDone: (r: any) => void })
     {hrs != null && <> Reply within {hrs} hours, otherwise it is rejected automatically.</>}
     <div className="prow" style={{ marginTop: 8, gap: 8 }}><button className="btn" onClick={() => go(true)}>Accept without GST</button><button className="btn ghost danger" onClick={() => go(false)}>Reject; I will issue a new document</button></div>
     {err && <div className="msg err">{err}</div>}</div>;
+}
+
+/** v48f (tracker row 33): an invoice with two TDS sections - AP marks each line's section; at Send it becomes one Oracle invoice per
+ *  section (-A, -B) on the supplier's site that carries it, as AP books it today. */
+function LineTds({ v }: { v: any }) {
+  const secs = [...new Set((v.oracleSites ?? []).map((s: any) => s.tds).filter((t: string) => t && t !== 'No TDS'))] as string[];
+  const [open, setOpen] = useState((v.lines ?? []).some((l: any) => l.tdsSection));
+  const [vals, setVals] = useState<Record<number, string>>(() => Object.fromEntries((v.lines ?? []).map((l: any) => [l.lineNo, l.tdsSection ?? ''])));
+  const [msg, setMsg] = useState<string | null>(null);
+  if (secs.length < 2) return null;
+  const save = async () => { try { await api(`/api/invoices/${v.id}/line-tds`, { lines: Object.entries(vals).map(([k, x]) => ({ lineNo: Number(k), section: x || null })) }, 'PUT'); setMsg('Saved: the bill goes to Oracle as one invoice per section'); } catch (e: any) { setMsg(e.message); } };
+  return <div style={{ marginTop: 6 }}>
+    {!open ? <button className="btn sm ghost" onClick={() => setOpen(true)}>Two TDS sections on this invoice?</button> : <>
+      <div className="small"><b>TDS per line</b> – with two sections the bill goes to Oracle as two invoices (-A / -B), each on the site with that section.</div>
+      {(v.lines ?? []).map((l: any) => <div key={l.lineNo} className="prow small" style={{ gap: 8 }}>Line {l.lineNo} {String(l.description ?? '').slice(0, 50)}
+        <select value={vals[l.lineNo] ?? ''} onChange={e => setVals({ ...vals, [l.lineNo]: e.target.value })}><option value="">—</option>{secs.map(x => <option key={x}>{x}</option>)}</select></div>)}
+      <button className="btn sm" onClick={save}>Save TDS per line</button>{msg && <span className="small"> {msg}</span>}</>}
+  </div>;
 }

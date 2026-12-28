@@ -5,6 +5,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { supplierBlock, blockText } from '../lib/v48f.js';
 import { pool } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { requireUser } from '../lib/auth.js';
@@ -138,7 +139,7 @@ async function candidates(res: any) {
 function view(x: any, extra: object = {}) {
   const fr = fieldRows({ result: x.result, sources: x.sources });
   return {
-    id: Number(x.id), ref: x.ref, status: x.status, source: x.source, mailFrom: x.mail_from, mailSubject: x.mail_subject, mailBox: x.mail_box, orgId: x.org_id ? Number(x.org_id) : null,
+    id: Number(x.id), ref: x.ref, otv: !!x.otv, otvBy: x.otv_by ?? null, status: x.status, source: x.source, mailFrom: x.mail_from, mailSubject: x.mail_subject, mailBox: x.mail_box, orgId: x.org_id ? Number(x.org_id) : null,
     why: x.why, note: x.note, createdAt: x.created_at, createdBy: x.created_by_name ?? (x.intake_id ? 'E-mail intake' : null), indexedBy: x.indexed_by_name, indexedAt: x.indexed_at, fileName: x.file_name, mime: x.mime,
     readingId: Number(x.reading_id), caseId: x.case_id ? Number(x.case_id) : null, supplierBy: x.supplier_by ?? null, supplier: x.legal_name ?? null, supplierNumber: x.supplier_number ?? null,
     invoiceId: x.invoice_id ? Number(x.invoice_id) : null, portalRef: x.portal_ref ?? null, confirmed: x.fields ?? {},
@@ -322,6 +323,10 @@ export function indexerRoutes(app: FastifyInstance, deps: Deps) {
     if (x.status !== 'TO_INDEX') return reply.code(400).send({ error: 'Already done' });
     try {
       const c = await caseOf(x);
+      // v48f (tracker row 8): blocked supplier - pop-up and indexing stops
+      { const orgId = Number((req.body as any)?.draft?.orgId ?? x.org_id ?? 0) || null;
+        const blk = await supplierBlock(pool, { caseId: c?.id ? Number(c.id) : null, supplierNumber: c?.supplier_number ?? null, orgId });
+        if (blk.blocked) return reply.code(400).send({ error: blockText(blk), blocked: blk }); }
       const reading = await readingFor(x);
       (req.body as any).draft = { ...(req.body as any)?.draft, readingId: Number(reading.id) };
       delete (req.body as any).file;   // v47g (3.70 point 2a): the invoice file is the queue item's own file; anything sent is ignored

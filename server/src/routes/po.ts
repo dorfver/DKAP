@@ -6,6 +6,7 @@
 import { supplierVisibleFrom } from '../lib/poAge.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { poExtra } from '../lib/v48f.js';
 import { pool, tx } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { hasRole, requireUser } from '../lib/auth.js';
@@ -90,7 +91,7 @@ async function poDetail(ora: OracleSource, orgId: number, poHeaderId: number, au
     [orgId, h.ship_to_organization_id ? Number(h.ship_to_organization_id) : null])).rows[0]
     ?? (await pool.query(`SELECT dk_gstin, location_code, dashboard_location, ou_name FROM ou_location WHERE org_id=$1 AND active ORDER BY id LIMIT 1`, [orgId])).rows[0];
   // portal bills against the PO (supplier: its own), GRN → bill
-  const bills = (await pool.query(`SELECT i.id, i.portal_ref, i.invoice_num, i.invoice_date, i.invoice_total, i.status, i.case_id, i.kind FROM invoice i
+  const bills = (await pool.query(`SELECT i.id, i.portal_ref, i.invoice_num, i.invoice_date, i.invoice_total, i.status, i.case_id, i.kind, i.oracle_invoice_id FROM invoice i
                                     WHERE i.po_header_id=$1 AND i.status NOT IN ('CANCELLED') ${aud.kind === 'SUPPLIER' ? 'AND i.case_id=$2' : "AND i.status <> 'DRAFT'"} ORDER BY i.id`,
     aud.kind === 'SUPPLIER' ? [poHeaderId, aud.caseId] : [poHeaderId])).rows;
   const links = bills.length ? (await pool.query(`SELECT l.shipment_line_id, i.invoice_num, i.status FROM po_grn_link l JOIN invoice i ON i.id=l.invoice_id
@@ -151,7 +152,22 @@ async function poDetail(ora: OracleSource, orgId: number, poHeaderId: number, au
   // supplier GSTIN of the PO's supplier site (portal master: Oracle site ↔ GST registration)
   const supGstin = h.vendor_site_id ? (await pool.query(`SELECT s.gstin FROM supplier_oracle_site o JOIN supplier_site s ON s.id=o.gst_site_id WHERE o.vendor_site_id=$1 AND o.org_id=$2 LIMIT 1`,
     [Number(h.vendor_site_id), orgId])).rows[0]?.gstin ?? null : null;
+  // v48f (tracker row 22): payment details of each booked invoice from the portal's copy of Oracle payments (no view change)
+  const payIds = [...bills.filter(b => b.oracle_invoice_id).map(b => Number(b.oracle_invoice_id)), ...oraInv.map(x => Number(x.invoice_id))];
+  const pays = new Map<number, Row[]>();
+  for (const p of (await pool.query(`SELECT invoice_id, check_date, amount_paid, COALESCE(payment_voucher, check_number) AS ref, utr FROM ora_payment
+                                      WHERE invoice_id = ANY($1) AND void_date IS NULL ORDER BY check_date`, [payIds])).rows) {
+    const k = Number(p.invoice_id); if (!pays.has(k)) pays.set(k, []); pays.get(k)!.push(p);
+  }
+  const payOf = (oracleInvoiceId: unknown) => {
+    const l = oracleInvoiceId ? pays.get(Number(oracleInvoiceId)) ?? [] : [];
+    return l.length ? { paidOn: day(l[l.length - 1].check_date), paymentRef: l.map(x => x.ref).filter(Boolean).join(', ') || null,
+      utr: l.map(x => x.utr).filter(Boolean).join(', ') || null, amountPaid: l.reduce((a, x) => a + num(x.amount_paid), 0) } : { paidOn: null, paymentRef: null, utr: null, amountPaid: null };
+  };
+  // v48f (tracker rows 12 / 35): terms description and the DBK fields of the PO header DFF (views v1.40, V60)
+  const extra = await poExtra(ora, orgId, String(h.po_number));
   return {
+    termsDescription: extra?.termsDescription ?? null, dbk: extra?.dbk ?? null,
     orgId, ouName: loc?.ou_name ?? null, poHeaderId, poNumber: String(h.po_number), revision: num(h.revision_num), type: hdr?.type_lookup_code ?? 'STANDARD', pendingRevision: revision,
     status: statusLabel(h.authorization_status, h.po_closed_code), open: !['CLOSED', 'FINALLY CLOSED'].includes(String(h.po_closed_code ?? 'OPEN')),
     poDate: day(h.po_date ?? hdr?.po_date ?? h.approved_date), approvedDate: day(h.approved_date), buyer: hdr?.buyer_name ?? null, currency: h.currency_code,
@@ -186,9 +202,9 @@ async function poDetail(ora: OracleSource, orgId: number, poHeaderId: number, au
         invoice: b.length ? b.map(x => `${x.invoice_num} ${x.status === 'IN_ORACLE' ? 'In Oracle' : x.status === 'RELEASED' ? 'Released' : 'With AP'}`).join(', ') : 'Not invoiced' };
     }),
     invoices: [
-      ...bills.filter(b => b.kind === 'PO').map(b => ({ source: 'PORTAL', id: Number(b.id), ref: b.portal_ref, invoiceNum: b.invoice_num, date: day(b.invoice_date), amount: num(b.invoice_total), status: b.status })),
+      ...bills.filter(b => b.kind === 'PO').map(b => ({ source: 'PORTAL', id: Number(b.id), ref: b.portal_ref, invoiceNum: b.invoice_num, date: day(b.invoice_date), amount: num(b.invoice_total), status: b.status, ...payOf(b.oracle_invoice_id) })),
       ...oraInv.map(x => { const st = ersStatus.get(Number(x.invoice_id));
-        const base = { source: 'ORACLE', id: Number(x.invoice_id), ref: null, invoiceNum: x.invoice_num, date: day(x.invoice_date), amount: num(x.invoice_amount), receiptNum: x.receipt_num };
+        const base = { source: 'ORACLE', id: Number(x.invoice_id), ref: null, invoiceNum: x.invoice_num, date: day(x.invoice_date), amount: num(x.invoice_amount), receiptNum: x.receipt_num, ...payOf(x.invoice_id) };
         if (aud.kind === 'SUPPLIER') { const f = ersForSupplier(x); return { ...base, status: f.status, voucher: f.voucher, canBill: f.canBill, poNumber: h.po_number }; }
         return { ...base, status: st?.payment_status_flag === 'Y' ? 'Paid' : st?.validation_status ?? 'In Oracle', voucher: st?.doc_sequence_value ?? null }; }),
     ],
@@ -505,6 +521,12 @@ export default async function poRoutes(app: FastifyInstance) {
   app.get('/api/po/unclaimed', { preHandler: requireUser(...STAFF) }, async (req) => {
     const o = orgsOf(req);
     return unclaimedErs(pool, await needOracle(), o.includes(null) ? ALL_ORGS : (o.map(Number)));
+  });
+  // v48f (tracker row 18): My work opens the PO of a PO copy item, whatever the PO's status
+  app.get('/api/po-copy-info/:id', { preHandler: requireUser(...STAFF) }, async (req, reply) => {
+    const c = (await pool.query(`SELECT org_id, po_header_id, po_number FROM po_copy WHERE id=$1`, [Number((req.params as any).id)])).rows[0];
+    if (!c || !allowed(req, Number(c.org_id))) return reply.code(404).send({ error: 'Not found' });
+    return { orgId: Number(c.org_id), poHeaderId: Number(c.po_header_id), poNumber: c.po_number };
   });
   app.get('/api/po-copies/failed', { preHandler: requireUser(...STAFF) }, async (req) => {
     const o = orgsOf(req);

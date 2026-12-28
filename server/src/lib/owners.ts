@@ -9,7 +9,8 @@ export const settingRole = (key: string) => IT_SETTINGS.test(key) ? 'ADMIN' : 'A
 export const AP_ADMIN_MASTERS = ['work_owner', 'stores_contact', 'department_hod', 'cost_centre_hod', 'ou_location'];
 /** Role that approves a change request of this table / key. */
 export function approverRole(table: string, key?: string | null): string {
-  if (table === 'setting') return key ? settingRole(key) : 'AP_ADMIN';
+  if (table === 'setting') return key === 'one_time_vendor' ? 'AVP_FINANCE' : key ? settingRole(key) : 'AP_ADMIN';
+  if (table.startsWith('ar_')) return 'AR_HEAD';   // v48g AR masters: AR Head / AR approver
   return AP_ADMIN_MASTERS.includes(table) ? 'AP_ADMIN' : 'AP_FINANCE';
 }
-export const ROLE_WORDS: Record<string, string> = { AP_FINANCE: 'AP Finance user', AP_ADMIN: 'AP Admin', ADMIN: 'Admin' };
+export const ROLE_WORDS: Record<string, string> = { AP_FINANCE: 'AP Finance user', AP_ADMIN: 'AP Admin', ADMIN: 'Admin', AR_HEAD: 'AR Head', AR_APPROVER: 'AR approver', AR_TEAM: 'AR team' };

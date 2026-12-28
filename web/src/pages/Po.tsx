@@ -43,7 +43,7 @@ export function SupplierPos() {
         <div><dt>Buyer</dt><dd>{p.buyer ?? '—'}</dd></div>
         <div><dt>Ship-to</dt><dd>{p.shipTo}</dd></div>
         <div><dt>Value incl. GST</dt><dd>{inr(p.valueInclGst, p.currency)}</dd></div>
-        <div><dt>Payment terms</dt><dd>{p.terms ?? '—'}</dd></div>
+        <div><dt>Payment terms</dt><dd>{p.termsDescription ?? p.terms ?? '—'}</dd></div>
         <div><dt>Special instructions</dt><dd style={{ whiteSpace: 'pre-wrap' }}>{p.note ?? '—'}</dd></div></dl>
       <div className="wrap" style={{ marginTop: 10 }}><table className="tbl"><thead><tr><th>Line</th><th>Item</th><th className="num">Ordered</th><th>Need-by</th><th className="num">Received</th><th className="num">Invoiced</th><th className="num">Open to invoice</th></tr></thead>
         <tbody>{p.lines.map((l: any) => <tr key={`${l.lineNum}.${l.shipmentNum}`}><td>{l.lineNum}{l.shipmentNum > 1 ? `.${l.shipmentNum}` : ''}</td><td>{l.item}</td>
@@ -100,7 +100,10 @@ export function PoPage({ orgId, poHeaderId, crumb, back, me }: { orgId: number; 
         : <>{kv('Ship-to / bill-to', `${p.shipTo.location ?? ''}${p.shipTo.code ? ` · ${p.shipTo.code}` : ''}`)}
           {kv('DK GSTIN', <span className="mono">{p.shipTo.dkGstin}</span>)}</>}</dl></div></div>
     <div className="card"><h3>Commercial terms</h3><dl className="kv kv2" style={{ marginTop: 8 }}>
-      {kv('Payment terms', p.terms)}{kv('Freight', p.freight)}{kv('FOB / delivery basis', p.fob)}{kv('Carrier', p.carrier)}</dl></div>
+      {kv('Payment terms', p.termsDescription ? `${p.termsDescription} (${p.terms ?? '—'})` : p.terms)}{kv('Freight', p.freight)}{kv('FOB / delivery basis', p.fob)}{kv('Carrier', p.carrier)}</dl></div>
+    {/* v48f (tracker row 35): duty drawback fields of the PO (header DFF "DKC PO Additional Fields") */}
+    {p.dbk && <div className="card"><h3>Duty drawback (DBK)</h3><dl className="kv kv2" style={{ marginTop: 8 }}>{kv('Bill of Export', p.dbk.billOfExport)}{kv('Claimed by', p.dbk.claimedBy)}{kv('Scheme', p.dbk.scheme)}</dl>
+      {p.dbk.exim && <p className="small hint">Advances on this PO are paid from foreign currency inward and reviewed by the EXIM Team.</p>}</div>}
     <div className="card"><h3>Special instructions</h3><p style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{p.note ?? '—'}</p>
       {p.noteToReceiver && <><h3 style={{ marginTop: 12 }}>Note to receiver</h3><p style={{ whiteSpace: 'pre-wrap' }}>{p.noteToReceiver}</p></>}</div>
     <div className="card"><h3>Terms and conditions</h3><p className="hint" style={{ marginTop: 8 }}>As printed on the PO copy (Attachments tab).</p></div></>;
@@ -120,11 +123,13 @@ export function PoPage({ orgId, poHeaderId, crumb, back, me }: { orgId: number; 
       <td className="num nw">{num(g.received)} {g.uom}</td><td className="num">{num(g.accepted)}</td><td className="num">{num(g.rejected)}</td><td className="num">{num(g.delivered)}</td>
       <td className="num">{g.returned ? num(g.returned) : ''}</td><td className="small">{g.packingSlip ?? ''}</td><td className="small">{g.invoice}</td></tr>)}</tbody></table></div>
     : <p className="hint">Nothing received yet.</p>}</div>;
-  else if (t === 'inv') body = <><div className="card"><h3>Invoices against this PO</h3>{p.invoices.length ? <div className="wrap" style={{ marginTop: 8 }}><table className="tbl"><thead><tr><th>Invoice</th><th>Date</th><th className="num">Amount</th><th>Status</th><th>Voucher</th></tr></thead>
+  else if (t === 'inv') body = <><div className="card"><h3>Invoices against this PO</h3>{p.invoices.length ? <div className="wrap" style={{ marginTop: 8 }}><table className="tbl"><thead><tr><th>Invoice</th><th>Date</th><th className="num">Amount</th><th>Status</th><th>Voucher</th><th>Paid on</th><th>Payment ref</th><th>UTR</th><th className="num">Amount paid</th></tr></thead>
     <tbody>{p.invoices.map((x: any) => <tr key={`${x.source}${x.id}`}><td>{x.invoiceNum}{x.ref && <div className="small mono">{x.ref}</div>}{x.source === 'ORACLE' && <div className="small hint">Oracle (from GRN {x.receiptNum})</div>}</td>
       <td>{fmtD(x.date)}</td><td className="num">{inr(x.amount, p.currency)}</td>
       <td>{x.status}{x.canBill && <div><button className="btn sm" style={{ marginTop: 4 }} onClick={() => billGrn(x.poNumber, x.receiptNum)}>Submit invoice for this GRN</button></div>}</td>
-      <td className="mono small">{x.voucher ?? '—'}</td></tr>)}</tbody></table></div> : <p className="hint">None.</p>}</div>
+      <td className="mono small">{x.voucher ?? '—'}</td>
+      {/* v48f (tracker row 22): payment details of each booked invoice, from the portal's copy of Oracle payments */}
+      <td>{x.paidOn ? fmtD(x.paidOn) : '—'}</td><td className="mono small">{x.paymentRef ?? '—'}</td><td className="mono small">{x.utr ?? '—'}</td><td className="num">{x.amountPaid != null ? inr(x.amountPaid, p.currency) : '—'}</td></tr>)}</tbody></table></div> : <p className="hint">None.</p>}</div>
     <div className="card"><h3>Advances against this PO</h3>{p.advances.length ? <table className="tbl" style={{ marginTop: 8 }}><thead><tr><th>Advance</th><th>Date</th><th className="num">Amount</th><th>Status</th></tr></thead>
       <tbody>{p.advances.map((a: any) => <tr key={a.id}><td>{a.invoiceNum}<div className="small mono">{a.ref}</div></td><td>{fmtD(a.date)}</td><td className="num">{inr(a.amount, p.currency)}</td><td>{a.status}</td></tr>)}</tbody></table> : <p className="hint">None.</p>}</div></>;
   else if (t === 'rev') body = <RevisionsTab orgId={orgId} poHeaderId={poHeaderId} pending={p.pendingRevision} supplier={!me} />;
@@ -163,6 +168,8 @@ export function PurchaseOrders({ me }: { me: Me }) {
   const [rows, setRows] = useState<any[]>([]); const [req, setReq] = useState(false); const [msg, setMsg] = useState<string | null>(null);
   const [f, setF] = useState({ po: '', vendor: '', from: '', to: '', org: '', shipTo: '', status: '', buyer: '' }); const [q, setQ] = useState(f);
   const [open, setOpen] = useState<any>(null);
+  useEffect(() => { let c: string | null = null; try { c = sessionStorage.getItem('dkap.po.openCopy'); sessionStorage.removeItem('dkap.po.openCopy'); } catch { /* none */ }
+    if (c) api<any>(`/api/po-copy-info/${c}`).then(r => setOpen({ orgId: r.orgId, poHeaderId: r.poHeaderId })).catch(e => setMsg(e.message)); }, []);   // v48f row 18
   useEffect(() => { const p = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
     api<any>(`/api/pos?${p}`).then(r => { setRows(r.pos); setReq(!!r.requester); setMsg(null); }).catch(e => setMsg(e.message)); }, [q]);
   if (open) return <PoPage orgId={open.orgId} poHeaderId={open.poHeaderId} crumb="Purchase orders" back={() => setOpen(null)} me={me} />;

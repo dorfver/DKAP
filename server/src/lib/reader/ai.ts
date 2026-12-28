@@ -66,6 +66,8 @@ Numbers and references:
 - document_type: one of ${DOC_TYPES.join(', ')}. Use "not a supplier document" when the file holds no supplier invoice
   or note addressed to DK: e.g. only a DK cover / approval sheet, a delivery order, or a debit note issued BY Dorf Ketal to the
   supplier (DK's letterhead or stamp as issuer). Then fill only notes.
+- other_documents: every other document inside the same file, with its type and the page it starts on – e.g. a transporter's
+  LR / consignment note and the signed proof of delivery scanned after the invoice (v48f: these count as attached).
 Record the result with the record_invoice tool.`;
 }
 
@@ -89,6 +91,9 @@ export const INVOICE_TOOL = {
         employee_code: STR, traveller_name: STR, period: STR,
         lane_from: STR, lane_to: STR, vehicle_type: STR, carrier: STR, hazardous: BOOL, trips: NUM } } },
       notes: { type: ['string', 'null'], description: 'anything unclear or unusual, short' },
+      other_documents: { type: 'array', description: 'other documents inside the same file, with the page they start on', items: { type: 'object', properties: {
+        type: { type: ['string', 'null'], description: 'LR (lorry receipt / consignment note / bilty), POD (proof of delivery / delivery acknowledgement), EWAY (e-way bill), DC (delivery challan), PO, ANNEXURE, OTHER' },
+        page: { type: ['integer', 'null'] }, number: STR } } },
     },
     required: ['document_type', 'seller_name', 'invoice_number', 'invoice_date', 'total_amount', 'lines'],
   },

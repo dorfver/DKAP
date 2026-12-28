@@ -65,6 +65,12 @@ services:
       GRAPH_CLIENT_ID: ${GRAPH_CLIENT_ID:-}
       GRAPH_CLIENT_SECRET: ${GRAPH_CLIENT_SECRET:-}
       INTAKE_MAILBOX: ${INTAKE_MAILBOX:-}
+      # v48f bank reconciliation: statement PDF / attachment passwords - typed by Mitesh into .env only, never in a document or the zip
+      BRS_PDF_PASSWORD_CITI: ${BRS_PDF_PASSWORD_CITI:-}
+      BRS_PDF_PASSWORDS_CITI_OLD: ${BRS_PDF_PASSWORDS_CITI_OLD:-}
+      BRS_ATTACHMENT_PASSWORD_SMBC: ${BRS_ATTACHMENT_PASSWORD_SMBC:-}
+    # v48f: bank statement inbox (H2H copy from 172.20.8.29); BRS_INBOX_DIR on the server, default /opt/dkap/brs-inbox
+    volumes: [ "${BRS_INBOX_DIR:-/opt/dkap/brs-inbox}:/data/brs-inbox" ]
     ports: [ "127.0.0.1:8080:8080" ]   # reached only through the HTTPS reverse proxy on the same server
 volumes:
   dkap_pg:

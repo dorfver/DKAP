@@ -3,6 +3,7 @@
 //   in Masters) · month-end provision (I26) · supplier Payments & status (V7/V10) and Company documents (V8/V9).
 import { supplierVisibleFrom } from '../lib/poAge.js';
 import { overdueAdvances, roleApprover, todayIst } from '../lib/advances.js';
+import { advancePct, apManagerFor, poExtra, supplierBlock, blockText } from '../lib/v48f.js';
 import { ouName, ouNames } from '../lib/ou.js';
 import { prefillFromOracle } from './suppliers.js';
 import { defaultExpenseAccount, zeroSegmentErrors } from '../lib/gl.js';
@@ -388,12 +389,12 @@ export default async function nonpoRoutes(app: FastifyInstance) {
     const k = { vendor_id: await vendorOf(caseId, supplierNumber) };
     if (!k?.vendor_id || !oracleConfigured()) return null;
     const ora = await oracle();
-    const rows = await ora.select(`SELECT po_number, MAX(currency_code) AS currency, MAX(approved_date) AS approved_date, MAX(authorization_status) AS auth,
+    const rows = await ora.select(`SELECT po_number, MAX(currency_code) AS currency, MAX(approved_date) AS approved_date, MAX(authorization_status) AS auth, MAX(terms_name) AS terms_name,
                                           SUM(quantity * unit_price) AS value, SUM(NVL(quantity_received,0) * unit_price) AS received_value
                                      FROM apps.xxdk_ap_portal_po_v
                                     WHERE vendor_id = :v AND org_id = :o AND NVL(po_cancel_flag,'N') = 'N' AND NVL(po_closed_code,'OPEN') NOT IN ('CLOSED','FINALLY CLOSED')
                                     GROUP BY po_number ORDER BY po_number DESC`, { v: Number(k.vendor_id), o: orgId });
-    return rows.map(r => ({ poNumber: String(r.po_number), currency: r.currency, approved: r.auth === 'APPROVED', value: Number(r.value ?? 0), received: Number(r.received_value ?? 0) }));
+    return rows.map(r => ({ poNumber: String(r.po_number), currency: r.currency, approved: r.auth === 'APPROVED', value: Number(r.value ?? 0), received: Number(r.received_value ?? 0), termsName: (r.terms_name ?? null) as string | null }));
   };
   app.get('/api/advances/pos', { preHandler: requireUser('REQUESTER', 'AP_FINANCE') }, async (req, reply) => {
     const q = req.query as { caseId?: string; orgId?: string; supplierNumber?: string };
@@ -442,7 +443,14 @@ export default async function nonpoRoutes(app: FastifyInstance) {
         else {
           add('PO open and approved', po.approved ? 'PASS' : 'FAIL', `PO ${po.poNumber} ${po.approved ? 'approved' : 'not approved'} · received ${inr(po.received)} of ${inr(po.value)}`);
           const prev = await others(`po_number=$1 AND case_id IN (SELECT id FROM supplier_case WHERE supplier_number=$2)`, [d.poNumber, k?.supplier_number ?? d.supplierNumber]);
-          add('Advance within the PO value', prev + d.amount <= po.value + 0.005 ? 'PASS' : 'FAIL', `This + other advances on the PO = ${inr(prev + d.amount)}; PO value ${inr(po.value)} (no % limit, 13-Nov)`);
+          // v48f (tracker row 13, Decision Log 4.55, Mitesh 18-Dec 14:29): at most the advance % of the PO terms x the PO basic value
+          // (without GST), less advances already raised; the % is read from the terms text, else Masters > Settings > advance_terms_pct
+          const pct = await advancePct(pool, po.termsName);
+          if (pct === null) add('Advance within the PO terms', 'FAIL', `PO terms "${po.termsName ?? '—'}" give no advance %. The AP Admin adds the terms to Masters › Settings › advance_terms_pct (0 = no advance).`);
+          else {
+            const max = Math.round(po.value * pct) / 100;
+            add('Advance within the PO terms', prev + d.amount <= max + 0.005 ? 'PASS' : 'FAIL', `This + other advances on the PO = ${inr(prev + d.amount)}; allowed ${pct}% of the PO basic value ${inr(po.value)} (without GST) = ${inr(max)} (terms "${po.termsName ?? '—'}")`);
+          }
         }
       }
     } else if (d.against === 'NONPO') {
@@ -467,7 +475,7 @@ export default async function nonpoRoutes(app: FastifyInstance) {
     const site = k ? (await pool.query(`SELECT tds_section FROM supplier_oracle_site WHERE case_id=$1 AND org_id=$2 AND vendor_site_id IS NOT NULL AND oracle_status IS DISTINCT FROM 'ENDED_IN_ORACLE' ORDER BY id LIMIT 1`, [k.id, d.orgId])).rows[0]
       : oraSites[0] ? { tds_section: oraSites[0].attrs.tds ?? null } : null;
     add('TDS (set by AP Finance)', 'INFO', `Proposed from the site default: ${site?.tds_section ?? 'none'}. AP Finance confirms or changes the TDS before the advance goes to Oracle (13-Nov).`);
-    add('GST', 'PASS', 'No GST on advances (13-Nov). GST is taken on the final invoice.');
+    add('GST', 'PASS', 'Advances are released on the basic value only, without GST, MSME suppliers included (v48f, Mitesh 18-Dec). GST is taken on the final invoice (Tax team review).');
     if (d.against === 'NONPO') add('Proforma invoice (PI)', d.hasProforma ? 'PASS' : 'WARN', d.hasProforma ? 'Attached' : 'No PI attached: attach it if the supplier gave one');
     else add('Proforma / quotation attached', d.hasProforma ? 'PASS' : 'FAIL', d.hasProforma ? 'Attached' : 'Mandatory');
     const kw = (await pool.query(`SELECT value FROM setting WHERE key='tds_keywords'`)).rows[0]?.value ?? {};
@@ -495,13 +503,35 @@ export default async function nonpoRoutes(app: FastifyInstance) {
         }
       }
     } else add('Earlier advances of the supplier', 'INFO', 'Checked once the supplier is in Oracle');
-    return { checks: out, right, k, prepay, overdue, extra };
+    // v48f (tracker row 5, Decision Log 4.55): every advance gets a 2nd approval by the AP Manager of the unit after the approver;
+    // never the requester or the 1st approver. Kept when the overdue route above already has the AP Manager.
+    const notIds = [me(req), Number(right?.approver_user_id ?? 0)];
+    if (!extra.some(x => x.role === 'AP_MANAGER')) {
+      const apm = await apManagerFor(pool, d.orgId, notIds);
+      if (!apm) add('AP Manager approval', 'FAIL', `Every advance needs a 2nd approval by the AP Manager of ${ouName(d.orgId)}, but the portal has no AP Manager user there (other than you or your approver)`);
+      else { add('AP Manager approval', 'INFO', `2nd approval: ${apm.full_name} (AP Manager) after your approver`); extra = [{ level: 2, name: `${apm.full_name} (AP Manager)`, userId: Number(apm.id), status: 'PENDING', role: 'AP_MANAGER' }, ...extra.map(x => ({ ...x, level: x.level + 1 }))]; }
+    } else if (extra.some(x => x.role === 'AP_MANAGER' && notIds.includes(Number(x.userId)))) {
+      const apm = await apManagerFor(pool, d.orgId, notIds);
+      if (!apm) add('AP Manager approval', 'FAIL', 'The AP Manager may not approve an advance they asked for or already approved, and no other AP Manager is set up');
+      else extra = extra.map(x => x.role === 'AP_MANAGER' ? { ...x, name: `${apm.full_name} (AP Manager)`, userId: Number(apm.id) } : x);
+    }
+    // v48f (tracker row 8): blocked supplier - pop-up and the request is stopped
+    const blk = await supplierBlock(pool, { caseId: d.caseId ?? null, supplierNumber: d.supplierNumber ?? null, orgId: d.orgId });
+    if (blk.blocked) add('Supplier blocked', 'FAIL', blockText(blk));
+    // v48f (tracker rows 35 / 36): DBK fields of the PO; Bill of Export = Yes and claimed by Dorf Ketal -> EXIM Team instead of AP review
+    let dbk: Awaited<ReturnType<typeof poExtra>> = null;
+    if (d.against === 'PO' && d.poNumber && oracleConfigured()) { try { dbk = await poExtra(await oracle(), d.orgId, d.poNumber); } catch { dbk = null; } }
+    // v48g (tracker row 15, BG design §3): no advance on a PO before its ABG is recorded as received (from bg_control.abgForAdvanceFrom)
+    if (d.against === 'PO' && d.poNumber) { const { abgMissing } = await import('../lib/bg.js'); const m = await abgMissing(pool, d.orgId, d.poNumber); if (m) add('Advance bank guarantee (ABG)', 'FAIL', m); }
+    if (dbk?.dbk) add('Duty drawback (DBK)', 'INFO', `Bill of Export ${dbk.dbk.billOfExport ?? '—'} · Claimed by ${dbk.dbk.claimedBy ?? '—'} · Scheme ${dbk.dbk.scheme ?? '—'}${dbk.dbk.exim ? ' – pay from foreign currency inward: reviewed by the EXIM Team instead of AP' : ''}`);
+    return { checks: out, right, k, prepay, overdue, extra, block: blk, dbk: dbk?.dbk ?? null };
   };
   app.post('/api/advances/preview', { preHandler: requireUser('REQUESTER') }, async (req, reply) => {
     const b = advBody.safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'Supplier, OU and amount are needed for the checks' });
     const r = await advanceChecks(req, b.data);
-    return { checks: r.checks, route: r.right ? `L1 ${r.right.approver_name ?? r.right.approver_code}${r.extra.map(x => ` → ${x.name}`).join('')} → AP check → Oracle` : null };
+    return { checks: r.checks, blocked: r.block.blocked ? r.block : null, dbk: r.dbk,
+      route: r.right ? `L1 ${r.right.approver_name ?? r.right.approver_code}${r.extra.map(x => ` → ${x.name}`).join('')} → ${r.dbk?.exim ? 'EXIM Team check' : 'AP check'} → Oracle` : null };
   });
   app.post('/api/advances', { preHandler: requireUser('REQUESTER') }, async (req, reply) => {
     const raw = req.body as any;
@@ -510,7 +540,8 @@ export default async function nonpoRoutes(app: FastifyInstance) {
     const d = b.data;
     let file: Awaited<ReturnType<typeof readFile>> | null = null;
     try { file = raw?.proforma ? await readFile(raw.proforma) : null; } catch (e: any) { return reply.code(400).send({ error: `Proforma / quotation: ${e.message}` }); }
-    const { checks, right, k, prepay, overdue, extra } = await advanceChecks(req, d);
+    const { checks, right, k, prepay, overdue, extra, block, dbk } = await advanceChecks(req, d);
+    if (block.blocked) return reply.code(400).send({ error: blockText(block), blocked: block, checks });
     const fails = checks.filter(c => c.result === 'FAIL');
     if (fails.length) return reply.code(400).send({ error: `Fix first: ${fails.map(c => `${c.check} (${c.message})`).join('; ')}`, checks });
     const id = await tx(async db => {
@@ -526,6 +557,7 @@ export default async function nonpoRoutes(app: FastifyInstance) {
         [ref, d.caseId, num, d.orgId, d.against === 'NONPO' && d.poNumber ? `${d.description} (PI ${d.poNumber})`.slice(0, 300) : d.description, d.against === 'PO' ? d.poNumber : null, d.against === 'AGREEMENT' ? d.agreementId : null,
          d.against, d.neededBy || null, d.abgRef || null, d.amount, right.approver_user_id, me(req),
          JSON.stringify([{ level: 1, name: right.approver_name, userId: Number(right.approver_user_id), status: 'PENDING' }, ...extra]), JSON.stringify(checks)])).rows[0].id);
+      await db.query(`UPDATE invoice SET review_team=$2, dbk=$3 WHERE id=$1`, [nid, dbk?.exim ? 'EXIM' : 'AP', dbk ? JSON.stringify(dbk) : null]);
       await db.query(`UPDATE invoice SET expected_invoice_date=$2, adv_overdue_ok=$3 WHERE id=$1`, [nid, d.expectedInvoiceDate,
         overdue.length ? JSON.stringify(overdue.map(o => ({ prepayment: o.prepayNum, ref: o.portalRef, orgId: o.orgId, left: o.left, expected: o.expectedDate, daysOverdue: o.daysOverdue }))) : null]);
       await db.query(`INSERT INTO invoice_line(invoice_id, line_no, description, qty, rate, taxable, gst_type, gst_rate, gst_amount, gl_account)

@@ -235,12 +235,53 @@ export const MASTERS: M[] = [
     head: r => `${r.oracle_section} · ${r.payee_type}${r.sec393_code ? ' → ' + r.sec393_code : ''}`,
     fields: [{ k: 'oracle_section', label: 'Oracle section', type: 'lov', lov: 'tds_section', showCode: false, req: true, hint: 'TDS sections set up in Oracle' }, { k: 'payee_type', label: 'Payee type', type: 'select', opts: ['ANY', 'INDIVIDUAL/HUF', 'OTHERS'], req: true, def: 'ANY' },
       { k: 'sec393_code', label: 'Sec 393 code' }, { k: 'effective_from', label: 'From invoice date', type: 'date', def: '2026-04-01' }, { k: 'description', label: 'Description' }, { k: 'note', label: 'Note' }] },
+  // v48g AR receipt automation masters (G12): requested and approved by the AR approver / AR Head (a second person)
+  { entity: 'ar_receipt_method', table: 'ar_receipt_method', title: 'AR receipt methods', key: 'id', canEnd: true,
+    intro: 'The Oracle receipt method of each bank account (Masters › Bank accounts (BRS)) in each unit. A receipt of a unit on an account without a row here is refused before Oracle (5.85).',
+    cols: ['account_num', 'org_id', 'receipt_method_id', 'method_name', 'note', 'status', 'updated_at'], colLabels: { org_id: 'Unit', receipt_method_id: 'Receipt method id' }, render: { org_id: r => ouName(r.org_id) },
+    head: r => `${r.account_num} · ${ouName(r.org_id)}`,
+    fields: [{ k: 'account_num', label: 'Bank account (as in BRS)', req: true }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true },
+      { k: 'receipt_method_id', label: 'Oracle receipt method id', type: 'number', req: true }, { k: 'method_name', label: 'Receipt method name' }, { k: 'note', label: 'Note' }] },
+  { entity: 'ar_deduction_code', table: 'ar_deduction_code', title: 'AR deduction reason codes', key: 'code', canEnd: true,
+    intro: 'Reason codes the AR team uses for what customers deduct. Owner KPI = Sales HOD approves first, LD = Supply Chain approves first. Built account: product and client from the invoice (Subledger Accounting) with this cost centre (KPI 101, LD 214).',
+    cols: ['code', 'label', 'owner', 'account_rule', 'cost_centre', 'by_year', 'sort', 'note', 'status'], head: r => `${r.code} · ${r.label}`,
+    fields: [{ k: 'code', label: 'Code', req: true, only: 'CREATE' }, { k: 'label', label: 'Label', req: true }, { k: 'owner', label: 'Approved first by', type: 'select', opts: ['AR', 'KPI', 'LD'], def: 'AR' },
+      { k: 'account_rule', label: 'Account', type: 'select', opts: ['ACTIVITY', 'SLA_CC'], def: 'ACTIVITY', hint: 'ACTIVITY = the activity\'s GL account; SLA_CC = built from the invoice' }, { k: 'cost_centre', label: 'Cost centre (built account)' },
+      { k: 'by_year', label: 'One activity per financial year', type: 'bool' }, { k: 'sort', label: 'Order', type: 'number', def: 100 }, { k: 'note', label: 'Note' }] },
+  { entity: 'ar_activity_map', table: 'ar_activity_map', title: 'AR deduction activities', key: 'id', canEnd: true,
+    intro: 'Receivables activity of each reason code in each unit (TDS: per financial year). Filled with the PROD ids at cutover (item 71). Each activity needs its document sequence in Oracle.',
+    cols: ['code', 'org_id', 'fy', 'receivables_trx_id', 'activity_name', 'note', 'status', 'updated_at'], colLabels: { org_id: 'Unit', receivables_trx_id: 'Activity id' }, render: { org_id: r => ouName(r.org_id) },
+    head: r => `${r.code} · ${ouName(r.org_id)}${r.fy ? ' · ' + r.fy : ''}`,
+    fields: [{ k: 'code', label: 'Reason code', req: true }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true }, { k: 'fy', label: 'Financial year (TDS)', hint: 'e.g. 2026-27' },
+      { k: 'receivables_trx_id', label: 'Oracle activity id', type: 'number', req: true }, { k: 'activity_name', label: 'Activity name' }, { k: 'note', label: 'Note' }] },
+  { entity: 'ar_approval_limit', table: 'ar_approval_limit', title: 'AR approval limits', key: 'id', canEnd: true,
+    intro: 'Deductions of one receipt (sum per currency) an AR approver may approve. Above it the AR Head approves. DK_AP_PORTAL\'s Oracle adjustment limits must be at least the highest limit here.',
+    cols: ['login_id', 'full_name', 'currency', 'max_amount', 'note', 'status', 'updated_at'], head: r => `${r.full_name ?? r.login_id} · ${r.currency}`,
+    fields: [{ k: 'login_id', label: 'AR approver (portal user)', type: 'lov', lov: 'staff_user', showCode: false, req: true }, { k: 'currency', label: 'Currency', def: 'INR', req: true },
+      { k: 'max_amount', label: 'Limit', type: 'number', req: true }, { k: 'note', label: 'Note' }] },
+  { entity: 'ar_misc_rule', table: 'ar_misc_rule', title: 'AR miscellaneous receipt rules', key: 'id', canEnd: true,
+    intro: 'Credits that are not customer receipts: Water Division (SAP unit, invoice numbers 2627…) as misc receipts in Taloja, and other rules naming the activity and account (5.82).',
+    cols: ['name', 'kind', 'words', 'invoice_prefix', 'org_id', 'activity_id', 'ccid', 'account', 'note', 'status'], colLabels: { org_id: 'Unit' }, render: { org_id: r => ouName(r.org_id) }, head: r => r.name,
+    fields: [{ k: 'name', label: 'Name', req: true }, { k: 'kind', label: 'Kind', type: 'select', opts: ['WATER', 'OTHER'], def: 'OTHER' }, { k: 'words', label: 'Words in the bank text (A + B)' },
+      { k: 'invoice_prefix', label: 'Advice invoice prefix' }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true }, { k: 'activity_id', label: 'Oracle activity id', type: 'number', req: true },
+      { k: 'ccid', label: 'Distribution account id (CCID)', type: 'number' }, { k: 'account', label: 'Account in words' }, { k: 'note', label: 'Note' }] },
+  { entity: 'ar_utr_rule', table: 'ar_utr_rule', title: 'AR UTR rules per bank', key: 'id', canEnd: true,
+    intro: 'How the receipt number (UTR / bank reference) is read from a customer credit, per bank (G1). The first rule that finds a reference wins (bank rules before ANY, then by order).',
+    cols: ['bank_code', 'name', 'source', 'pattern', 'strip_zeros', 'priority', 'note', 'status'], head: r => `${r.bank_code} · ${r.name}`,
+    fields: [{ k: 'bank_code', label: 'Bank code (or ANY)', req: true }, { k: 'name', label: 'Name', req: true }, { k: 'source', label: 'Read from', type: 'select', opts: ['TEXT', 'UTR', 'BANK_REF', 'BANK_NUMBER', 'CUSTOMER_REF'], def: 'TEXT' },
+      { k: 'pattern', label: 'Pattern (first group = reference)', req: true }, { k: 'strip_zeros', label: 'Drop leading zeros', type: 'bool' }, { k: 'priority', label: 'Order', type: 'number', def: 100 }, { k: 'note', label: 'Note' }] },
+  { entity: 'ar_sales_person', table: 'ar_sales_person', title: 'AR sales persons', key: 'id', canEnd: true,
+    intro: 'Sales persons who receive the outstanding statement of their customers (name as on the Oracle invoice).',
+    cols: ['salesrep', 'email', 'org_id', 'note', 'status', 'updated_at'], colLabels: { org_id: 'Unit' }, render: { org_id: r => r.org_id ? ouName(r.org_id) : 'All units' }, head: r => r.salesrep,
+    fields: [{ k: 'salesrep', label: 'Salesperson (as in Oracle)', req: true }, { k: 'email', label: 'E-mail', req: true }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, hint: 'Empty = all units' }, { k: 'note', label: 'Note' }] },
   { entity: 'setting', table: 'setting', title: 'Settings', key: 'key', canEnd: false,
     intro: 'Rules the portal runs by. A change applies once a second AP Admin (IT settings: IT Admin) approves it.',
     cols: ['key', 'value', 'description'], colLabels: { key: 'Setting', value: 'Value' }, fields: [{ k: 'value', label: 'New value', req: true }] },
 ];
 /** v48e (4.32): masters changed and approved by AP Admin (server: lib/owners.ts) */
 export const AP_ADMIN_MASTERS = ['work_owner', 'stores_contact', 'department_hod', 'cost_centre_hod', 'ou_location'];
+/** v48g: AR masters, requested and approved by AR approver / AR Head (sales persons also requested by the AR team) */
+export const AR_MASTERS = ['ar_receipt_method', 'ar_deduction_code', 'ar_activity_map', 'ar_approval_limit', 'ar_misc_rule', 'ar_utr_rule', 'ar_sales_person'];
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const LABELS: Record<string, string> = Object.fromEntries(MASTERS.map(m => [m.table, m.title]));
 
@@ -277,11 +318,13 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
   const [data, setData] = useState<{ rows: any[]; total: number; pending: string[] }>({ rows: [], total: 0, pending: [] });
   const [q, setQ] = useState(''); const [page, setPage] = useState(0);
   const [edit, setEdit] = useState<null | { action: 'CREATE' | 'UPDATE' | 'END'; row?: any; preset?: V; reason0?: string }>(null);
+  const [view, setView] = useState<any>(null);   // v48f (tracker row 23): read-only form, like Users › View
   const dr = useDrafts<{ v: V; reason: string }>(`master:${m.entity}`);
   const [msg, setMsg] = useState<{ t: 'ok' | 'err'; s: string } | null>(null);
   const apAdmin = AP_ADMIN_MASTERS.includes(m.entity);
-  const canEdit = !me.readOnly && (apAdmin ? has(me, 'AP_ADMIN') : has(me, 'AP_FINANCE'));
-  const who = apAdmin ? 'AP Admin' : 'AP Finance user';
+  const arM = AR_MASTERS.includes(m.entity);
+  const canEdit = !me.readOnly && (arM ? (m.entity === 'ar_approval_limit' ? has(me, 'AR_HEAD') : m.entity === 'ar_sales_person' ? has(me, 'AR_TEAM', 'AR_APPROVER', 'AR_HEAD') : has(me, 'AR_APPROVER', 'AR_HEAD')) : apAdmin ? has(me, 'AP_ADMIN') : has(me, 'AP_FINANCE'));
+  const who = arM ? 'AR approver / AR Head' : apAdmin ? 'AP Admin' : 'AP Finance user';
   const showAct = true;   // action column first, so it never scrolls out of view; History is there for every viewer
   const [hist, setHist] = useState<string | null>(null);
 
@@ -306,7 +349,7 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
     <DataTable id={`m.${m.entity}`} title={m.title} rows={data.rows} sticky={2} rowKey={r => String(r[m.key])} empty="No rows."
       rowClass={r => data.pending.includes(String(r[m.key])) ? 'chg' : undefined}
       cols={[{ key: '__act', label: 'Actions', noFilter: true, value: () => '', render: (r: any) => { const k = String(r[m.key]); const pend = data.pending.includes(k);
-          return <span className="nw"><button className="btn ghost sm" onClick={() => setHist(k)}>History</button>{' '}{pend ? <span className="tag PENDING">change waiting</span> : canEdit && <>
+          return <span className="nw"><button className="btn ghost sm" onClick={() => setView(r)}>View</button>{' '}<button className="btn ghost sm" onClick={() => setHist(k)}>History</button>{' '}{pend ? <span className="tag PENDING">change waiting</span> : canEdit && <>
             <button className="btn ghost sm" onClick={() => setEdit({ action: 'UPDATE', row: r })}>Change</button>{' '}
             {m.canEnd && r.status !== 'ENDED' && r.active !== false && <button className="btn ghost sm" onClick={() => setEdit({ action: 'END', row: r })}>{m.entity === 'employee' ? 'End' : 'Remove'}</button>}</>}</span>; } },
         ...m.cols.filter(c => showIds() || !['inv_org_id', 'location_id', 'vendor_id', 'vendor_site_id'].includes(c)).map(c => ({ key: c, label: m.colLabels?.[c] ?? m.fields.find(f => f.k === c)?.label ?? cap(c.replace(/^seg_/, '').replace(/_/g, ' ')),
@@ -319,6 +362,12 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
       <span className="small">Rows {page * 1000 + 1}–{Math.min((page + 1) * 1000, data.total)} of {data.total}</span>
       <button className="btn ghost sm" disabled={(page + 1) * 1000 >= data.total} onClick={() => setPage(page + 1)}>Next 1000</button></div>}
     {m.entity === 'department_cost_centre' && <CostCentreCheck />}
+    {view && <div className="modal-back" onClick={() => setView(null)}><div className="modal" role="dialog" aria-label={`${m.title} – view`} onClick={e => e.stopPropagation()}>
+      <h2>{m.title} – {String(view[m.key])}</h2>
+      <dl className="kv kv2">{[...new Set([...m.fields.map(f => f.k), ...m.cols])].filter(k => showIds() || !['inv_org_id', 'location_id', 'vendor_id', 'vendor_site_id'].includes(k)).map(k =>
+        <div key={k}><dt>{m.fields.find(f => f.k === k)?.label ?? m.colLabels?.[k] ?? cap(k.replace(/^seg_/, '').replace(/_/g, ' '))}</dt><dd>{k === 'org_id' && !showIds() ? ouName(view[k]) : cell(view[k])}</dd></div>)}</dl>
+      <div className="prow" style={{ gap: 8, marginTop: 10 }}>{canEdit && !data.pending.includes(String(view[m.key])) && <button className="btn" onClick={() => { setEdit({ action: 'UPDATE', row: view }); setView(null); }}>Change</button>}
+        <button className="btn ghost" onClick={() => setView(null)}>Close</button></div></div></div>}
     {hist && <History entity={m.table} keyValue={hist} title={`${m.title} ${hist}`} onClose={() => setHist(null)} />}
     {edit && <Edit m={m} who={who} {...edit} drafts={edit.action === 'CREATE' ? dr : undefined} onClose={() => setEdit(null)} onSaved={async s => { if (edit.action === 'CREATE') await dr.done(); setEdit(null); setMsg({ t: 'ok', s }); load(); }} />}
   </>;

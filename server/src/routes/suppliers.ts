@@ -191,7 +191,7 @@ const STAGE: Record<string, [string, string]> = {
 };
 function whereNowShort(r: any): string {
   const s = STAGE[r.status]; if (!s) return '';
-  if (r.status === 'DRAFT' && r.internal_entry) return 'AP Finance (foreign supplier form)';
+  if (r.status === 'DRAFT' && r.internal_entry) return r.data?.noPortal ? 'AP Finance (supplier without portal access)' : 'AP Finance (foreign supplier form)';
   return s[1];
 }
 async function whereNow(db: Q, k: any) {
@@ -208,7 +208,7 @@ async function whereNow(db: Q, k: any) {
   }
   const since = { PENDING_INVITE: k.invited_at, INVITED: k.invited_at, DRAFT: k.updated_at, SUBMITTED: k.submitted_at, RETURNED: k.reviewed_at,
     APPROVED: k.approved_at, CREATING: k.updated_at, ORACLE_ERROR: k.updated_at, ACTIVE: k.updated_at, REJECTED: k.reviewed_at ?? k.updated_at }[k.status as string] ?? k.updated_at;
-  return { stage: s[0], with: k.status === 'DRAFT' && k.internal_entry ? 'AP Finance (our team fills the foreign supplier form)' : s[1], people, since,
+  return { stage: s[0], with: k.status === 'DRAFT' && k.internal_entry ? `AP Finance (our team fills the ${k.data?.noPortal ? 'form of a supplier without portal access' : 'foreign supplier form'})` : s[1], people, since,
     step: k.status === 'CREATING' || k.status === 'ORACLE_ERROR' ? k.oracle_step : null };
 }
 
@@ -217,7 +217,7 @@ async function ownCase(req: FastifyRequest) {
   const acting = Number(req.headers['x-dk-case'] ?? 0);
   if (acting && hasRole(req.user, 'AP_FINANCE')) {
     const k = (await pool.query('SELECT * FROM supplier_case WHERE id=$1 AND internal_entry AND invited_by=$2', [acting, req.user!.id])).rows[0];
-    if (!k) throw err(403, 'Only the Finance user who registered this foreign supplier fills its form');
+    if (!k) throw err(403, 'Only the Finance user who registered this supplier (foreign, or without portal access) fills its form');
     return k;
   }
   const c = (await pool.query('SELECT * FROM supplier_case WHERE app_user_id=$1', [req.user!.id])).rows[0];
@@ -308,6 +308,8 @@ export default async function supplierRoutes(app: FastifyInstance) {
     ccEmails: z.array(dkMail).max(2).default([]),
     oracleKey: z.string().trim().toUpperCase().optional(),
     internalEntry: z.boolean().default(false),   // v44 item 3: foreign supplier, filled by the internal team
+    // v48f (tracker row 10): also an Indian supplier without portal access (low volume) - same KYC, documents uploaded by AP, no login
+    internalKind: z.enum(['FOREIGN', 'NO_PORTAL']).default('FOREIGN'),
   });
   app.post('/api/suppliers/invite', { preHandler: requireUser('AP_FINANCE') }, async (req, reply) => {
     const p = inviteBody.safeParse(req.body);
@@ -316,7 +318,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
     if (d.email.endsWith('@dorfketal.com')) return reply.code(400).send({ error: 'A supplier user cannot be a @dorfketal.com address' });
     for (const o of d.ouIds) if (!OUS[o]) return reply.code(400).send({ error: `ORG_ID ${o} is not an operating unit in scope` });
     let rows: Record<string, any>[] = []; let oracleBank: string | null = null;
-    if (d.internalEntry && d.kind !== 'NEW') return reply.code(400).send({ error: 'Only a new foreign supplier is registered by the internal team' });
+    if (d.internalEntry && d.kind !== 'NEW') return reply.code(400).send({ error: 'Only a new supplier (foreign, or without portal access) is registered by the internal team' });
     if (d.kind === 'NEW') {
       if (d.legalName.length < 3) return reply.code(400).send({ error: 'Supplier name is mandatory' });
     } else {
@@ -369,7 +371,7 @@ export default async function supplierRoutes(app: FastifyInstance) {
           [d.kind, 'PENDING_INVITE', d.legalName, d.email, d.ouIds, newOus, d.purpose, d.sponsor, d.justification, d.ccEmails,
            rows[0]?.vendor_id ?? null, rows[0]?.supplier_number ?? null, rows.find(r => r.pan)?.pan ?? null, me(req),
            JSON.stringify(d.kind === 'EXISTING' ? { legalName: d.legalName, pan: rows.find(r => r.pan)?.pan ?? undefined, domestic: 'Domestic', currency: 'INR', oracleBank: oracleBank ?? undefined }
-             : d.internalEntry ? { legalName: d.legalName, domestic: 'Import', cemail: d.email } : { legalName: d.legalName, cemail: d.email })]);   // v48d (4.18 point 5): Email 1 = the invited e-mail
+             : d.internalEntry ? { legalName: d.legalName, domestic: d.internalKind === 'NO_PORTAL' ? 'Domestic' : 'Import', cemail: d.email, noPortal: d.internalKind === 'NO_PORTAL' || undefined } : { legalName: d.legalName, cemail: d.email })]);   // v48d (4.18 point 5): Email 1 = the invited e-mail
         caseId = Number(r.rows[0].id);
         await c.query(`UPDATE supplier_case SET portal_ref = next_ref('SP') WHERE id=$1 AND portal_ref IS NULL`, [caseId]);
         if (d.kind === 'EXISTING') await prefillFromOracle(c, caseId, rows);
