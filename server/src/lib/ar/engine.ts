@@ -60,8 +60,11 @@ export async function takeT22(db: Q): Promise<number> {
                                    AND NOT EXISTS (SELECT 1 FROM ar_item i WHERE i.line_id=l.id) ORDER BY l.trx_date, l.id LIMIT 500`, [cfg.go_live])).rows;
   const misc = (await db.query(`SELECT * FROM ar_misc_rule WHERE status='ACTIVE' AND words IS NOT NULL`)).rows;
   let n = 0;
+  const { linkLine } = await import('./alerts.js');
   for (const l of rows) {
     const text = String(l.text ?? '');
+    // v48h (row 55): a credit already known from a bank alert gets its statement line, not a second receipt item
+    if (await linkLine(db, { id: Number(l.id), account_id: Number(l.account_id), amount: Number(l.amount), number_written: l.number_written, text, utr: l.utr })) continue;
     let number: string | null = l.number_written ?? null;
     if (!number) number = `P${l.id}`;
     // unique per bank account (design note: a second receipt for the same line is refused before Oracle)
@@ -271,6 +274,9 @@ export async function checks(db: Q, ora: ArOracle | null, itemId: number): Promi
     else if (!(await methodOf(db, it.account_num, Number(rule.org_id)))) out.push(`No receipt method for account ${it.account_num} in ${ouName(rule.org_id)}`);
   }
   if (!it.receipt_number) out.push('No receipt number (UTR) on the bank line');
+  // v48h (row 55, 5.99zzz): nothing is posted on an e-mail alone - the AR team confirms the credit from the statement / online banking
+  if (it.source === 'ALERT' && !it.credit_confirmed_at) out.push('Credit alert: confirm the credit from the bank statement or online banking first');
+  if (it.source === 'ALERT' && it.returned_note) out.push(`Credit alert: ${it.returned_note}`);
   if (ora) {
     const orgs = it.kind === 'WATER' || it.kind === 'MISC' ? [Number((await db.query(`SELECT org_id FROM ar_misc_rule WHERE id=$1`, [it.misc_rule_id])).rows[0]?.org_id ?? 0)] : [...new Set(lines.map(l => Number(l.org_id)))];
     for (const o of orgs.filter(Boolean)) if (!(await ora.periodOpen(o, ds(it.gl_date ?? it.trx_date)!).catch(() => true))) out.push(`GL period of ${ds(it.gl_date ?? it.trx_date)} is not open in ${ouName(o)} – change the GL date`);

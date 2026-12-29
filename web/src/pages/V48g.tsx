@@ -6,8 +6,8 @@ import { DataTable, type Col } from '../components/DataTable';
 import { Field, Pill, RefreshButton, SearchPanel, fileToUpload, fmtD, fmtDT } from '../components/Ui';
 
 const amt = (n?: number | null, c = 'INR') => n == null ? '—' : `${c === 'INR' ? '₹' : c} ${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const ST: Record<string, string> = { NEW: 'warn', TO_PREPARE: 'warn', RETURNED: 'bad', PREPARED: '', APPROVED: '', POSTING: '', POSTED: 'ok', RECONCILED: 'ok', ERROR: 'bad', HELD: 'bad', NOT_RECEIPT: '' };
-const STW: Record<string, string> = { NEW: 'Customer to confirm', TO_PREPARE: 'To prepare', RETURNED: 'Returned', PREPARED: 'To approve', APPROVED: 'Approved – posting', POSTING: 'Posting', POSTED: 'In Oracle', RECONCILED: 'Reconciled', ERROR: 'Oracle refused', HELD: 'Held (period)', NOT_RECEIPT: 'Not a receipt' };
+const ST: Record<string, string> = { NEW: 'warn', TO_PREPARE: 'warn', RETURNED: 'bad', PREPARED: '', APPROVED: '', POSTING: '', POSTED: 'ok', RECONCILED: 'ok', ERROR: 'bad', HELD: 'bad', NOT_RECEIPT: '', CANCELLED: '', REVERSAL: 'bad' };
+const STW: Record<string, string> = { NEW: 'Customer to confirm', TO_PREPARE: 'To prepare', RETURNED: 'Returned', PREPARED: 'To approve', APPROVED: 'Approved – posting', POSTING: 'Posting', POSTED: 'In Oracle', RECONCILED: 'Reconciled', ERROR: 'Oracle refused', HELD: 'Held (period)', NOT_RECEIPT: 'Not a receipt', CANCELLED: 'Cancelled (credit not received / returned)', REVERSAL: 'Credit returned – reverse' };
 const msgOf = (e: any) => e?.message ?? String(e);
 
 // ================================================================== Receipts (queue)
@@ -21,6 +21,8 @@ export function ArReceipts({ me }: { me: Me }) {
   const count = (k: string) => k.split(',').reduce((s, x) => s + Number(sum?.counts?.[x] ?? 0), 0);
   const cols: Col<any>[] = [
     { key: 'ref', label: 'Reference' }, { key: 'date', label: 'Bank date', date: true }, { key: 'account_num', label: 'Account' },
+    // v48h (row 55): from a bank credit alert - credit confirmed? statement line found?
+    { key: 'source', label: 'From', render: r => r.source === 'ALERT' ? <Pill k={r.credit_confirmed_at ? 'ok' : 'warn'}>{`alert${r.credit_confirmed_at ? ' · confirmed' : ' · confirm credit'}${r.line_found ? ' · line found' : ''}`}</Pill> : 'statement' },
     { key: 'amount', label: 'Amount', num: true, total: true, render: r => amt(r.amount, r.currency) }, { key: 'receipt_number', label: 'Receipt no. (UTR)' },
     { key: 'payer_text', label: 'Payer (bank text)' }, { key: 'customer_name', label: 'Customer', render: r => r.customer_name ?? (r.top ? <span className="small">suggested: {r.top}</span> : '—') },
     { key: 'invoices', label: 'Invoices' }, { key: 'kind', label: 'Kind' }, { key: 'age', label: 'Age (days)', num: true },
@@ -71,6 +73,8 @@ function ArReceipt({ id, me, back }: { id: number; me: Me; back: () => void }) {
       <p className="small">Bank text: {d.bank_text}</p>
       {d.return_note && <div className="msg warn">Returned: {d.return_note}</div>}{d.error && <div className="msg bad">{d.error}</div>}{d.note && <div className="msg info">{d.note}</div>}
       {msg && <div className={`msg ${msg.k}`}>{msg.t}</div>}</div>
+
+    {d.source === 'ALERT' && <AlertCard d={d} id={id} me={me} act={act} />}
 
     <h2>1 · Customer</h2>
     <div className="card">
@@ -137,7 +141,7 @@ function ArReceipt({ id, me, back }: { id: number; me: Me; back: () => void }) {
         {d.status === 'ERROR' && appr && <button className="btn" onClick={() => act(() => api(`/api/ar/items/${id}/post-again`, {}), 'Sent again')}>Post again (Oracle was not reachable)</button>}
         {d.status === 'HELD' && appr && <button className="btn" onClick={() => { const g = prompt('New GL date (YYYY-MM-DD)'); const r = g && prompt('Reason (logged)'); if (g && r) act(() => api(`/api/ar/items/${id}/gl-date`, { glDate: g, note: r }), 'GL date changed'); }}>New GL date</button>}
         {prep && <button className="btn ghost" onClick={() => { const n = prompt('What is this credit (own transfer, refund, interest …)?'); if (n) act(() => api(`/api/ar/items/${id}/not-receipt`, { note: n }), 'Back to the BRS work queue'); }}>Not a customer receipt</button>}
-        {['POSTED', 'RECONCILED'].includes(d.status) && appr && <button className="btn ghost" onClick={() => { const r = prompt('Reason for the reversal (Reverse Payment)'); if (r) act(() => api(`/api/ar/items/${id}/reverse`, { reason: r }), 'Reversed – prepare it again'); }}>Reverse</button>}
+        {['POSTED', 'RECONCILED', 'REVERSAL'].includes(d.status) && appr && <button className="btn ghost" onClick={() => { const r = prompt('Reason for the reversal (Reverse Payment)'); if (r) act(() => api(`/api/ar/items/${id}/reverse`, { reason: r }), d.status === 'REVERSAL' ? 'Reversed – the alert item is closed' : 'Reversed – prepare it again'); }}>Reverse</button>}
       </div>
     </div>
 
@@ -422,5 +426,62 @@ function BgUploads({ me }: { me: Me }) {
     <DataTable<any> id="bg.uploads" rows={rows} cols={[{ key: 'file_name', label: 'File' }, { key: 'rows', label: 'Rows', num: true }, { key: 'problems', label: 'Problems', render: r => (r.problems ?? []).join('; ') }, { key: 'status', label: 'Status' },
       { key: 'uploaded_by_name', label: 'Uploaded by' }, { key: 'uploaded_at', label: 'Uploaded', render: r => fmtDT(r.uploaded_at) }, { key: 'decided_by_name', label: 'Decided by' },
       { key: 'id', label: '', render: r => r.status === 'PENDING' && has(me, 'AP_FINANCE') && Number(r.uploaded_by) !== me.id ? <span className="prow" style={{ gap: 4 }}><button className="btn" onClick={() => decide(r, 'approve')}>Approve</button><button className="btn ghost" onClick={() => decide(r, 'reject')}>Reject</button></span> : null }]} />
+  </>;
+}
+
+// ================================================================== v48h tracker row 55: bank credit alert on a receipt item
+function AlertCard({ d, id, me, act }: { d: any; id: number; me: Me; act: (fn: () => Promise<any>, ok: string) => Promise<void> }) {
+  const a = d.alert ?? {};
+  const prep = has(me, 'AR_TEAM'); const appr = has(me, 'AR_APPROVER', 'AR_HEAD');
+  const [how, setHow] = useState('');
+  return <><h2>Bank credit alert</h2>
+    <div className="card">
+      <div className="prow" style={{ gap: 24, flexWrap: 'wrap' }}>
+        <span>Alert <b>{a.ref}</b> ({a.bank_code}, {a.channel === 'UPLOAD' ? 'uploaded' : 'alert mailbox'})</span><span>Credited <b>{fmtD(a.credit_date)}{a.credit_time ? ` ${a.credit_time}` : ''}</b></span>
+        <span>Mode <b>{a.mode ?? '—'}</b></span><span>UTR <b>{a.utr ?? '—'}</b></span><span>Payer <b>{a.payer ?? '—'}</b>{a.payer_ifsc ? ` (${a.payer_ifsc})` : ''}</span>
+        <span>Sender {a.sender}{a.auth_result ? ` · ${a.auth_result}` : ''}</span>
+        <Pill k={d.line_id ? 'ok' : 'warn'}>{d.line_id ? 'statement line found' : 'statement line not yet in'}</Pill></div>
+      <p className="small">Nothing is posted on an alert alone: the AR team confirms the credit from the bank statement or online banking first (Decision Log 5.99zzz). The statement line is linked later by UTR + amount + account; without it in 2 working days the AR team is told in My work.</p>
+      {d.credit_confirmed_at ? <div className="msg ok">Credit confirmed by {a.confirmed_by_name ?? '—'} on {fmtDT(d.credit_confirmed_at)}: {d.credit_confirm_how}</div>
+        : prep && ['NEW', 'TO_PREPARE', 'RETURNED'].includes(d.status) && <div className="prow" style={{ gap: 8 }}>
+          <input placeholder="Where you saw it (statement / net banking) and what you checked" value={how} onChange={e => setHow(e.target.value)} style={{ minWidth: 380 }} />
+          <button className="btn primary" onClick={() => act(() => api(`/api/ar/items/${id}/confirm-credit`, { how }), 'Credit confirmed')}>Confirm the credit</button></div>}
+      {d.returned_note && <div className="msg warn">{d.returned_note}</div>}
+      {(prep || appr) && !['CANCELLED', 'REVERSAL', 'NOT_RECEIPT'].includes(d.status) && <button className="btn ghost" onClick={() => { const n = prompt('Credit not received or returned - what did the bank say?'); if (n) act(() => api(`/api/ar/items/${id}/credit-returned`, { note: n }), 'Marked'); }}>Credit not received / returned</button>}
+    </div></>;
+}
+
+// ================================================================== v48h tracker row 55: the alerts read
+export function ArAlerts({ me }: { me: Me }) {
+  const [d, setD] = useState<any>({ rows: [] }); const [f, setF] = useState({ status: '', q: '' }); const [msg, setMsg] = useState<{ k: string; t: string } | null>(null);
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const load = () => api(`/api/ar/alerts?status=${encodeURIComponent(f.status)}&q=${encodeURIComponent(f.q)}`).then(setD).catch(e => setMsg({ k: 'bad', t: msgOf(e) }));
+  useEffect(() => { load(); api<any[]>('/api/ar/accounts').then(setAccounts).catch(() => {}); }, [f.status]);
+  const prep = has(me, 'AR_TEAM');
+  const SW: Record<string, string> = { TAKEN: 'Receipt item made', DUPLICATE: 'Same UTR already taken', NOT_READ: 'Not read', SENDER_REFUSED: 'Not a bank sender', AUTH_FAILED: 'Authentication failed', NO_ACCOUNT: 'Pick the account', NOT_CREDIT: 'Not a credit' };
+  const cols: Col<any>[] = [
+    { key: 'ref', label: 'Alert' }, { key: 'created_at', label: 'Read', render: r => fmtDT(r.created_at) }, { key: 'bank_code', label: 'Bank' }, { key: 'account_mask', label: 'Account (alert)' },
+    { key: 'account_num', label: 'Account' }, { key: 'credit_date', label: 'Credited', date: true }, { key: 'amount', label: 'Amount', num: true, total: true, render: r => amt(r.amount, r.currency) },
+    { key: 'mode', label: 'Mode' }, { key: 'utr', label: 'UTR' }, { key: 'payer', label: 'Payer' },
+    { key: 'status', label: 'Result', render: r => <Pill k={r.status === 'TAKEN' ? 'ok' : ['DUPLICATE', 'NOT_CREDIT'].includes(r.status) ? '' : 'bad'}>{SW[r.status] ?? r.status}</Pill> },
+    { key: 'item_ref', label: 'Receipt item', render: r => r.item_ref ? `${r.item_ref} · ${STW[r.item_status] ?? r.item_status}` : '—' },
+    { key: 'note', label: 'Note' }, { key: 'auth_result', label: 'SPF / DKIM / DMARC' }, { key: 'sender', label: 'Sender' },
+  ];
+  return <>
+    <h1>AR receipts › Bank credit alerts</h1>
+    <p className="sub">Kotak and ICICI credit-alert e-mails read from the alert mailbox (tracker row 55). Each credit to one of our accounts becomes a receipt item (receipt number = UTR) that the AR team prepares after confirming the credit from the statement or online banking. Only the bank sender addresses in Masters › Settings › ar_alerts are taken.</p>
+    {!d.enabled && <div className="msg info">The alert mailbox is not read on this server (Masters › Settings › ar_alerts.enabled). Saved alert e-mails can still be uploaded here.</div>}
+    {msg && <div className={`msg ${msg.k}`}>{msg.t}</div>}
+    <div className="prow" style={{ gap: 8, marginBottom: 8 }}>
+      {prep && <label className="btn">Upload saved alert (.msg, .eml, .txt)<input type="file" hidden accept=".msg,.eml,.txt" onChange={async e => {
+        const fl = e.target.files?.[0]; if (!fl) return; const u = await fileToUpload(fl);
+        try { const r: any = await api('/api/ar/alerts/upload', { name: u.fileName, data: u.base64 }); setMsg({ k: r.status === 'TAKEN' ? 'ok' : 'warn', t: `${SW[r.status] ?? r.status}${r.note ? `: ${r.note}` : ''}` }); load(); } catch (er) { setMsg({ k: 'bad', t: msgOf(er) }); } }} /></label>}
+      <select value={f.status} onChange={e => setF({ ...f, status: e.target.value })}><option value="">All results</option>{Object.entries(SW).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+      <input placeholder="UTR, payer or alert" value={f.q} onChange={e => setF({ ...f, q: e.target.value })} onKeyDown={e => { if (e.key === 'Enter') load(); }} style={{ maxWidth: 260 }} />
+      <RefreshButton onRefresh={load} />
+    </div>
+    <DataTable<any> id="ar.alerts" rows={d.rows} cols={[...cols, { key: 'pick', label: '', render: r => r.status === 'NO_ACCOUNT' && prep ? <select defaultValue="" onChange={async e => {
+      try { await api(`/api/ar/alerts/${r.id}/account`, { accountId: Number(e.target.value) }); setMsg({ k: 'ok', t: 'Receipt item made' }); load(); } catch (er) { setMsg({ k: 'bad', t: msgOf(er) }); } }}>
+      <option value="">Pick the account</option>{accounts.filter(a => a.active && a.bank_code === r.bank_code && String(a.account_num).endsWith(String(r.account_mask ?? '').replace(/\D/g, ''))).map(a => <option key={a.id} value={a.id}>{a.account_num} · {ouName(a.org_id)}</option>)}</select> : null }]} title="Bank_credit_alerts" />
   </>;
 }

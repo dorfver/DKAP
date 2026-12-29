@@ -11,6 +11,7 @@ import { ouName } from '../lib/ou.js';
 import { aiAdviceReader } from '../lib/ar/advice.js';
 import { addAdvice, approve, approveMove, arCfg, arLog, checks, confirmCustomer, dailyControl, giveBack, levelOf, ownerDecide, planOf, prepareMove, prefill, savePlan, submit, suggest, type Plan } from '../lib/ar/engine.js';
 import { arOra, makeStatement, realisation, salesRows, SALES_COLS, sendStatement } from '../lib/ar/jobs.js';
+import { alertCfg, alertFromFile, confirmCredit, creditReturned, itemFromAlert } from '../lib/ar/alerts.js';
 
 const VIEW = ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO', 'AVP_FINANCE', 'AP_MANAGER'];
 const PREP = ['AR_TEAM'];
@@ -35,7 +36,7 @@ export default async function arRoutes(app: FastifyInstance) {
   app.get('/api/ar/items', { preHandler: requireUser(...VIEW) }, async (req) => {
     const q = req.query as { status?: string; q?: string; from?: string; to?: string };
     const rows = (await pool.query(`SELECT i.id, i.ref, i.trx_date::text AS date, i.amount, i.currency, i.receipt_number, i.payer_text, i.kind, i.status, i.customer_name, i.customer_number,
-                                           i.approver_level, i.error, i.return_note, i.tries, i.suggestion, a.bank_name, a.account_num, (CURRENT_DATE - i.trx_date) AS age,
+                                           i.approver_level, i.error, i.return_note, i.tries, i.suggestion, i.source, i.credit_confirmed_at, i.line_id IS NOT NULL AS line_found, i.returned_note, a.bank_name, a.account_num, (CURRENT_DATE - i.trx_date) AS age,
                                            p.full_name AS prepared_by_name, ap.full_name AS approved_by_name,
                                            (SELECT string_agg(DISTINCT l.trx_number, ', ') FROM ar_line l WHERE l.item_id=i.id) AS invoices,
                                            (SELECT count(*) FROM ar_advice v WHERE v.item_id=i.id)::int AS advices
@@ -57,7 +58,9 @@ export default async function arRoutes(app: FastifyInstance) {
     const log = (await pool.query(`SELECT at, step, status, message FROM ar_log WHERE item_id=$1 ORDER BY id`, [id])).rows;
     const ora = await arOra();
     const problems = ['TO_PREPARE', 'RETURNED', 'PREPARED', 'HELD'].includes(it.status) ? await checks(pool, ora, id).catch(e => [String(e.message)]) : [];
-    return { ...it, id: Number(it.id), amount: Number(it.amount), receipt_amount: num(it.receipt_amount), rate: num(it.rate), gl_date: ds(it.gl_date),
+    const alert = it.source === 'ALERT' ? (await pool.query(`SELECT a.ref, a.bank_code, a.sender, a.subject, a.received_at, a.account_mask, a.credit_date::text AS credit_date, a.credit_time, a.mode, a.utr, a.payer, a.payer_ifsc, a.auth_result, a.channel,
+                                                                    u.full_name AS confirmed_by_name FROM ar_alert a LEFT JOIN ar_item i ON i.id=a.item_id LEFT JOIN app_user u ON u.id=i.credit_confirmed_by WHERE a.item_id=$1 ORDER BY a.id LIMIT 1`, [id])).rows[0] ?? null : null;
+    return { ...it, alert, id: Number(it.id), amount: Number(it.amount), receipt_amount: num(it.receipt_amount), rate: num(it.rate), gl_date: ds(it.gl_date),
       plan: await planOf(pool, id), advices, receipts, log, problems, oracle: !!ora,
       levelNow: it.status === 'PREPARED' ? await levelOf(pool, id, null) : it.approver_level };
   });
@@ -181,7 +184,7 @@ export default async function arRoutes(app: FastifyInstance) {
     const id = Number((req.params as any).id); const reason = String((req.body as any)?.reason ?? '').trim();
     if (reason.length < 5) return reply.code(400).send({ error: 'Give the reason' });
     const it = (await pool.query(`SELECT * FROM ar_item WHERE id=$1`, [id])).rows[0];
-    if (!it || !['POSTED', 'RECONCILED'].includes(it.status)) return reply.code(400).send({ error: 'Only a posted receipt can be reversed' });
+    if (!it || !['POSTED', 'RECONCILED', 'REVERSAL'].includes(it.status)) return reply.code(400).send({ error: 'Only a posted receipt can be reversed' });
     const ora = await arOra(); if (!ora) return reply.code(400).send({ error: 'Oracle is not connected' });
     const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     for (const r of (await pool.query(`SELECT * FROM ar_receipt WHERE item_id=$1 AND status='POSTED'`, [id])).rows) {
@@ -192,9 +195,54 @@ export default async function arRoutes(app: FastifyInstance) {
     }
     await pool.query(`DELETE FROM ar_receipt WHERE item_id=$1 AND status='REVERSED'`, [id]);
     await pool.query(`UPDATE ar_deduction SET adjustment_id=NULL, adjustment_number=NULL, adj_type=NULL WHERE item_id=$1`, [id]);
-    await pool.query(`UPDATE ar_item SET status='RETURNED', return_note=$2, approved_by=NULL, approved_at=NULL, posted_at=NULL, updated_at=now() WHERE id=$1`, [id, `Reversed: ${reason}`]);
+    // v48h (row 55): an alert receipt whose credit was returned is closed after the reversal; any other reversed receipt is prepared again
+    await pool.query(`UPDATE ar_item SET status=$3, return_note=$2, approved_by=NULL, approved_at=NULL, posted_at=NULL, updated_at=now() WHERE id=$1`, [id, `Reversed: ${reason}`, it.status === 'REVERSAL' ? 'CANCELLED' : 'RETURNED']);
     await audit(pool, { actorId: me(req), action: 'AR_RECEIPT_REVERSED', entity: 'ar_item', entityKey: String(id), newValue: { reason }, ip: req.ip });
     return { ok: true };
+  });
+
+  // ------------------------------------------------------------------ v48h tracker row 55: bank credit alerts
+  app.get('/api/ar/alerts', { preHandler: requireUser(...VIEW) }, async (req) => {
+    const q = req.query as { status?: string; q?: string };
+    const cfg = await alertCfg(pool);
+    const rows = (await pool.query(`SELECT a.id, a.ref, a.bank_code, a.sender, a.subject, a.received_at, a.account_mask, a.amount, a.currency, a.credit_date::text AS credit_date, a.credit_time,
+                                           a.mode, a.utr, a.payer, a.auth_result, a.status, a.note, a.channel, a.created_at, a.item_id, i.ref AS item_ref, i.status AS item_status,
+                                           i.credit_confirmed_at, i.line_id IS NOT NULL AS line_found, b.bank_name, b.account_num
+                                      FROM ar_alert a LEFT JOIN ar_item i ON i.id=a.item_id LEFT JOIN brs_account b ON b.id=a.account_id
+                                     WHERE ($1::text IS NULL OR a.status = ANY(string_to_array($1, ',')))
+                                       AND ($2::text IS NULL OR a.utr ILIKE '%'||$2||'%' OR a.payer ILIKE '%'||$2||'%' OR a.ref ILIKE '%'||$2||'%')
+                                     ORDER BY a.id DESC LIMIT 1000`, [q.status || null, q.q || null])).rows;
+    return { enabled: cfg.enabled, senders: cfg.senders, requireAuthPass: cfg.requireAuthPass, rows: rows.map(r => ({ ...r, id: Number(r.id), amount: num(r.amount), item_id: num(r.item_id) })) };
+  });
+  // saved alert e-mails (.msg / .eml / .txt): UAT, and alerts that reached another mailbox; the sender is still checked
+  app.post('/api/ar/alerts/upload', { preHandler: requireUser(...PREP), bodyLimit: 5 * 1024 * 1024 }, async (req, reply) => {
+    const b = z.object({ name: z.string().min(3).max(200), data: z.string().min(10) }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: 'Choose the alert e-mail (.msg, .eml or .txt)' });
+    if (!/\.(msg|eml|txt)$/i.test(b.data.name)) return reply.code(400).send({ error: 'Only .msg, .eml or .txt' });
+    try {
+      const r = await alertFromFile(pool, await arOra(), b.data.name, Buffer.from(b.data.data, 'base64'), me(req));
+      await audit(pool, { actorId: me(req), action: 'AR_ALERT_UPLOADED', entity: 'ar_alert', entityKey: String(r.id), newValue: { file: b.data.name, status: r.status }, ip: req.ip });
+      return r;
+    } catch (e) { return bad(reply, e); }
+  });
+  // an alert whose masked account fits several accounts (one Kotak account serves several units): the AR team picks it
+  app.post('/api/ar/alerts/:id/account', { preHandler: requireUser(...PREP) }, async (req, reply) => {
+    const id = Number((req.params as any).id); const accountId = Number((req.body as any)?.accountId);
+    const a = (await pool.query(`SELECT * FROM ar_alert WHERE id=$1`, [id])).rows[0];
+    if (!a || a.status !== 'NO_ACCOUNT') return reply.code(400).send({ error: 'Only an alert without its account' });
+    const acc = (await pool.query(`SELECT * FROM brs_account WHERE id=$1 AND active AND upper(bank_code)=upper($2)`, [accountId, a.bank_code])).rows[0];
+    if (!acc || !String(acc.account_num).endsWith(String(a.account_mask ?? '').replace(/\D/g, ''))) return reply.code(400).send({ error: 'Pick an active account of the same bank ending in the digits of the alert' });
+    if (a.utr && (await pool.query(`SELECT 1 FROM ar_alert WHERE bank_code=$1 AND utr=$2 AND status='TAKEN'`, [a.bank_code, a.utr])).rowCount) return reply.code(400).send({ error: 'This UTR is already taken' });
+    await pool.query(`UPDATE ar_alert SET account_id=$2, status='TAKEN', note=$3 WHERE id=$1`, [id, accountId, `Account picked by ${req.user!.fullName}`]);
+    const itemId = await itemFromAlert(pool, await arOra(), id);
+    await audit(pool, { actorId: me(req), action: 'AR_ALERT_ACCOUNT', entity: 'ar_alert', entityKey: String(id), newValue: { accountId, itemId }, ip: req.ip });
+    return { itemId };
+  });
+  app.post('/api/ar/items/:id/confirm-credit', { preHandler: requireUser(...PREP) }, async (req, reply) => {
+    try { await confirmCredit(pool, Number((req.params as any).id), me(req), String((req.body as any)?.how ?? ''), req.ip); return { ok: true }; } catch (e) { return bad(reply, e); }
+  });
+  app.post('/api/ar/items/:id/credit-returned', { preHandler: requireUser(...PREP, ...APPR) }, async (req, reply) => {
+    try { return { status: await creditReturned(pool, Number((req.params as any).id), me(req), String((req.body as any)?.note ?? ''), req.ip) }; } catch (e) { return bad(reply, e); }
   });
 
   // ------------------------------------------------------------------ deductions: owners (KPI / LD) and register (G11)

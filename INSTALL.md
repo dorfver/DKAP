@@ -205,6 +205,43 @@ v48g is built on v48f and contains all of it. Install **only the v48g zip**; thi
 15. LOCAL-TEST.md v48f steps 1 – 15 and v48g steps 1 – 16 on UAT.
 16. Rollback: `docker compose down`, start the v48e image tag, restore the backup of step 2 (`pg_restore … --clean`). Oracle objects need no rollback: views v1.40 / v1.41 and package v4.1 only add (v48e never calls them); if needed the Oracle team re-runs package v3.9 PART 1.
 
+## 3l. v48i (29-Dec) – expense claims to the OFFICE site (tracker row 57, Decision Log 5.99zzzq)
+
+v48i is v48h plus one change: expense claims and employee advances load to the employee supplier's **OFFICE** pay site only. Install it instead of v48h, exactly as section 3k (same pre-check, views v1.45, package v4.2, migration 064 – v48i adds no migration, no Oracle object and no .env entry). About shows v48i, migration 064, package 4.2, views 1.45.
+
+Before expenses are switched on: run the READ-ONLY query `DK_AP_Expense_Office_Site_Check_v1.0.sql` on PROD and have Master Data add an OFFICE pay site for every active employee supplier that has none, or their claims stop with "No OFFICE site" until Retry.
+
+Rollback: as 3k (image tag v48g and the pre-v48h dump).
+
+## 3k. v48h (28-Dec) – AR receipts from bank credit alerts (tracker row 55) and employee expenses stages 1 – 4 (row 56)
+v48h is built on v48g (installed on UAT 28-Dec 17:21, 5.99zzzd). Install the v48h zip over it; migration 064 runs by itself at the first start. Decision Log 5.99zzzm. Everything ships **switched off**: `Masters › Settings › ar_alerts.enabled` and `expenses.enabled` stay false until the steps below are done.
+
+**A. Before (UAT server, IT + Mitesh)**
+1. Note what runs now: About the portal → v48g, package 4.1, views 1.43.
+2. Backup of the portal database: `docker compose exec -T db pg_dump -U dkap -Fc dkap > /backup/dkap_before_v48h_$(date +%F).dump`. Keep the v48g image tag for the rollback (step E).
+
+**B. Oracle on EBS_TEST first (Oracle team, as APPS; nothing for PROD before Mitesh has read the results)**
+3. **Pre-check (READ-ONLY):** `Queries\DK_AP_Expense_PreCheck_v1.0.sql` X1 – X9 → `EXPENSE_PRECHECK.xlsx`. X1 must show all 16 columns – if one is missing, STOP and send the result. X6 gives the 436201 account per unit (step 12), X7 the GL journal category (step 12).
+4. **Views v1.45:** `Queries\DK_AP_Portal_Oracle_Views_v1.45.sql` – PART v1.45 (one view V78, read-only), then VA90 – VA92 → `V145_VALIDATION.xlsx`.
+5. **Package v4.2:** `Queries\DK_AP_Portal_Supplier_Pkg_v4.2.sql` – PART 1 (spec + body; carries v4.0 / v4.1), I0 (both VALID), PK21 (= 4.2 (28-Dec-2026)) → `PKG42_VALIDATION.xlsx`. Two changes only: load_invoice accepts EXPENSE REPORT; load_provision takes a journal category.
+6. **Interface-load test (after step D on UAT or on the local desktop):** `Queries\DK_AP_Expense_Load_Test_v1.0.sql` – one portal claim per unit and one advance, then L1 – L5 (READ-ONLY) → `EXPENSE_LOAD_TEST.xlsx`; the GST journal test G1 after the first list.
+
+**C. Portal (UAT server, IT)**
+7. Copy `DK_AP_Portal_R1_v48h.zip`, check its MD5 against the delivery message, unzip over `/opt/dkap`, then `cd /opt/dkap/deploy && RELEASE=r1 docker compose build && RELEASE=r1 docker compose up -d`.
+8. `docker compose logs app | grep -i -E "migrat|error"` – expect migration 064 applied. About the portal: v48h, "needs package 4.2 / views 1.45" until step B is done (the portal works as before; alerts and expenses stay off).
+9. No new port, service or .env entry. The alert mailbox for UAT: either a folder of the UAT portal mailbox (set `ar_alerts.mailbox` empty and `folder` to that folder) or uploads of saved alert e-mails (AR receipts › Bank credit alerts). The PROD alert mailbox and Microsoft 365 Enhanced Filtering for Connectors are cutover item 75 (PROD only).
+
+**D. Settings, roles and masters (maker-checker)**
+10. Roles (Users and roles, a second Admin approves): **Expense masters (Finance)** for two Finance users; **Travel Desk**; the Tax team keeps **Tax team (GST_TAX)** for the monthly GST list. Employee sign-ins are made in step 13, not by hand.
+11. Expense masters (Masters, requested by one Expense masters / AP Finance user, approved by another): check the seeded **grade map** (5.99zzzi / 5.99zzzj), **limits** (Travel Policy v2.0), **class A cities**, **mileage rates** and **expense types → GL account** (Concur 3b); pick the logins of the **special approvers** (mobile: Krishna Deshpande then Regit Gopi; goods shifting: Krishna Deshpande then Prashant Kale); **GST input accounts** per unit (AP Finance requests, the Tax team approves).
+12. Settings (AP Admin, a second AP Admin approves): `expense_advance_account` – the full 436201 account per unit from pre-check X6; `expenses.gstJournalCategory` – the category the GL team picks from X7 (default DK EXPENSE PROVISION); `expenses.go_live` – first month taken.
+13. **Employee file:** Expenses › Employee file and sign-ins › upload `Approval Matrix\Employee Master v2 28Dec2026.xlsx` (Expense masters user); read the report (10 without e-mail, 61 mobiles, 42 manager codes – HR to correct); a second Expense masters user approves the load. Then an Admin asks for the sign-ins of the pilot employees and a second Admin approves (set-password e-mail to the e-mail on record; on UAT only to `mail_allow_to`).
+14. `expenses.enabled` true for UAT only after steps B and 11 – 13. `ar_alerts.enabled` true only after `ar_receipts.enabled` (v48g) is on and the alert folder exists; `requireAuthPass` stays false until item 75 is done in PROD.
+
+**E. Check, and roll back if needed**
+15. LOCAL-TEST.md v48h steps 1 – 18 on UAT.
+16. Rollback: `docker compose down`, start the v48g image tag, restore the backup of step 2. Oracle: views v1.45 and package v4.2 only add (v48g never calls them); if needed the Oracle team re-runs package v4.1 PART 1.
+
 ## 4. Reverse proxy (example, nginx)
 ```nginx
 server {

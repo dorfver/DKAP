@@ -21,7 +21,14 @@ export async function arTick(db: Q, info: (m: string) => void = () => {}, now = 
   const cfg = await arCfg(db);
   if (!cfg.enabled) return;
   const ora = await arOra();
+  // v48h (row 55): bank credit-alert mails first (items wait for the AR team's confirmation; nothing posts on an alert alone)
+  const { alertCfg, readAlertMails, returnedByStatement } = await import('./alerts.js');
+  if ((await alertCfg(db)).enabled) {
+    const r = await readAlertMails(db, ora).catch(e => { info(`AR alerts: ${(e as Error).message}`); return null; });
+    if (r?.items) info(`AR: ${r.items} receipt item(s) from bank credit alerts`);
+  }
   const took = await takeT22(db);
+  await returnedByStatement(db).catch(e => info(`AR alerts returned check: ${(e as Error).message}`));
   if (took) info(`AR: ${took} new bank credit(s) to identify`);
   // hourly: customers still unknown get a new suggestion (payer map, new advices); never a receipt without the AR team's confirmation
   for (const it of (await db.query(`SELECT id FROM ar_item WHERE status='NEW' AND (last_try_at IS NULL OR last_try_at < now() - make_interval(mins => $1)) ORDER BY id LIMIT 200`, [cfg.retryMinutes])).rows)
@@ -35,6 +42,8 @@ export async function arTick(db: Q, info: (m: string) => void = () => {}, now = 
   for (const it of (await db.query(`SELECT i.id FROM ar_item i WHERE i.status='POSTED' AND (SELECT count(*) FROM ar_receipt r WHERE r.item_id=i.id) > 1
                                       AND (i.error IS NULL OR i.updated_at < now() - interval '1 hour') LIMIT 50`)).rows)
     await clearMulti(db, ora, Number(it.id)).catch(e => info(`AR multi-unit ${it.id}: ${(e as Error).message}`));
+  // v48h (row 55): alert receipts posted before their statement line arrived - reconcile once the line is in Oracle
+  for (const r of (await db.query(`SELECT id FROM ar_item WHERE source='ALERT' AND status='POSTED' AND line_id IS NOT NULL`)).rows) posted.add(Number(r.id));
   // AutoReconciliation once per statement that has newly posted single-unit receipts (the receipt number = the line's number)
   if (cfg.autoReconcile && posted.size) {
     const b = await brsOra();

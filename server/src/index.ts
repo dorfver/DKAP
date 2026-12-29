@@ -347,6 +347,9 @@ const v48fJob = async () => {
       // v48g: AR receipts every minute (T22 lines, hourly payer retry, posting, reconciliation, monthly reports); bank guarantees daily
       const { arTick } = await import('./lib/ar/jobs.js');
       await arTick(pool, (m: string) => app.log.info(m)).catch(e => app.log.error(e, 'AR receipts job failed'));
+      // v48h: employee expenses - audited claims and released advances to Oracle, paid status, GST match (hourly)
+      const { expTick } = await import('./lib/exp/jobs.js');
+      await expTick(pool, (m: string) => app.log.info(m)).catch(e => app.log.error(e, 'expenses job failed'));
       if (Date.now() - lastBg > 6 * 3_600_000) { lastBg = Date.now(); const { bgTick } = await import('./lib/bg.js'); await bgTick(pool).then(r => { if (r.reminders || r.expired || r.holds || r.releases) app.log.info(`BG: ${JSON.stringify(r)}`); }).catch(e => app.log.error(e, 'bank guarantee job failed')); }
     } finally { await c.query('SELECT pg_advisory_unlock(7310148)'); }
   } catch (e) { app.log.error(e, 'v48f job failed'); } finally { c.release(); v48fBusy = false; }

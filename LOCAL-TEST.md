@@ -764,3 +764,34 @@ Start with `start-local.cmd` (or `start-local-oracle.cmd` for the Oracle steps, 
 14. **Register, control, My work (G11):** AR receipts › Deduction register (Excel), Daily control ties; My work shows Customer receipt to prepare / approve / deduction to approve.
 15. **Realisation and statements (G14 / G15):** AR receipts › Export realisation lists FC invoices 9 months after the BL date; Outstanding statements › Make a draft → remarks → Send (the mail goes to the sales person; locally only to the mail log).
 16. **Bank guarantees (rows 14 / 15):** Invoices › Bank guarantees › Record a PBG on a PO (the supplier comes from the PO; an expiry before the received date warns); PO guarantees › requirement (PBG 10 % suggested, ABG yes / no); with `bg_control.abgForAdvanceFrom` set, an advance on a PO without a received ABG stops at the checks; Extension makes a new record; Return → AP Manager approves (needs `letterNext`) → letter DKCL/RTN/BGnnn opens for print → enter courier and POD → Returned; an ABG return before expiry is refused; Excel upload → a second AP user approves; with `holdFrom` set, a PO bill in Oracle of a PO whose PBG is missing shows in Holds to apply.
+
+
+## v48i (29-Dec) – OFFICE site for expense claims
+
+1. About shows v48i (migration 064, package 4.2, views 1.45).
+2. Employee with HOME and OFFICE sites in the unit: the audited claim goes to Oracle on the OFFICE site (Oracle log on the claim shows the site; AP invoice Workbench shows site OFFICE).
+3. Employee with only a HOME site: the claim stops with "No OFFICE site – … has only pay site(s) HOME …" and a My work item for Master Data; after the OFFICE site is added in Oracle and the copy refreshes, Retry loads it.
+4. Employee advance: the PREPAYMENT goes to the OFFICE site too.
+
+## v48h (28-Dec) – AR receipts from bank credit alerts (row 55) and employee expenses stages 1 – 4 (row 56)
+Start with `start-local.cmd` (or `start-local-oracle.cmd` for the Oracle steps, after package v4.2 / views v1.45 are on EBS_TEST). Migration 064 runs by itself. Use synthetic data only: no real alert, employee e-mail or mobile in a test file.
+**Bank credit alerts (row 55)** – with `ar_receipts.enabled` true (v48g step 3).
+1. AR receipts › Bank credit alerts › Upload saved alert: a .txt starting `From: bankalerts@kotak.bank.in` with the Kotak text ("Rs. … has been credited to your Kotak Bank a/c XX4945 on … via NEFT transaction from … Your Unique Transaction Reference Number (UTR) is: …") → "Receipt item made"; the same alert again → "Same UTR already taken"; another sender → "Not a bank sender".
+2. Open the receipt item (Customer receipts, From = alert): the alert card shows bank, account, UTR, payer, mode; a suggested customer. Send for approval is refused until **Confirm the credit** (where you saw it) is done – who and when are shown.
+3. Prepare and approve as in v48g steps 4 – 7 (approver ≠ preparer); posted with receipt number = UTR.
+4. Upload a synthetic MT940 for the same account with the credit (same UTR and amount) → no second item; the alert item shows "statement line found"; after posting, AutoReconciliation closes the line.
+5. An alert without its statement line: after 2 working days My work shows "Credit alert: no statement line yet". **Credit not received / returned** → not posted: Cancelled; posted: "Credit returned – reverse" for the approver → Reverse closes it.
+6. An ICICI alert whose XX digits fit two accounts → "Pick the account" on the alerts page.
+**Expenses** – Masters › Settings › expenses.enabled true (local only).
+7. **Masters:** Masters › Expense grade map / limits / class A cities / mileage rates / types / special approvers / GST input accounts – a change waits for a second Expense masters user.
+8. **Employee file:** Expenses › Employee file and sign-ins › upload a synthetic file in the HR layout (header row 2: EMPLOYEE CODE … Email ID, EmpStatus, MobileNo, Grade_Code) → report (e-mail, mobile, manager, grade lists; Report Excel); the uploader cannot approve; a second user approves → Employee master shows grade, mobile, HR status; leavers ended.
+9. **Sign-ins:** an Admin picks employees and asks; a second Admin approves → set-password mail (mail log); L0 is never offered; no e-mail = blocked.
+10. **My expenses:** sign in as the employee → grade, level, travel mode and limits shown. Upload a bill photo / PDF (AI reading on: several bills in one file are split; off: type the fields) → Add as a line → the line goes into the monthly claim of its date.
+11. **Policy:** a Mumbai hotel above the level's night limit → HOD exception with the limit; Personal items → STOP; business meal with one name → STOP; mileage amount ≠ km × rate → STOP; a mobile handset in the monthly claim → own claim needed; trip allowance with a hotel the same day → STOP.
+12. **Submit and approve:** Submit → route reporting manager → HOD (only with an exception) → AP Finance; the employee cannot approve; Recall works until the first approval; the HOD can tick "Exception not approved" → paid up to the limit; AP Finance audits (not someone who approved earlier).
+13. **Oracle (Oracle connection):** after the audit the claim goes to Oracle as EXPENSE REPORT on the employee supplier (status In Oracle, invoice number = claim reference); `DK_AP_Expense_Load_Test_v1.0.sql` L1 – L4. An employee without an employee supplier → Oracle refused + My work for Master Data; Retry after the fix.
+14. **Next month:** add a bill of a month already submitted → it goes into the next month's claim.
+15. **Mobile / goods shifting:** Mobile handset claim → approvers from Masters › Expense special approvers, then AP Finance; above ₹10,000 or within 4 years → stop.
+16. **Travel:** Expenses › Travel requests › New → the manager (international: HOD with budget) approves → Travel Desk books with cost → a hotel the employee also claims for those dates needs the HOD; international: Open the trip claim.
+17. **Advance:** Expenses › Advances → HOD approves → AP Finance sends to Oracle (PREPAYMENT on the 436201 account of `expense_advance_account`); a second advance while one is open is refused; the claim later shows the advance AP applies in the Workbench.
+18. **GST credit:** a hotel bill with our GSTIN; GSTR-2B upload with the bill → Expenses › GST credit › Match → matched; AP Finance prepares the month's list; the Tax team approves (not the preparer); Send journals → one journal per unit (G1 in the load-test file); Excel for GSTR-3B.

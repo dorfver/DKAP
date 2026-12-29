@@ -39,7 +39,7 @@ const SEG: F[] = [
 export const MASTERS: M[] = [
   { entity: 'employee', table: 'employee', title: 'Employee master', key: 'code', canEnd: true,
     intro: 'Cost centre, product and location for each employee (decided 12-Nov). Leavers are ended, never deleted. GL values come from the DKCI Ledger value sets in Oracle.',
-    cols: ['code', 'name', 'unit', 'location', 'department', 'business_line', 'seg_company', 'seg_product', 'seg_client', 'seg_cost_centre', 'seg_location', 'reporting_manager', 'reporting_manager_code', 'email', 'status'],
+    cols: ['code', 'name', 'unit', 'location', 'department', 'business_line', 'seg_company', 'seg_product', 'seg_client', 'seg_cost_centre', 'seg_location', 'reporting_manager', 'reporting_manager_code', 'email', 'grade_code', 'mobile', 'hr_status', 'status'],
     colLabels: { seg_location: 'GL location' },
     fields: [{ k: 'code', label: 'Employee code', req: true }, { k: 'name', label: 'Name', req: true },
       { k: 'unit', label: 'Unit', type: 'lov', lov: 'unit', req: true, fill: (i, v) => ({ ...v, seg_company: i ? UNIT_CO[i.code] ?? v.seg_company : v.seg_company }) },
@@ -52,7 +52,9 @@ export const MASTERS: M[] = [
         : f.k === 'seg_cost_centre' ? { ...f, lov: 'dept_cost_centre', parent: (v: V) => v.department ? String(v.department) : null, hint: 'Cost centres of the department (Masters › Department ↔ cost centre)' } : f),
       { k: 'reporting_manager', label: 'Reporting manager', type: 'lov', lov: 'employee_name', showCode: false },
       { k: 'reporting_manager_code', label: 'Reporting manager (employee code)', type: 'lov', lov: 'employee_code', hint: 'Escalations go to this person' },
-      { k: 'email', label: 'E-mail', hint: 'Escalation e-mails go here, even if the person is not a portal user' }] },
+      { k: 'email', label: 'E-mail', hint: 'Escalation e-mails go here, even if the person is not a portal user; also the Expenses sign-in (company or personal, E3)' },
+      // v48h (design 5d): grade -> policy level (Masters › Expense grade map) and mobile
+      { k: 'grade_code', label: 'Grade', hint: 'Policy level through Masters › Expense grade map (L1A … L5, T, L0)' }, { k: 'mobile', label: 'Mobile (10 digits)' }] },
   { entity: 'business_line_map', table: 'business_line_map', title: 'Business line map', key: 'business_line', canEnd: true,
     intro: 'Business line of the item sold → GL product, used for freight outward, export and detention (decided 12-Nov). Blank product = not mapped. GL products come from the DKCI Ledger value set.',
     cols: ['business_line', 'product_code', 'note'],
@@ -259,6 +261,43 @@ export const MASTERS: M[] = [
     cols: ['login_id', 'full_name', 'currency', 'max_amount', 'note', 'status', 'updated_at'], head: r => `${r.full_name ?? r.login_id} · ${r.currency}`,
     fields: [{ k: 'login_id', label: 'AR approver (portal user)', type: 'lov', lov: 'staff_user', showCode: false, req: true }, { k: 'currency', label: 'Currency', def: 'INR', req: true },
       { k: 'max_amount', label: 'Limit', type: 'number', req: true }, { k: 'note', label: 'Note' }] },
+  // ---------------------------------------------------------------- v48h employee expenses
+  { entity: 'exp_grade_map', table: 'exp_grade_map', title: 'Expense grade map', key: 'id', canEnd: true,
+    intro: 'Grade of the employee master → policy level of Travel Policy v2.0 (design 5d): L1A / L1B / L1B1 VP and above, L1C / L1C1 GM – AVP, L2* … L5*, T at actuals, L0 no claims. An exact grade wins over a prefix ending in *; the newest valid-from applies.',
+    cols: ['grade', 'level', 'valid_from', 'note', 'status'], head: r => `${r.grade} → ${r.level}`,
+    fields: [{ k: 'grade', label: 'Grade or prefix (L2*)', req: true }, { k: 'level', label: 'Policy level', type: 'select', opts: ['L1VP', 'L1GM', 'L2', 'L3', 'L4', 'L5', 'ACTUALS', 'NO_CLAIMS'], req: true },
+      { k: 'valid_from', label: 'Valid from', type: 'date', def: '2026-06-01', req: true }, { k: 'note', label: 'Note' }] },
+  { entity: 'exp_limit', table: 'exp_limit', title: 'Expense limits', key: 'id', canEnd: true,
+    intro: 'Money limits by level and city class (Travel Policy v2.0): lodging per night (room rate without tax), food per day, trip allowance per day, laundry per trip. Empty amount = at actuals. A change is a new row with its valid-from date.',
+    cols: ['level', 'kind', 'city_class', 'amount', 'valid_from', 'note', 'status'], head: r => `${r.level} · ${r.kind} · ${r.city_class}`,
+    fields: [{ k: 'level', label: 'Level', type: 'select', opts: ['L1VP', 'L1GM', 'L2', 'L3', 'L4', 'L5'], req: true }, { k: 'kind', label: 'Limit', type: 'select', opts: ['LODGING', 'FOOD_DAY', 'TRIP_ALLOWANCE', 'LAUNDRY_8_10', 'LAUNDRY_11_15', 'LAUNDRY_16'], req: true },
+      { k: 'city_class', label: 'City class', type: 'select', opts: ['A', 'B', 'ANY'], def: 'ANY' }, { k: 'amount', label: 'Amount ₹ (empty = actuals)', type: 'number' }, { k: 'valid_from', label: 'Valid from', type: 'date', req: true }, { k: 'note', label: 'Note' }] },
+  { entity: 'exp_city', table: 'exp_city', title: 'Expense class A cities', key: 'id', canEnd: true,
+    intro: 'Class A cities of the travel policy (all others are class B). Delhi and NCR = Delhi, Noida, Gurugram (4.47).',
+    cols: ['city', 'class', 'group_name', 'note', 'status'], head: r => r.city,
+    fields: [{ k: 'city', label: 'City', req: true }, { k: 'class', label: 'Class', type: 'select', opts: ['A', 'B'], def: 'A' }, { k: 'group_name', label: 'Group (e.g. Delhi and NCR)' }, { k: 'note', label: 'Note' }] },
+  { entity: 'exp_mileage', table: 'exp_mileage', title: 'Expense mileage rates', key: 'id', canEnd: true,
+    intro: 'Own vehicle per km (policy): car petrol 12, diesel 10, EV / CNG 7; two-wheeler petrol 4, EV / CNG 2. Within city limits; no fuel bills.',
+    cols: ['vehicle', 'rate', 'valid_from', 'note', 'status'], head: r => r.vehicle,
+    fields: [{ k: 'vehicle', label: 'Vehicle', type: 'select', opts: ['CAR_PETROL', 'CAR_DIESEL', 'CAR_EV_CNG', 'BIKE_PETROL', 'BIKE_EV_CNG'], req: true }, { k: 'rate', label: 'Rate ₹ per km', type: 'number', req: true },
+      { k: 'valid_from', label: 'Valid from', type: 'date', req: true }, { k: 'note', label: 'Note' }] },
+  { entity: 'exp_type', table: 'exp_type', title: 'Expense types', key: 'code', canEnd: true,
+    intro: 'Expense types and their GL natural account (Concur set-up 3b, P11). The other account segments come from the employee. Bill rule: BILL (bill needed), DECLARATION (small items without a bill), SELF_DECLARED (toll, mileage). Rule: HOD = always an exception, STOP = not reimbursed.',
+    cols: ['code', 'name', 'grp', 'account', 'limit_kind', 'special', 'bill_rule', 'rule', 'attendees', 'gst_possible', 'status'], head: r => `${r.code} · ${r.name}`,
+    fields: [{ k: 'code', label: 'Code', req: true, only: 'CREATE' }, { k: 'name', label: 'Name', req: true }, { k: 'grp', label: 'Group', req: true }, { k: 'account', label: 'Natural account (6 digits)', req: true },
+      { k: 'limit_kind', label: 'Limit check', type: 'select', opts: ['NONE', 'LODGING', 'FOOD', 'TRIP_ALLOWANCE', 'LAUNDRY', 'MILEAGE'], def: 'NONE' }, { k: 'special', label: 'Own claim', type: 'select', opts: ['', 'MOBILE', 'GOODS_SHIFTING'] },
+      { k: 'bill_rule', label: 'Bill rule', type: 'select', opts: ['BILL', 'DECLARATION', 'SELF_DECLARED'], def: 'BILL' }, { k: 'rule', label: 'Rule', type: 'select', opts: ['OK', 'HOD', 'STOP'], def: 'OK' },
+      { k: 'attendees', label: 'Attendee names needed', type: 'bool' }, { k: 'gst_possible', label: 'GST credit possible', type: 'bool' }, { k: 'sort', label: 'Order', type: 'number', def: 100 }, { k: 'note', label: 'Note' }] },
+  { entity: 'exp_special_approver', table: 'exp_special_approver', title: 'Expense special approvers', key: 'id', canEnd: true,
+    intro: 'Mobile handset and household goods shifting claims go to these two approvers, then AP Finance (Concur step 4, P13): approver 1 Krishna Deshpande; approver 2 Regit Gopi (mobile) / Prashant Kale (goods shifting). Pick their portal logins.',
+    cols: ['special', 'step', 'login_id', 'full_name', 'note', 'status'], head: r => `${r.special} · approver ${r.step}`,
+    fields: [{ k: 'special', label: 'Claim', type: 'select', opts: ['MOBILE', 'GOODS_SHIFTING'], req: true }, { k: 'step', label: 'Approver', type: 'select', opts: ['1', '2'], num: true, req: true },
+      { k: 'login_id', label: 'Portal user', type: 'lov', lov: 'staff_user', showCode: false, req: true }, { k: 'note', label: 'Note' }] },
+  { entity: 'exp_gst_account', table: 'exp_gst_account', title: 'Expense GST input accounts', key: 'id', canEnd: true,
+    intro: 'Input CGST / SGST / IGST account per unit for the monthly journal of GST credit on employee claims (debit side; the credit side is the expense account of the bill). Tax team review of the method is open.',
+    cols: ['org_id', 'tax', 'account', 'note', 'status'], colLabels: { org_id: 'Unit' }, render: { org_id: r => ouName(r.org_id) }, head: r => `${ouName(r.org_id)} · ${r.tax}`,
+    fields: [{ k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true }, { k: 'tax', label: 'Tax', type: 'select', opts: ['CGST', 'SGST', 'IGST'], req: true },
+      { k: 'account', label: 'Account (11.123456.1234.1234.123.123.12.1234.123)', req: true }, { k: 'note', label: 'Note' }] },
   { entity: 'ar_misc_rule', table: 'ar_misc_rule', title: 'AR miscellaneous receipt rules', key: 'id', canEnd: true,
     intro: 'Credits that are not customer receipts: Water Division (SAP unit, invoice numbers 2627…) as misc receipts in Taloja, and other rules naming the activity and account (5.82).',
     cols: ['name', 'kind', 'words', 'invoice_prefix', 'org_id', 'activity_id', 'ccid', 'account', 'note', 'status'], colLabels: { org_id: 'Unit' }, render: { org_id: r => ouName(r.org_id) }, head: r => r.name,
@@ -279,6 +318,8 @@ export const MASTERS: M[] = [
     cols: ['key', 'value', 'description'], colLabels: { key: 'Setting', value: 'Value' }, fields: [{ k: 'value', label: 'New value', req: true }] },
 ];
 /** v48e (4.32): masters changed and approved by AP Admin (server: lib/owners.ts) */
+/** v48h: expense masters (Finance, maker-checker) */
+export const EXP_MASTERS = ['exp_grade_map', 'exp_limit', 'exp_city', 'exp_mileage', 'exp_type', 'exp_special_approver', 'exp_gst_account'];
 export const AP_ADMIN_MASTERS = ['work_owner', 'stores_contact', 'department_hod', 'cost_centre_hod', 'ou_location'];
 /** v48g: AR masters, requested and approved by AR approver / AR Head (sales persons also requested by the AR team) */
 export const AR_MASTERS = ['ar_receipt_method', 'ar_deduction_code', 'ar_activity_map', 'ar_approval_limit', 'ar_misc_rule', 'ar_utr_rule', 'ar_sales_person'];

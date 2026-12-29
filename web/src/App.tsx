@@ -10,7 +10,7 @@ import { ChangePassword, Login, SetPassword } from './pages/Auth';
 import { DevMail } from './pages/DevMail';
 import { Users } from './pages/Users';
 import { Approvals, Audit } from './pages/Approvals';
-import { AP_ADMIN_MASTERS, AR_MASTERS, MASTERS, Masters } from './pages/Masters';
+import { AP_ADMIN_MASTERS, AR_MASTERS, EXP_MASTERS, MASTERS, Masters } from './pages/Masters';
 import { DocChecklist } from './pages/DocChecklist';
 import { Recurring } from './pages/Recurring';
 import { roleName } from './pages/Users';
@@ -27,7 +27,8 @@ import { AboutModal, EnvLabel, UpdateNote, VersionLine, useAbout } from './compo
 import { AdvanceAgeing, Colours, Gstr2b, Recon } from './pages/V47';
 import { ApprovalSetup, SupplierPreload } from './pages/V47g';
 import { CustomsMaster } from './pages/Customs';
-import { ArAdvances, ArControl, ArDeductions, ArReceipts, ArRealisation, ArRegister, ArStatements, BankGuarantees } from './pages/V48g';
+import { ArAdvances, ArAlerts, ArControl, ArDeductions, ArReceipts, ArRealisation, ArRegister, ArStatements, BankGuarantees } from './pages/V48g';
+import { ExpAdvances, ExpAll, ExpApprovals, ExpEmployees, ExpGst, ExpTravel, MyExpenses } from './pages/V48h';
 import { AgeingReport, BrsAccounts, BrsMonthly, BrsOwners, BrsQueue, BrsRules, BrsScrolls, BrsStatements, Help } from './pages/V48f';
 import { OracleCopyBanner } from './components/OracleCopyBanner';
 import { AgreementChase, Agreements } from './pages/Agreements';
@@ -95,6 +96,15 @@ const PAGES: Page[] = [
   { id: 'brsscroll', label: 'Drawback scrolls', group: 'Bank reconciliation', roles: ['EXIM_TEAM', 'AP_FINANCE'] },
   // v48g: AR receipt automation (tracker rows 40 - 54) and bank guarantees (rows 14 / 15)
   { id: 'arrc', label: 'Customer receipts', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO', 'AVP_FINANCE', 'AP_MANAGER'] },
+  { id: 'aralert', label: 'Bank credit alerts', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO'] },
+  // v48h employee expenses (5.99zzzk / 5.99zzzm)
+  { id: 'expmy', label: 'My expenses', group: 'Expenses', roles: ['EMPLOYEE'] },
+  { id: 'expappr', label: 'Claims to approve', group: 'Expenses', roles: ['EMPLOYEE', 'APPROVER', 'AP_MANAGER', 'AP_FINANCE'] },
+  { id: 'exptravel', label: 'Travel requests', group: 'Expenses', roles: ['EMPLOYEE', 'TRAVEL_DESK', 'AP_FINANCE'] },
+  { id: 'expadv', label: 'Advances', group: 'Expenses', roles: ['EMPLOYEE', 'AP_FINANCE', 'AP_MANAGER'] },
+  { id: 'expall', label: 'All claims', group: 'Expenses', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'AVP_FINANCE', 'GST_TAX'] },
+  { id: 'expgst', label: 'GST credit (employee claims)', group: 'Expenses', roles: ['AP_FINANCE', 'GST_TAX', 'CFO'] },
+  { id: 'expemp', label: 'Employee file and sign-ins', group: 'Expenses', roles: ['EXP_ADMIN', 'ADMIN', 'MASTER_DATA'] },
   { id: 'arded', label: 'Deductions to approve', group: 'AR receipts', roles: ['SALES_HOD', 'SUPPLY_CHAIN', 'AR_APPROVER', 'AR_HEAD'] },
   { id: 'arreg', label: 'Deduction register', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO', 'AVP_FINANCE', 'AP_MANAGER'] },
   { id: 'aradv', label: 'Advances on account', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO'] },
@@ -106,7 +116,7 @@ const PAGES: Page[] = [
   { id: 'approvals', label: 'Waiting for approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AR_APPROVER', 'AR_HEAD'] },
   { id: 'users', label: 'Users and roles', group: 'Administration', roles: ['ADMIN'] },
   // v48e (4.32): AP Admin changes Settings, My work SLAs, Work owners, Stores and QC contacts, cost centre HOD, OU and location master; others view them
-  ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: AR_MASTERS.includes(m.entity) ? ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'] : m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN', 'AP_ADMIN'] : AP_ADMIN_MASTERS.includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER', 'AP_ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact', 'department_cost_centre'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
+  ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: AR_MASTERS.includes(m.entity) ? ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'] : EXP_MASTERS.includes(m.entity) ? ['EXP_ADMIN', 'AP_FINANCE', 'GST_TAX'] : m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN', 'AP_ADMIN'] : AP_ADMIN_MASTERS.includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER', 'AP_ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact', 'department_cost_centre'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
   { id: 'slas', label: 'My work SLAs', group: 'Masters', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AP_MANAGER'] },
   { id: 'brsacct', label: 'Bank accounts (BRS)', group: 'Masters', roles: ['AP_ADMIN', 'AP_FINANCE', 'AP_MANAGER', 'EXIM_TEAM'] },
   { id: 'brsown', label: 'BRS owners', group: 'Masters', roles: ['AP_ADMIN', 'AP_FINANCE', 'AP_MANAGER', 'EXIM_TEAM'] },
@@ -287,6 +297,14 @@ export function App() {
       {cur.id === 'colours' && <Colours me={me} onChange={setTheme} />}
       {cur.id === 'arrc' && <ArReceipts me={me} />}
       {cur.id === 'arded' && <ArDeductions me={me} />}
+      {cur.id === 'aralert' && <ArAlerts me={me} />}
+      {cur.id === 'expmy' && <MyExpenses me={me} />}
+      {cur.id === 'expappr' && <ExpApprovals me={me} />}
+      {cur.id === 'exptravel' && <ExpTravel me={me} />}
+      {cur.id === 'expadv' && <ExpAdvances me={me} />}
+      {cur.id === 'expall' && <ExpAll me={me} />}
+      {cur.id === 'expgst' && <ExpGst me={me} />}
+      {cur.id === 'expemp' && <ExpEmployees me={me} />}
       {cur.id === 'arreg' && <ArRegister />}
       {cur.id === 'aradv' && <ArAdvances me={me} />}
       {cur.id === 'arctl' && <ArControl me={me} />}

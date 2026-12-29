@@ -13,4 +13,4 @@ export function approverRole(table: string, key?: string | null): string {
   if (table.startsWith('ar_')) return 'AR_HEAD';   // v48g AR masters: AR Head / AR approver
   return AP_ADMIN_MASTERS.includes(table) ? 'AP_ADMIN' : 'AP_FINANCE';
 }
-export const ROLE_WORDS: Record<string, string> = { AP_FINANCE: 'AP Finance user', AP_ADMIN: 'AP Admin', ADMIN: 'Admin', AR_HEAD: 'AR Head', AR_APPROVER: 'AR approver', AR_TEAM: 'AR team' };
+export const ROLE_WORDS: Record<string, string> = { AP_FINANCE: 'AP Finance user', AP_ADMIN: 'AP Admin', ADMIN: 'Admin', AR_HEAD: 'AR Head', AR_APPROVER: 'AR approver', AR_TEAM: 'AR team', EXP_ADMIN: 'Expense masters (Finance)', GST_TAX: 'Tax team' };

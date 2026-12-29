@@ -44,6 +44,10 @@ export const WORK_ROLES: Record<string, string[]> = {
   ADVANCE_APM: ['AP_MANAGER'], EXIM_REVIEW: ['EXIM_TEAM'], ONE_TIME_VENDOR: ['AP_MANAGER'], BRS_ITEM: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER'],
   AGREEMENT_EXPIRY: ['AP_FINANCE', 'REQUESTER', 'APPROVER'],
   // v48g AR receipts (G6 / G11) and bank guarantees (rows 14 / 15)
+  // v48h employee expenses
+  EXP_APPROVE: ['EMPLOYEE', 'APPROVER', 'AP_MANAGER'], EXP_AUDIT: ['AP_FINANCE'], EXP_ERROR: ['AP_FINANCE'], EXP_SUPPLIER: ['MASTER_DATA'], EXP_EMP_DATA: ['MASTER_DATA'],
+  EXP_TRAVEL: ['EMPLOYEE', 'APPROVER'], EXP_TRAVEL_DESK: ['TRAVEL_DESK'], EXP_ADVANCE: ['EMPLOYEE', 'APPROVER', 'AP_FINANCE'], EXP_GST: ['GST_TAX', 'AP_FINANCE'], EXP_LOAD: ['EXP_ADMIN'], EXP_LOGINS: ['ADMIN'],
+  AR_ALERT_NOLINE: ['AR_TEAM'], AR_ALERT_RETURNED: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'],
   AR_PREPARE: ['AR_TEAM'], AR_APPROVE: ['AR_APPROVER', 'AR_HEAD'], AR_DEDUCTION: ['SALES_HOD', 'SUPPLY_CHAIN'], AR_ERROR: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'], AR_MOVE: ['AR_APPROVER', 'AR_HEAD'],
   BG_RECORD: ['AP_FINANCE'], BG_HOLD: ['AP_FINANCE'], BG_EXPIRY: ['AP_FINANCE'], BG_ACTION: ['AP_MANAGER'], BG_UPLOAD: ['AP_FINANCE'],
 };
@@ -59,6 +63,10 @@ export const WORK_LABEL: Record<string, string> = {
   ADVANCE_APM: 'Advance: AP Manager approval', EXIM_REVIEW: 'EXIM review (advance with duty drawback)', ONE_TIME_VENDOR: 'One-time vendor payment to approve',
   BRS_ITEM: 'Bank reconciliation item', AGREEMENT_EXPIRY: 'Agreement expiring',
   AR_PREPARE: 'Customer receipt to prepare', AR_APPROVE: 'Customer receipt to approve', AR_DEDUCTION: 'Customer deduction to approve (KPI / LD)', AR_ERROR: 'Customer receipt: Oracle refused / held / not reconciled',
+  EXP_APPROVE: 'Expense claim to approve', EXP_AUDIT: 'Expense claim to audit (AP Finance)', EXP_ERROR: 'Expense claim / advance: Oracle refused', EXP_SUPPLIER: 'Employee supplier / pay site missing in Oracle',
+  EXP_EMP_DATA: 'Employee data to correct (e-mail / manager)', EXP_TRAVEL: 'Travel request to approve', EXP_TRAVEL_DESK: 'Travel to book (Travel Desk)', EXP_ADVANCE: 'Employee advance: approve / send to Oracle',
+  EXP_GST: 'Employee claims GST credit list', EXP_LOAD: 'Employee file to approve', EXP_LOGINS: 'Expenses sign-ins to approve',
+  AR_ALERT_NOLINE: 'Credit alert: no statement line yet', AR_ALERT_RETURNED: 'Credit alert: credit returned / reverse the receipt',
   AR_MOVE: 'Advance to apply to invoices (approve)', BG_RECORD: 'Bank guarantee to record', BG_HOLD: 'Bank guarantee hold: apply / release in the Workbench', BG_EXPIRY: 'Bank guarantee expiring / expired',
   BG_ACTION: 'Bank guarantee release / invocation to approve', BG_UPLOAD: 'Bank guarantee upload to approve',
 };
@@ -259,6 +267,7 @@ async function candidates(db: Q): Promise<Cand[]> {
     for (const i of (await db.query(`SELECT i.id, i.ref, i.status, i.amount, i.currency, i.customer_name, i.payer_text, i.created_at, i.updated_at, i.prepared_by, i.approver_level, i.error, i.posted_at, a.org_id
                                       FROM ar_item i JOIN brs_account a ON a.id=i.account_id
                                      WHERE i.status IN ('NEW','TO_PREPARE','RETURNED','PREPARED','ERROR','HELD') OR (i.status='POSTED' AND i.error IS NOT NULL)`)).rows) {
+      if (i.status === 'REVERSAL') continue;
       const title = `${i.ref} ${Number(i.amount).toFixed(2)} ${i.currency} – ${i.customer_name ?? i.payer_text ?? 'payer not known'}`;
       const base = { entity: 'ar_item', entityId: Number(i.id), orgId: i.org_id ? Number(i.org_id) : null, title };
       if (['NEW', 'TO_PREPARE', 'RETURNED'].includes(i.status)) out.push({ ...base, type: 'AR_PREPARE', step: i.status, start: new Date(i.status === 'RETURNED' ? i.updated_at : i.created_at),
@@ -269,6 +278,16 @@ async function candidates(db: Q): Promise<Cand[]> {
       } else out.push({ ...base, type: 'AR_ERROR', step: i.status, start: new Date(i.updated_at), ownerRole: i.status === 'HELD' ? 'AR_APPROVER' : 'AR_TEAM', ownerId: i.status !== 'HELD' && i.prepared_by ? Number(i.prepared_by) : null,
         assignedBy: i.status === 'HELD' ? 'AR approver decides the GL date' : 'AR user who prepared it' });
     }
+    // v48h (row 55): alert items without their statement line after 2 working days; credits returned (REVERSAL: approver reverses)
+    const { noLineItems } = await import('./ar/alerts.js');
+    for (const r of await noLineItems(db))
+      out.push({ type: 'AR_ALERT_NOLINE', entity: 'ar_item', entityId: r.id, step: 'NOLINE', orgId: r.org_id, title: `${r.ref} ${r.amount.toFixed(2)} ${r.currency} of ${r.trx_date} – ${r.payer ?? 'payer not known'}: no statement line – received? returned?`,
+        start: r.due, ownerRole: 'AR_TEAM', assignedBy: 'AR team' });
+    for (const r of (await db.query(`SELECT i.id, i.ref, i.amount, i.currency, i.status, i.returned_note, i.updated_at, a.org_id FROM ar_item i JOIN brs_account a ON a.id=i.account_id
+                                      WHERE i.source='ALERT' AND (i.status='REVERSAL' OR (i.returned_note IS NOT NULL AND i.status NOT IN ('CANCELLED','NOT_RECEIPT')))`)).rows)
+      out.push({ type: 'AR_ALERT_RETURNED', entity: 'ar_item', entityId: Number(r.id), step: r.status === 'REVERSAL' ? 'REVERSE' : 'CHECK', orgId: r.org_id ? Number(r.org_id) : null,
+        title: `${r.ref} ${Number(r.amount).toFixed(2)} ${r.currency}: ${r.status === 'REVERSAL' ? 'credit returned – reverse the receipt in Oracle' : r.returned_note}`, start: new Date(r.updated_at),
+        ownerRole: r.status === 'REVERSAL' ? 'AR_APPROVER' : 'AR_TEAM', assignedBy: r.status === 'REVERSAL' ? 'AR approver (reversal)' : 'AR team' });
     for (const d of (await db.query(`SELECT d.id, d.code, d.amount, c.owner, i.ref, i.customer_name, i.updated_at, l.trx_number, l.org_id FROM ar_deduction d JOIN ar_deduction_code c ON c.code=d.code JOIN ar_item i ON i.id=d.item_id JOIN ar_line l ON l.id=d.line_id
                                      WHERE d.owner_status='PENDING' AND i.status='PREPARED'`)).rows)
       out.push({ type: 'AR_DEDUCTION', entity: 'ar_deduction', entityId: Number(d.id), step: d.code, orgId: Number(d.org_id), title: `${d.ref} ${d.code} ${Number(d.amount).toFixed(2)} on ${d.trx_number} – ${d.customer_name ?? ''}`,
@@ -296,6 +315,8 @@ async function candidates(db: Q): Promise<Cand[]> {
     for (const u of (await db.query(`SELECT id, file_name, uploaded_at FROM bg_upload WHERE status='PENDING'`)).rows)
       out.push({ type: 'BG_UPLOAD', entity: 'bg_upload', entityId: Number(u.id), title: `Bank guarantee upload ${u.file_name}`, start: new Date(u.uploaded_at), ownerRole: 'AP_FINANCE', assignedBy: 'A second AP user (not the uploader)' });
   } catch { /* BG tables come with migration 063 */ }
+  // v48h employee expenses (approvals, audit, Oracle errors, employee supplier, advances, travel requests / Travel Desk, GST list, loads, sign-ins, data)
+  try { const { expWork } = await import('./exp/jobs.js'); out.push(...await expWork(db)); } catch { /* expense tables come with migration 064 */ }
   return out;
 }
 

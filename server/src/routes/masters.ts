@@ -50,6 +50,8 @@ export const MASTERS: Record<string, Master> = {
       seg_cost_centre: opt(seg(3)), seg_location: opt(seg(3)), seg_intercompany: opt(seg(2)), seg_future1: opt(seg(4)),
       seg_future2: opt(seg(3)), reporting_manager: opt(z.string().max(120)),
       reporting_manager_code: opt(z.string().trim().max(20)), email: opt(z.string().trim().email().max(120)),
+      // v48h (design 5d): grade (policy level through Masters › Expense grade map) and mobile, changed by maker-checker like the other fields
+      grade_code: opt(z.string().trim().toUpperCase().max(10)), mobile: opt(z.string().trim().regex(/^[6-9]\d{9}$/, '10-digit mobile')),
     }),
     lov: { unit: 'unit', location: 'emp_location', department: 'department', business_line: 'emp_business_line',
            seg_company: 'gl_company', seg_product: 'gl_product', seg_client: 'gl_client', seg_cost_centre: 'gl_cost_centre',
@@ -427,6 +429,56 @@ export const MASTERS: Record<string, Master> = {
     },
     end: async (c, k) => { await c.query(`UPDATE ar_activity_map SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
+  // ---------------------------------------------------------------- v48h employee expenses (Finance masters, maker-checker, valid-from dates)
+  exp_grade_map: {
+    table: 'exp_grade_map', key: 'id', keyIsNumber: true, label: 'Expense grade map (grade → policy level)', editRoles: ['EXP_ADMIN', 'AP_FINANCE'], approveRoles: ['EXP_ADMIN', 'AP_FINANCE'], order: 'grade, valid_from',
+    search: ['grade', 'level', 'note'],
+    schema: z.object({ grade: z.string().trim().toUpperCase().regex(/^[A-Z0-9]+\*?$/, 'a grade code, or a prefix ending in *').max(20), level: z.string().max(20), valid_from: date.default('2026-06-01'), note: opt(z.string().max(200)) }),
+    validate: async (c, v) => (await c.query(`SELECT 1 FROM exp_level WHERE level=$1 AND status='ACTIVE'`, [v.level])).rowCount ? null : `Level ${v.level} is not an active policy level`,
+    end: async (c, k) => { await c.query(`UPDATE exp_grade_map SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  exp_limit: {
+    table: 'exp_limit', key: 'id', keyIsNumber: true, label: 'Expense limits (level × city class)', editRoles: ['EXP_ADMIN', 'AP_FINANCE'], approveRoles: ['EXP_ADMIN', 'AP_FINANCE'], order: 'level, kind, city_class, valid_from',
+    search: ['level', 'kind', 'city_class', 'note'],
+    schema: z.object({ level: z.string().max(20), kind: z.enum(['LODGING', 'FOOD_DAY', 'TRIP_ALLOWANCE', 'LAUNDRY_8_10', 'LAUNDRY_11_15', 'LAUNDRY_16']), city_class: z.enum(['A', 'B', 'ANY']).default('ANY'),
+      amount: opt(z.coerce.number().min(0)), valid_from: date, note: opt(z.string().max(200)) }),
+    end: async (c, k) => { await c.query(`UPDATE exp_limit SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  exp_city: {
+    table: 'exp_city', key: 'id', keyIsNumber: true, label: 'Expense class A cities', editRoles: ['EXP_ADMIN', 'AP_FINANCE'], approveRoles: ['EXP_ADMIN', 'AP_FINANCE'], order: 'city',
+    search: ['city', 'group_name', 'note'],
+    schema: z.object({ city: z.string().trim().min(2).max(80), class: z.enum(['A', 'B']).default('A'), group_name: opt(z.string().max(80)), note: opt(z.string().max(200)) }),
+    end: async (c, k) => { await c.query(`UPDATE exp_city SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  exp_mileage: {
+    table: 'exp_mileage', key: 'id', keyIsNumber: true, label: 'Expense mileage rates (per km)', editRoles: ['EXP_ADMIN', 'AP_FINANCE'], approveRoles: ['EXP_ADMIN', 'AP_FINANCE'], order: 'vehicle, valid_from',
+    search: ['vehicle', 'note'],
+    schema: z.object({ vehicle: z.enum(['CAR_PETROL', 'CAR_DIESEL', 'CAR_EV_CNG', 'BIKE_PETROL', 'BIKE_EV_CNG']), rate: z.coerce.number().positive(), valid_from: date, note: opt(z.string().max(200)) }),
+    end: async (c, k) => { await c.query(`UPDATE exp_mileage SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  exp_type: {
+    table: 'exp_type', key: 'code', label: 'Expense types (→ GL account)', editRoles: ['EXP_ADMIN', 'AP_FINANCE'], approveRoles: ['EXP_ADMIN', 'AP_FINANCE'], order: 'sort, name',
+    search: ['code', 'name', 'grp', 'account', 'note'],
+    schema: z.object({ code: z.string().trim().toUpperCase().regex(/^[A-Z0-9_]{2,30}$/), name: z.string().trim().min(2).max(120), grp: z.string().max(40), account: z.string().regex(/^\d{6}$/, 'natural account, 6 digits'),
+      limit_kind: z.enum(['NONE', 'LODGING', 'FOOD', 'TRIP_ALLOWANCE', 'LAUNDRY', 'MILEAGE']).default('NONE'), special: opt(z.enum(['MOBILE', 'GOODS_SHIFTING'])),
+      bill_rule: z.enum(['BILL', 'DECLARATION', 'SELF_DECLARED']).default('BILL'), rule: z.enum(['OK', 'HOD', 'STOP']).default('OK'), attendees: z.boolean().default(false), gst_possible: z.boolean().default(false),
+      sort: z.coerce.number().int().default(100), note: opt(z.string().max(200)) }),
+    end: async (c, k) => { await c.query(`UPDATE exp_type SET status='ENDED', updated_at=now() WHERE code=$1`, [k]); },
+  },
+  exp_special_approver: {
+    table: 'exp_special_approver', key: 'id', keyIsNumber: true, label: 'Expense special approvers (mobile, goods shifting)', editRoles: ['EXP_ADMIN', 'AP_FINANCE'], approveRoles: ['EXP_ADMIN', 'AP_FINANCE'], order: 'special, step',
+    search: ['special', 'login_id', 'full_name', 'note'],
+    schema: z.object({ special: z.enum(['MOBILE', 'GOODS_SHIFTING']), step: z.coerce.number().int().min(1).max(2), login_id: z.string().trim().min(3).max(120), note: opt(z.string().max(200)) }),
+    lov: { login_id: 'staff_user' },
+    fill: async (c, v) => ({ full_name: (await c.query('SELECT full_name FROM app_user WHERE lower(login_id)=lower($1)', [v.login_id])).rows[0]?.full_name ?? null }),
+    end: async (c, k) => { await c.query(`UPDATE exp_special_approver SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  exp_gst_account: {
+    table: 'exp_gst_account', key: 'id', keyIsNumber: true, label: 'Expense GST input accounts (journal)', editRoles: ['AP_FINANCE'], approveRoles: ['GST_TAX', 'AP_FINANCE'], order: 'org_id, tax',
+    search: ['tax', 'account', 'note'],
+    schema: z.object({ org_id: z.coerce.number().int(), tax: z.enum(['CGST', 'SGST', 'IGST']), account: z.string().regex(/^\d{2}\.\d{6}\.\d{4}\.\d{4}\.\d{3}\.\d{3}\.\d{2}\.\d{4}\.\d{3}$/, 'full account 11.123456.1234.1234.123.123.12.1234.123'), note: opt(z.string().max(200)) }),
+    end: async (c, k) => { await c.query(`UPDATE exp_gst_account SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
   ar_approval_limit: {
     table: 'ar_approval_limit', key: 'id', keyIsNumber: true, label: 'AR approval limits', editRoles: ['AR_HEAD'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'login_id, currency',
     search: ['login_id', 'full_name', 'currency'],
@@ -545,7 +597,7 @@ export default async function masterRoutes(app: FastifyInstance) {
   app.get('/api/masters', { preHandler: requireUser() }, async () =>
     Object.entries(MASTERS).map(([k, m]) => ({ entity: k, label: m.label, editRoles: m.editRoles, approveRoles: m.approveRoles ?? ['AP_FINANCE'] })));
 
-  app.get('/api/masters/:entity', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'MASTER_DATA', 'AP_ADMIN', 'AP_MANAGER', 'AR_TEAM', 'AR_APPROVER', 'AR_HEAD') }, async (req, reply) => {
+  app.get('/api/masters/:entity', { preHandler: requireUser('AP_FINANCE', 'ADMIN', 'MASTER_DATA', 'AP_ADMIN', 'AP_MANAGER', 'AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'EXP_ADMIN', 'TRAVEL_DESK', 'GST_TAX') }, async (req, reply) => {
     const m = MASTERS[(req.params as { entity: string }).entity];
     if (!m) return reply.code(404).send({ error: 'Unknown master' });
     const { q = '', limit = '200', offset = '0' } = req.query as Record<string, string>;
@@ -639,7 +691,7 @@ export default async function masterRoutes(app: FastifyInstance) {
 
   const noteBody = z.object({ note: z.string().trim().max(300).optional() });
   for (const verdict of ['approve', 'reject'] as const) {
-    app.post(`/api/change-requests/:id/${verdict}`, { preHandler: requireUser('AP_FINANCE', 'AP_ADMIN', 'ADMIN', 'AR_APPROVER', 'AR_HEAD') }, async (req, reply) => {
+    app.post(`/api/change-requests/:id/${verdict}`, { preHandler: requireUser('AP_FINANCE', 'AP_ADMIN', 'ADMIN', 'AR_APPROVER', 'AR_HEAD', 'EXP_ADMIN') }, async (req, reply) => {
       const id = Number((req.params as { id: string }).id);
       const note = noteBody.safeParse(req.body ?? {}).data?.note ?? null;
       return tx(async c => {
