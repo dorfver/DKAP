@@ -205,6 +205,10 @@ v48g is built on v48f and contains all of it. Install **only the v48g zip**; thi
 15. LOCAL-TEST.md v48f steps 1 – 15 and v48g steps 1 – 16 on UAT.
 16. Rollback: `docker compose down`, start the v48e image tag, restore the backup of step 2 (`pg_restore … --clean`). Oracle objects need no rollback: views v1.40 / v1.41 and package v4.1 only add (v48e never calls them); if needed the Oracle team re-runs package v3.9 PART 1.
 
+## 3n. v48j1 (29-Dec) – expense roles in Change access (Decision Log 5.99zzzx)
+
+Web fix only: Users › Change access now lists Expense masters (Finance), Travel Desk and Employee (expenses). Deploy as 3m (no migration – About still shows 065_v48j; version v48j1). Recreate the customs-reader if `docker compose ps` shows a sha256.
+
 ## 3m. v48j (29-Dec) – UAT test mailbox (Decision Log 5.99zzzv)
 
 v48j is v48i plus the UAT test mailbox. Deploy it the same way (GitHub deploy-uat); migration 065 runs by itself. No Oracle object, .env entry, port or service. About shows v48j, 065_v48j, package 4.2, views 1.45.
