@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { config } from './config.js';
 import { pool } from './db.js';
 import aboutRoutes from './routes/about.js';
+import testMailboxRoutes from './routes/testMailbox.js';
 import authRoutes from './routes/auth.js';
 import userRoutes from './routes/users.js';
 import masterRoutes from './routes/masters.js';
@@ -72,6 +73,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   }
 
   await app.register(aboutRoutes);   // v46f
+  await app.register(testMailboxRoutes);   // v48j UAT test mailbox (5.99zzzv)
   await app.register(authRoutes);
   await app.register(userRoutes);
   await app.register(masterRoutes);

@@ -4,6 +4,7 @@ import { pool } from '../db.js';
 import { hasRole, loadSession } from '../lib/auth.js';
 import { release, startedAt } from '../lib/release.js';
 import { oracleVersions } from '../lib/oracleVersion.js';
+import { testMailboxCfg } from '../lib/testMailbox.js';
 
 export async function displayCfg() {
   const v = ((await pool.query(`SELECT value FROM setting WHERE key='portal_display'`)).rows[0]?.value ?? {}) as { showBuildTime?: boolean; envLabel?: string };
@@ -42,7 +43,8 @@ export default async function aboutRoutes(app: FastifyInstance) {
       return { ...base, buildTime: d.showBuildTime ? r.buildTime : null, date: r.date, notes, newNotes, seen, showNote: seen !== r.version && newNotes.length > 0 };
     }
     const newNotes = notesSince(r.notes, seen, r.version);
-    return { ...base, buildTime: r.buildTime, date: r.date, notes: r.notes, newNotes, startedAt, migration: mig, seen, showNote: seen !== r.version && newNotes.length > 0, oracle };
+    const testMailbox = hasRole(req.user, 'ADMIN') ? (await testMailboxCfg(pool)).on : false;   // v48j: menu item for Admins on UAT
+    return { ...base, buildTime: r.buildTime, date: r.date, notes: r.notes, newNotes, startedAt, migration: mig, seen, showNote: seen !== r.version && newNotes.length > 0, oracle, testMailbox };
   });
   // the user closed the "what changed" note of this version
   app.post('/api/about/seen', async (req, reply) => {

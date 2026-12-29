@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 
 export type About = { version: string; buildTime: string | null; envLabel: string | null; date?: string; notes?: string[]; startedAt?: string;
-  migration?: { name: string; applied_at: string } | null; seen?: string | null; showNote?: boolean; oracle?: any };
+  migration?: { name: string; applied_at: string } | null; seen?: string | null; showNote?: boolean; oracle?: any; testMailbox?: boolean };
 
 const ist = (d: string) => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).replace(',', '');
 

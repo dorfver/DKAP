@@ -3,7 +3,7 @@
 // cost centre HOD, OU and location master); IT Admin (role ADMIN) keeps the IT settings. AP Finance keeps its day-to-day masters.
 
 /** IT settings: Oracle connection and jobs, AI reading service, mail intake, sign-in and password rules. */
-export const IT_SETTINGS = /^(oracle_(?!open_prepay_minutes$)|ai_|mail_intake$|mail_allow_to$|password_|login_max_attempts$|lock_minutes$|idle_minutes$|otp_|setpw_link_hours$|inactive_disable_days$|kyc_provider$|portal_display$|sanction_download_hour$)/;
+export const IT_SETTINGS = /^(oracle_(?!open_prepay_minutes$)|ai_|mail_intake$|mail_allow_to$|mail_test_mailbox$|password_|login_max_attempts$|lock_minutes$|idle_minutes$|otp_|setpw_link_hours$|inactive_disable_days$|kyc_provider$|portal_display$|sanction_download_hour$)/;
 export const settingRole = (key: string) => IT_SETTINGS.test(key) ? 'ADMIN' : 'AP_ADMIN';
 /** Masters changed and approved by AP Admin. */
 export const AP_ADMIN_MASTERS = ['work_owner', 'stores_contact', 'department_hod', 'cost_centre_hod', 'ou_location'];

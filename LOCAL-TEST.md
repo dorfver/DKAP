@@ -766,6 +766,13 @@ Start with `start-local.cmd` (or `start-local-oracle.cmd` for the Oracle steps, 
 16. **Bank guarantees (rows 14 / 15):** Invoices › Bank guarantees › Record a PBG on a PO (the supplier comes from the PO; an expiry before the received date warns); PO guarantees › requirement (PBG 10 % suggested, ABG yes / no); with `bg_control.abgForAdvanceFrom` set, an advance on a PO without a received ABG stops at the checks; Extension makes a new record; Return → AP Manager approves (needs `letterNext`) → letter DKCL/RTN/BGnnn opens for print → enter courier and POD → Returned; an ABG return before expiry is refused; Excel upload → a second AP user approves; with `holdFrom` set, a PO bill in Oracle of a PO whose PBG is missing shows in Holds to apply.
 
 
+## v48j (29-Dec) – UAT test mailbox
+1. Setting mail_test_mailbox off: a mail to someone not on mail_allow_to is BLOCKED in the mail log, no menu item.
+2. Switch it on (second Admin approves): Administration › Test mailbox (UAT) appears for Admins only; AP Finance cannot open /api/test-mailbox.
+3. Ask a sign-in batch for a test employee → the set-password mail shows in the Test mailbox with its link (not sent); open it in a private window and set the password; the login code at sign-in shows there too.
+4. A mail to Mitesh / Amar (on mail_allow_to) still arrives in the real inbox.
+5. Switch it off → the menu item goes; within an hour the kept codes / links read "[content removed – UAT test mailbox]".
+
 ## v48i (29-Dec) – OFFICE site for expense claims
 
 1. About shows v48i (migration 064, package 4.2, views 1.45).

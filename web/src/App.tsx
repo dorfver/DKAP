@@ -23,6 +23,7 @@ import { MasterData } from './pages/MasterData';
 import { SupplierHome, SupplierRegistration } from './pages/SupplierPortal';
 import { AccountingPending, BillById, Bills, MyInvoices, UploadInvoices } from './pages/Invoices';
 import { AiService, IndexerQueue } from './pages/Indexer';
+import { TestMailbox } from './pages/TestMailbox';
 import { AboutModal, EnvLabel, UpdateNote, VersionLine, useAbout } from './components/About';
 import { AdvanceAgeing, Colours, Gstr2b, Recon } from './pages/V47';
 import { ApprovalSetup, SupplierPreload } from './pages/V47g';
@@ -126,6 +127,7 @@ const PAGES: Page[] = [
   { id: 'apsetup', label: 'Approval set-up check', group: 'Administration', roles: ['ADMIN', 'AP_MANAGER', 'AP_FINANCE', 'CFO'] },   // v47g point 7
   { id: 'preload', label: 'Supplier pre-load', group: 'Administration', roles: ['ADMIN'] },   // v47g point 6
   { id: 'aisvc', label: 'AI reading service', group: 'Administration', roles: ['ADMIN'] },   // v46d: Admin only (Mitesh 30-Nov)
+  { id: 'testmail', label: 'Test mailbox (UAT)', group: 'Administration', roles: ['ADMIN'] },   // v48j (5.99zzzv): only while mail_test_mailbox is on, never PROD
   { id: 'help', label: 'User manuals', group: 'Help', roles: [] },   // v48f row 26: every signed-in user, staff and suppliers
   { id: 'account', label: 'Change password', group: 'My account', roles: [] },
   { id: 'colours', label: 'Portal colours', group: 'My account', roles: [] },   // v47 (3.47): moved from the top bar
@@ -228,7 +230,7 @@ export function App() {
   if (me.mustChangePassword) return <ChangePassword forced onDone={refresh} />;
 
   const sup = has(me, 'SUPPLIER');
-  const mine = PAGES.filter(p => !p.roles.length || has(me, ...p.roles)).map(p => p.id === 'home' && sup ? { ...p, group: 'Supplier' } : p);
+  const mine = PAGES.filter(p => p.id !== 'testmail' || about?.testMailbox).filter(p => !p.roles.length || has(me, ...p.roles)).map(p => p.id === 'home' && sup ? { ...p, group: 'Supplier' } : p);
   const cur = mine.find(p => p.id === page) ?? mine[0];
   const q = find.trim().toLowerCase();
   const listed = q ? mine.filter(p => p.label.toLowerCase().includes(q) || p.group.toLowerCase().includes(q)) : mine;
@@ -345,6 +347,7 @@ export function App() {
       {cur.id === 'done' && <Bills key="done" me={me} scope="approved" />}
       {cur.id === 'apq' && <Bills key="apq" me={me} scope="ap" />}
       {cur.id === 'aisvc' && <AiService />}
+      {cur.id === 'testmail' && <TestMailbox />}
       {cur.id === 'allinv' && <Bills key="all" me={me} scope="all" />}
       {cur.id === 'account' && <ChangePassword onDone={() => {}} />}
       {cur.id === 'vpay' && <SupplierPayments />}

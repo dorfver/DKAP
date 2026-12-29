@@ -23,6 +23,7 @@ try {
 } catch (e) { app.log.warn(e, 'start-up audit failed'); }
 
 import { draftHousekeeping } from './lib/drafts.js';
+import { purgeTestMailbox } from './lib/testMailbox.js';
 // nightly-style housekeeping, every hour
 const housekeeping = async () => {
   try {
@@ -39,6 +40,8 @@ const housekeeping = async () => {
       const r = await poReminderTick(pool, await oracle()).catch(e => { app.log.error(e, 'po reminders failed'); return [] as string[]; });
       if (r.length) app.log.info(`po reminders: ${r.join('; ')}`);
     }
+    const tm = await purgeTestMailbox(pool);              // v48j: login codes / links in the UAT test mailbox wiped after keepDays or when off
+    if (tm) app.log.info(`test mailbox: ${tm} code / link mail(s) wiped`);
     const [dr, dx] = await draftHousekeeping(pool);       // v46g point 8: saved invoices, 30-day reminder / 60-day removal
     if (dr || dx) app.log.info(`saved invoices: ${dr} reminder(s), ${dx} removed`);
   } catch (e) { app.log.error(e); }

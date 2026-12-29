@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import type { Q } from '../db.js';
 import { graphSend, mailSendConfigured } from './graphMail.js';
 import { dmy, houseStyle, money } from './mailText.js';
+import { testMailboxCfg } from './testMailbox.js';
 
 /** v48d (Decision Log 4.19, Mitesh 12-Dec review of the e-mail drafts v2): every mail in the house style, whatever code wrote it –
  *  "Dear <name>," and "Regards / Dorf Ketal"; suppliers read "Supplier Portal", Dorf Ketal users "AP Portal"; amounts
@@ -66,7 +67,10 @@ export async function sendMail(db: Q, to: string, subject0: string, body0: strin
   const t = mailSendConfigured();
   // v46i (3.41 pt 3): outside PROD real mail goes only to the addresses in setting mail_allow_to (empty = none)
   if (config.env !== 'prod' && !config.logMailInsteadOfSend && t && !(await allowed(db, to))) {
-    await db.query(`UPDATE mail_outbox SET status='BLOCKED', error='not on the UAT list (setting mail_allow_to)' WHERE id=$1`, [id]);
+    // v48j (5.99zzzv): with the UAT test mailbox on, the mail is kept in full for Admins (codes and links too) – still never sent
+    const held = (await testMailboxCfg(db)).on;
+    await db.query(`UPDATE mail_outbox SET status='BLOCKED', error=$2, test_held=$3, test_sensitive=$4, body=CASE WHEN $3 THEN $5 ELSE body END WHERE id=$1`,
+      [id, held ? 'kept in the UAT test mailbox (setting mail_test_mailbox) – not sent' : 'not on the UAT list (setting mail_allow_to)', held, held && sensitive, body + names]);
     return;
   }
   if (config.logMailInsteadOfSend || !t) {

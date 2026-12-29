@@ -205,6 +205,17 @@ v48g is built on v48f and contains all of it. Install **only the v48g zip**; thi
 15. LOCAL-TEST.md v48f steps 1 – 15 and v48g steps 1 – 16 on UAT.
 16. Rollback: `docker compose down`, start the v48e image tag, restore the backup of step 2 (`pg_restore … --clean`). Oracle objects need no rollback: views v1.40 / v1.41 and package v4.1 only add (v48e never calls them); if needed the Oracle team re-runs package v3.9 PART 1.
 
+## 3m. v48j (29-Dec) – UAT test mailbox (Decision Log 5.99zzzv)
+
+v48j is v48i plus the UAT test mailbox. Deploy it the same way (GitHub deploy-uat); migration 065 runs by itself. No Oracle object, .env entry, port or service. About shows v48j, 065_v48j, package 4.2, views 1.45.
+
+1. After the deploy: `docker compose ps` – recreate the customs-reader by hand if it still shows a sha256 (as on 28 / 29-Dec).
+2. Masters › Settings › **Mail (IT)** › *UAT test mailbox*: Switched on = yes, keep 7 days → a second Admin approves (IT setting). `mail_allow_to` keeps only the people who must get real mail (Mitesh, Amar).
+3. Administration › **Test mailbox (UAT)** appears for Admins; mails to every other address show there and are not sent.
+4. When testing is over: switch the setting off → the menu item goes, kept codes / links are wiped within the hour, mail to others is BLOCKED again. PROD ignores the setting.
+
+Rollback: image tag v48i (tag the running images first, as in 3k), migration 065 only adds two columns and one setting.
+
 ## 3l. v48i (29-Dec) – expense claims to the OFFICE site (tracker row 57, Decision Log 5.99zzzq)
 
 v48i is v48h plus one change: expense claims and employee advances load to the employee supplier's **OFFICE** pay site only. Install it instead of v48h, exactly as section 3k (same pre-check, views v1.45, package v4.2, migration 064 – v48i adds no migration, no Oracle object and no .env entry). About shows v48i, migration 064, package 4.2, views 1.45.

@@ -37,10 +37,11 @@ const TITLE: Record<string, string> = {
   customs_unit_ports: 'Usual export ports per unit', advance_control: 'Open advances follow-up', oracle_open_prepay_minutes: 'Open prepayments read from Oracle',
   wrong_requester: 'Wrong Dorf Ketal person on bills', supplier_visible_from: 'Suppliers see invoices / POs from', supplier_validate: 'Supplier "Validate my details"',
   onboarding_fields: 'Onboarding form fields', ai_reading: 'AI reading', ai_prices: 'AI price list (USD per million tokens)', mail_intake: 'E-mailed bills (mailbox intake)',
-  oracle_copy: 'Oracle copy job', oracle_batch: 'Oracle batch send', mail_allow_to: 'Test mail: allowed receivers',
+  oracle_copy: 'Oracle copy job', oracle_batch: 'Oracle batch send', mail_allow_to: 'Test mail: allowed receivers', mail_test_mailbox: 'UAT test mailbox (mails to everyone else kept in the portal)',
 };
 /** Field labels and units, by "setting.field" or by field name. */
 const FIELD: Record<string, [string, string?]> = {
+  'mail_test_mailbox.keepDays': ['Keep login codes and links for', 'days (1 – 30), then wiped'],
   days: ['Days'], time: ['Time of day', 'IST, HH:MM'], enabled: ['Switched on'], minutes: ['Every', 'minutes'], intervalMinutes: ['Every', 'minutes'], everyMinutes: ['Every', 'minutes'],
   maxAttempts: ['Attempts before it stops'], maxTries: ['Attempts before "not readable"'], readEveryMinutes: ['Reader runs every', 'minutes'],
   'po_match.autoScore': ['Auto-match score', 'points out of 100; a candidate GRN at or above this is picked by itself'], 'po_match.lead': ['Lead over the next GRN', 'points'],
