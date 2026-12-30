@@ -153,7 +153,7 @@ describe('4.21 point 7: one My work e-mail a day at 10:00 IST per receiver and a
 
 describe('4.18 points 4 / 6 / 8: views v1.39 and customs PDFs in the page', () => {
   it('the portal asks for views v1.39; a BOE / SB PDF may be framed by the portal itself', async () => {
-    expect(NEEDS.views).toBe('1.45');   // v48h: views v1.45 (and package v4.2)
+    expect(NEEDS.views).toBe('1.46');   // v48k: views v1.46 (package v4.2 unchanged)
     expect(NEEDS.pkg).toBe('4.2');
     const { storeFile } = await import('../src/lib/customs.js');
     const admin = await makeUser('cust.admin@dorfketal.com', ['ADMIN']);

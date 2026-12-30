@@ -282,12 +282,15 @@ describe('AR receipts end to end (G2 - G11)', () => {
     expect((await pool.query(`SELECT count(*)::int AS n FROM mail_outbox WHERE to_address='rsharma@dorfketal.com'`)).rows[0].n).toBe(1);
   });
   it('G12: AR masters are maker-checker (AR Head / AR approver)', async () => {
+    // v48k (review L4): the activity comes from Oracle's list (views v1.46 V83); its account and CCID are filled
+    await pool.query(`INSERT INTO lov_value(set_code, code, meaning, parent, attrs, source) VALUES ('ora_ar_activity','13999','Scrap sale · MISCCASH','722',
+      '{"orgId":722,"name":"Scrap sale","type":"MISCCASH","account":"11.436128.9951.1201.000.101.00.0000.000","ccid":555}','test')`);
     const r = await inj(appr, 'POST', '/api/masters/ar_misc_rule/requests', { action: 'CREATE', reason: 'Scrap sale credits', values: { name: 'Scrap sale', kind: 'OTHER', words: 'SCRAP', org_id: 722, activity_id: 13999 } });
     expect(r.statusCode).toBe(200);
     const cr = (await pool.query(`SELECT id FROM change_request WHERE entity='ar_misc_rule' AND status='PENDING'`)).rows[0].id;
     expect((await inj(appr, 'POST', `/api/change-requests/${cr}/approve`)).statusCode).toBe(403);
     expect((await inj(head, 'POST', `/api/change-requests/${cr}/approve`)).statusCode).toBe(200);
-    expect((await pool.query(`SELECT count(*)::int AS n FROM ar_misc_rule WHERE name='Scrap sale'`)).rows[0].n).toBe(1);
+    expect((await pool.query(`SELECT ccid::int, account, activity_name FROM ar_misc_rule WHERE name='Scrap sale'`)).rows).toEqual([{ ccid: 555, account: '11.436128.9951.1201.000.101.00.0000.000', activity_name: 'Scrap sale' }]);
   });
 });
 

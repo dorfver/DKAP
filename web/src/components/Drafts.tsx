@@ -2,6 +2,7 @@
 // listed on the same page with Open / Delete. Attached files are not kept in a saved form: attach them before sending.
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
+import { ConfirmAction } from './Ui';
 
 export type Draft<T> = { id: number; title: string; data: T; updated_at: string; fileName?: string | null; hasFile?: boolean; removeOn?: string | null };
 
@@ -31,5 +32,5 @@ export function DraftList<T>({ d, onOpen, what = 'form', openRow }: { d: { list:
     <div className="wrap"><table className="tbl compact"><tbody>{d.list.map(x => <tr key={x.id} className={x.id === d.id ? 'sel' : ''}>
       <td>{x.title}{x.hasFile && <div className="small hint">File kept{x.fileName ? `: ${x.fileName}` : ''}</div>}{x.removeOn && <div className="small hint">Removed on {new Date(x.removeOn).toLocaleDateString('en-GB')} if not sent</div>}</td><td className="small nw">saved {new Date(x.updated_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
       <td className="nw" style={{ textAlign: 'right' }}><button className="btn sm" onClick={() => { if (openRow) { openRow(x); return; } d.setId(x.id); onOpen(x.data); window.scrollTo(0, 0); }}>{x.id === d.id ? 'Open again' : 'Open'}</button>{' '}
-        <button className="btn sm ghost" onClick={() => { if (confirm(`Delete the saved ${what} "${x.title}"?`)) d.remove(x.id); }}>Delete</button></td></tr>)}</tbody></table></div></div>;
+        <ConfirmAction className="btn sm ghost" label="Delete" question={`Delete the saved ${what} "${x.title}"?`} yesLabel="Delete" onConfirm={() => d.remove(x.id)} /></td></tr>)}</tbody></table></div></div>;
 }

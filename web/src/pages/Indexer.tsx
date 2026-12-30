@@ -249,7 +249,7 @@ function OtvForm({ id, done }: { id: number; done: () => void }) {
     <div className="filters">
       <Field label="Unit" req><select value={d.orgId ?? ''} onChange={e => set('orgId', Number(e.target.value))}>{o.units.map((u: any) => <option key={u.orgId} value={u.orgId}>{u.name} (site {u.site})</option>)}</select></Field>
       <Field label="Payee" req><input value={d.payeeName ?? ''} onChange={e => set('payeeName', e.target.value)} /></Field>
-      <Field label="Online payment (government fee / portal, no bank details)"><select value={d.online ? '1' : '0'} onChange={e => set('online', e.target.value === '1')}><option value="0">No – bank transfer</option><option value="1">Yes – online</option></select></Field>
+      <Field label="Online payment (government fee / portal, no bank details)"><Select value={String(d.online ? '1' : '0')} placeholder={null} options={[{ value: '0', label: `No – bank transfer` }, { value: '1', label: `Yes – online` }]} onChange={v => set('online', v === '1')} /></Field>
       {!d.online && <><Field label="Bank account" req><input value={d.account ?? ''} onChange={e => set('account', e.target.value)} /></Field>
         <Field label="IFSC" req><input value={d.ifsc ?? ''} onChange={e => set('ifsc', e.target.value.toUpperCase())} /></Field>
         <Field label="Bank check: name at the bank (penny drop / bank letter)" req><input value={d.bankCheck?.nameAtBank ?? ''} onChange={e => set('bankCheck', { ...d.bankCheck, nameAtBank: e.target.value })} /></Field>

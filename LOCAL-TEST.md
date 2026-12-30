@@ -766,6 +766,22 @@ Start with `start-local.cmd` (or `start-local-oracle.cmd` for the Oracle steps, 
 16. **Bank guarantees (rows 14 / 15):** Invoices › Bank guarantees › Record a PBG on a PO (the supplier comes from the PO; an expiry before the received date warns); PO guarantees › requirement (PBG 10 % suggested, ABG yes / no); with `bg_control.abgForAdvanceFrom` set, an advance on a PO without a received ABG stops at the checks; Extension makes a new record; Return → AP Manager approves (needs `letterNext`) → letter DKCL/RTN/BGnnn opens for print → enter courier and POD → Returned; an ABG return before expiry is refused; Excel upload → a second AP user approves; with `holdFrom` set, a PO bill in Oracle of a PO whose PBG is missing shows in Holds to apply.
 
 
+## v48k (30-Dec) – review of v48f – v48j1 (no pop-ups, Oracle lists, employee master linkage)
+1. **No pop-ups:** every Reject / Return / Reverse / Not a receipt / Credit returned / GL date / switch-on asks for the reason in a box on the page under the button (Confirm / Cancel); Remove role, Discard draft, Delete saved, Read again, Full load ask "Sure? Yes / No" on the page. No browser box anywhere.
+2. **Forms in the page:** BRS work-queue decision, Charge rule, Bank account, BRS owners, Masters › View, My work Reassign / MSME done, Close advance – each opens as its own page with ← Back.
+3. **Lists, not drop-downs:** every pick on the BRS, AR, Expenses, Settings and Masters pages is a type-ahead list.
+4. **Bank accounts (BRS) › Add account:** pick the Oracle bank account → bank, branch, number, currency filled (read-only); the unit list shows only the account's Oracle units.
+5. **AR receipt methods:** rows from Oracle; Change offers only Oracle's methods of that account and unit.
+6. **AR deduction activities / misc rules:** the activity is picked from Oracle (Adjustment / Miscellaneous cash of the unit); name and GL account are filled; no id or CCID typed.
+7. **AR sales persons:** pick from Oracle's salespersons; e-mail comes from the employee master (a salesperson without an employee in Oracle is refused with the reason).
+8. **AR approval limits:** read-only page from Oracle; a receipt above Anita's limit goes to the AR Head.
+9. **Settings › BRS activities (Oracle) / Advance % of PO payment terms:** per unit activity pickers and receipt methods per account; terms picked from Oracle's list.
+10. **Employee master:** Grade is a list showing its policy level. **Expense types:** natural account from the GL list. **Class A cities:** Oracle city list. **GST input accounts:** account picker.
+11. **Expenses:** claim line City from the city list ("Outside India" to type); Our GSTIN from the Dorf Ketal GSTINs; travel request cities from the list; Send back / Reject need a reason; Remove line asks first.
+12. **Users › Add user:** pick the employee → user ID (e-mail) and mobile filled from the employee master; "Test login" lets you type …test@dorfketal.com.
+13. **Sign-in batch:** Expenses › Employee file and sign-ins › Batches › open the batch → list of employees with "On approval" (new login / role added / skipped and why) → Approve, or Reject with the reason on the page.
+14. **Look:** top bar shows your name only (roles in My account › My roles); AR receipts and Expenses have menu icons; the group arrows sit in the middle; upload buttons have the normal size.
+
 ## v48j (29-Dec) – UAT test mailbox
 1. Setting mail_test_mailbox off: a mail to someone not on mail_allow_to is BLOCKED in the mail log, no menu item.
 2. Switch it on (second Admin approves): Administration › Test mailbox (UAT) appears for Admins only; AP Finance cannot open /api/test-mailbox.

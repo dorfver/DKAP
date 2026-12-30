@@ -1,11 +1,11 @@
-import { IconBuildingBank, IconHelp, IconReportAnalytics, IconBuildingStore, IconCash, IconCircleCheck, IconDatabase, IconDatabaseImport, IconFileInvoice, IconHome, IconInbox, IconListCheck, IconSettings, IconUserCircle } from '@tabler/icons-react';
+import { IconBuildingBank, IconChevronRight, IconPlaneDeparture, IconReceiptRupee, IconHelp, IconReportAnalytics, IconBuildingStore, IconCash, IconCircleCheck, IconDatabase, IconDatabaseImport, IconFileInvoice, IconHome, IconInbox, IconListCheck, IconSettings, IconUserCircle } from '@tabler/icons-react';
 import { DirectTax } from './pages/DirectTax';
 import { DocExpiry } from './pages/DocExpiry';
 import { MyWork } from './pages/MyWork';
 import { ErsUnclaimed, PurchaseOrders, SupplierPos } from './pages/Po';
 import { installDirtyTracking, isDirty, setDirty, LeaveDialog } from './components/Dirty';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, has, type Me, setCurrentMe, clearSessionState } from './api';
+import { api, has, OU_NAMES, type Me, setCurrentMe, clearSessionState } from './api';
 import { ChangePassword, Login, SetPassword } from './pages/Auth';
 import { DevMail } from './pages/DevMail';
 import { Users } from './pages/Users';
@@ -41,9 +41,11 @@ const I = { size: 20, stroke: 1.75 };
 const ICON: Record<string, React.ReactNode> = { Vendor: <IconBuildingStore {...I} />, 'Master data': <IconDatabaseImport {...I} />, Supplier: <IconBuildingStore {...I} />,
   Invoices: <IconFileInvoice {...I} />, Approvals: <IconCircleCheck {...I} />, Advances: <IconCash {...I} />, Intake: <IconInbox {...I} />,
   Administration: <IconSettings {...I} />, Masters: <IconDatabase {...I} />, 'My account': <IconUserCircle {...I} />,
-  'Bank reconciliation': <IconBuildingBank {...I} />, Reports: <IconReportAnalytics {...I} />, Help: <IconHelp {...I} /> };
+  'Bank reconciliation': <IconBuildingBank {...I} />, Reports: <IconReportAnalytics {...I} />, Help: <IconHelp {...I} />,
+  // v48k (review U2): the v48g / v48h groups had no icon (a dot was shown)
+  'AR receipts': <IconReceiptRupee {...I} />, Expenses: <IconPlaneDeparture {...I} /> };
 const PICON: Record<string, React.ReactNode> = { home: <IconHome {...I} />, mywork: <IconListCheck {...I} /> };
-const SHORT: Record<string, string> = { Administration: 'Admin', 'My account': 'Account', 'Master data': 'Master data', 'Bank reconciliation': 'BRS' };
+const SHORT: Record<string, string> = { Administration: 'Admin', 'My account': 'Account', 'Master data': 'Master data', 'Bank reconciliation': 'BRS', 'AR receipts': 'AR' };
 const PAGES: Page[] = [
   { id: 'home', label: 'Home', group: '', roles: [] },
   { id: 'mywork', label: 'My work', group: '', roles: ['REQUESTER', 'APPROVER', 'AP_FINANCE', 'MASTER_DATA', 'ADMIN', 'INDEXER', 'DIRECT_TAX', 'CFO', 'AP_MANAGER', 'AVP_FINANCE', 'GST_TAX', 'AP_ADMIN'] },
@@ -129,6 +131,7 @@ const PAGES: Page[] = [
   { id: 'aisvc', label: 'AI reading service', group: 'Administration', roles: ['ADMIN'] },   // v46d: Admin only (Mitesh 30-Nov)
   { id: 'testmail', label: 'Test mailbox (UAT)', group: 'Administration', roles: ['ADMIN'] },   // v48j (5.99zzzv): only while mail_test_mailbox is on, never PROD
   { id: 'help', label: 'User manuals', group: 'Help', roles: [] },   // v48f row 26: every signed-in user, staff and suppliers
+  { id: 'myroles', label: 'My roles', group: 'My account', roles: [] },   // v48k (review U1): roles here, not in the top bar
   { id: 'account', label: 'Change password', group: 'My account', roles: [] },
   { id: 'colours', label: 'Portal colours', group: 'My account', roles: [] },   // v47 (3.47): moved from the top bar
   { id: 'about', label: 'About the portal', group: 'My account', roles: [] },   // v46f; v47: opens as a pop-up (3.47)
@@ -269,7 +272,7 @@ export function App() {
         <button className={`pin ${pinned ? 'on' : ''}`} aria-pressed={pinned} title={pinned ? 'Shrink the menu' : 'Keep the menu open'} onClick={() => setPin(!pinned)}>☰</button>
         <span className="plate"><img src="/brand/dorf-ketal.png" alt="Dorf Ketal" /></span>
         <span className="ptitle">{sup ? 'Supplier Portal' : 'AP Portal'}</span><EnvLabel a={about} /></div>
-      <div className="who"><span><b>{me.fullName}</b> · {[...new Set(shownRoles.map(r => roleName(r.role)))].join(', ') || 'No role yet'}</span>
+      <div className="who"><span title={[...new Set(shownRoles.map(r => roleName(r.role)))].join(', ') || 'No role yet'}><b>{me.fullName}</b></span>
         <button className="btn sm" onClick={logout}>Sign out</button></div></header>
     <nav className={`side ${openMenu && !pinned ? 'open' : ''}`} onMouseEnter={() => { clearTimeout(closeT.current); if (!pinned) setOpenMenu(true); }}
       onMouseLeave={() => { closeT.current = setTimeout(() => setOpenMenu(false), 200); }}>
@@ -282,7 +285,7 @@ export function App() {
         return <div key={g}>
           {g && (folding
             ? <button className={`grp fold ${g === cur.group ? 'cur' : ''} ${open ? 'open' : ''}`} aria-expanded={open} onClick={() => toggle(g)}>
-                <span className="gico">{ICON[g] ?? '•'}</span>{g}{!open && n > 0 && <span className="tag PENDING" style={{ marginLeft: 'auto' }}>{n}</span>}<span className="chev" aria-hidden>›</span></button>
+                <span className="gico">{ICON[g] ?? '•'}</span>{g}{!open && n > 0 && <span className="tag PENDING" style={{ marginLeft: 'auto' }}>{n}</span>}<span className="chev" aria-hidden><IconChevronRight size={16} stroke={2} /></span></button>
             : <div className="grp"><span className="gico">{ICON[g] ?? '•'}</span>{g}</div>)}
           {(() => { const items = listed.filter(p => p.group === g).map(p => <button key={p.id} tabIndex={open ? 0 : -1} className={`nav ${p.id === cur.id ? 'on' : ''} ${g ? '' : 'top-item'}`} onClick={() => { go(p.id); if (!pinned) setOpenMenu(false); }}>
               <span>{!g && <span className="gico">{PICON[p.id] ?? ''}</span>}{p.label}</span>{(counts[p.id] ?? 0) > 0 && <span className="tag PENDING">{counts[p.id]}</span>}</button>);
@@ -350,6 +353,10 @@ export function App() {
       {cur.id === 'testmail' && <TestMailbox />}
       {cur.id === 'allinv' && <Bills key="all" me={me} scope="all" />}
       {cur.id === 'account' && <ChangePassword onDone={() => {}} />}
+      {cur.id === 'myroles' && <><h1>My roles</h1><p className="sub">{me.fullName} · {me.loginId}</p>
+        {shownRoles.length ? <table className="tbl"><thead><tr><th>Role</th><th>Operating unit</th></tr></thead><tbody>
+          {shownRoles.map((r: any, i: number) => <tr key={i}><td>{roleName(r.role)}</td><td>{r.orgId ? OU_NAMES[String(r.orgId)] ?? r.orgId : 'All units'}</td></tr>)}</tbody></table>
+          : <div className="msg info">No role yet. Ask AP Finance to request one for you.</div>}</>}
       {cur.id === 'vpay' && <SupplierPayments />}
       {cur.id === 'vadv' && <SupplierAdvances />}
       {cur.id === 'vdocs' && <CompanyDocuments />}

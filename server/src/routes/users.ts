@@ -72,7 +72,7 @@ export default async function userRoutes(app: FastifyInstance) {
   // DK staff users only; supplier users are created by supplier onboarding (Release 2).
   const createBody = z.object({
     employeeCode: z.string().trim().min(2).max(20),
-    loginId: z.string().trim().toLowerCase().email(),
+    loginId: z.string().trim().toLowerCase().email().optional().or(z.literal('')),   // v48k (E1): empty = the employee master e-mail
     mobile: z.string().trim().regex(/^\+?[0-9 ]{10,15}$/, 'mobile: 10 to 15 digits').optional().or(z.literal('')),
     ouAccess: z.array(z.number().int()).min(1, 'pick at least one operating unit'),
     validUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
@@ -83,10 +83,17 @@ export default async function userRoutes(app: FastifyInstance) {
   app.post('/api/users', { preHandler: requireUser('ADMIN') }, async (req, reply) => {
     const p = createBody.safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: p.error.issues.map(i => i.message).join('; ') });
-    const d = p.data;
-    if (!d.loginId.endsWith('@dorfketal.com')) return reply.code(400).send({ error: 'Staff user IDs must be @dorfketal.com addresses' });
-    const emp = (await pool.query(`SELECT code, name FROM employee WHERE code=$1 AND status='ACTIVE'`, [d.employeeCode])).rows[0];
+    const d = { ...p.data, loginId: p.data.loginId ?? '' };
+    const emp = (await pool.query(`SELECT code, name, lower(email) AS email, mobile FROM employee WHERE code=$1 AND status='ACTIVE'`, [d.employeeCode])).rows[0];
     if (!emp) return reply.code(400).send({ error: 'Employee code is not an active employee in the employee master' });
+    // v48k (review E1): the user ID and mobile come from the employee master; a different user ID only for a test login (…test@dorfketal.com)
+    const isTest = (l: string) => /test\d*@dorfketal\.com$/.test(l);
+    if (!d.loginId) {
+      if (!emp.email || !emp.email.endsWith('@dorfketal.com')) return reply.code(400).send({ error: `The employee master has no Dorf Ketal e-mail for ${emp.name} (${emp.code}): Master Data updates the employee master first` });
+      d.loginId = emp.email;
+    } else if (d.loginId !== emp.email && !isTest(d.loginId)) return reply.code(400).send({ error: `The user ID is the employee's e-mail in the employee master (${emp.email ?? 'none yet'}); another ID only for a test login (…test@dorfketal.com)` });
+    if (!d.loginId.endsWith('@dorfketal.com')) return reply.code(400).send({ error: 'Staff user IDs must be @dorfketal.com addresses' });
+    if (!d.mobile && emp.mobile) d.mobile = String(emp.mobile);
     for (const o of d.ouAccess) if (!(await inLov(pool, 'ou', o))) return reply.code(400).send({ error: `ORG_ID ${o} is not an operating unit in scope` });
     if (d.validUntil && d.validUntil < new Date().toISOString().slice(0, 10)) return reply.code(400).send({ error: 'Valid until is in the past' });
     if ((await pool.query('SELECT 1 FROM app_user WHERE login_id=$1', [d.loginId])).rowCount)

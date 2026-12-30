@@ -164,9 +164,11 @@ export function DataTable<T>({ id, rows, cols, sticky = 1, rowKey, onRow, rowCla
       : { from: ymd(fyStart), to: t };
     setV(s => ({ ...s, range: { col, ...r } }));
   };
+  // v48k (review P2): the view name is typed on the page, not in a browser box
+  const [naming, setNaming] = useState<string | null>(null);
   const saveView = () => {
-    const n = prompt('Name of this view (filters, sort and columns):')?.trim(); if (!n) return;
-    const next = { ...views, [n]: v }; setViews(next); store.set(`${sk}.views`, next);
+    const n = (naming ?? '').trim(); if (!n) return;
+    const next = { ...views, [n]: v }; setViews(next); store.set(`${sk}.views`, next); setNaming(null);
   };
 
   return <div className="dt">
@@ -215,7 +217,10 @@ export function DataTable<T>({ id, rows, cols, sticky = 1, rowKey, onRow, rowCla
         {Object.entries(views).map(([n, x]) => <span key={n} className="chip" onClick={() => { setV({ ...EMPTY, ...x }); setPanel(''); }}>{n}
           <span title="Delete this view" style={{ marginLeft: 6, color: 'var(--fail)' }} onClick={e => { e.stopPropagation(); const next = { ...views }; delete next[n]; setViews(next); store.set(`${sk}.views`, next); }}>✕</span></span>)}
       </div>
-      <button className="btn ghost sm" style={{ marginTop: 8 }} onClick={saveView}>Save the current view…</button>
+      {naming === null ? <button className="btn ghost sm" style={{ marginTop: 8 }} onClick={() => setNaming('')}>Save the current view…</button>
+        : <span className="reasonbox" style={{ marginTop: 8 }}><label className="small">Name of this view (filters, sort and columns)</label>
+          <input autoFocus value={naming} onChange={e => setNaming(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') saveView(); if (e.key === 'Escape') setNaming(null); }} />
+          <span className="prow" style={{ gap: 6 }}><button className="btn primary sm" disabled={!naming.trim()} onClick={saveView}>Save view</button><button className="btn ghost sm" onClick={() => setNaming(null)}>Cancel</button></span></span>}
     </div>}
 
     {panel === 'cols' && <div className="dt-panel"><div className="chips">

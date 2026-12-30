@@ -1,8 +1,9 @@
 // Vendor › Invite supplier (prototype VIEWS.invite; FSD A1)
 import { useEffect, useState } from 'react';
 import { api, type Me } from '../api';
-import { Field, Pill, Select } from '../components/Ui';
+import { ConfirmAction, Field, Pill, Select } from '../components/Ui';
 import { DraftList, useDrafts } from '../components/Drafts';
+import { Lov } from '../components/Lov';
 
 export const OU_LIST = [{ id: 722, name: 'Taloja / Mumbai' }, { id: 102, name: 'Dadra' }, { id: 1193, name: 'Dahej' }, { id: 1499, name: 'Lote' }, { id: 1801, name: 'Mundra' }];
 type Found = { vendorId: number; supplierNumber: string; name: string; pan: string; gstins: string[]; bank: string; siteOus: number[]; portal: { portal_ref: string; status: string; email?: string | null } | null;
@@ -73,17 +74,18 @@ export function VendorInvite({ me }: { me: Me }) {
           onChange={e => setOus(e.target.checked ? [...ous, o.id] : ous.filter(x => x !== o.id))} /> {o.name} <span className="hint">{o.id}</span>
           {found && (found.siteOus.includes(o.id) ? <Pill k="ok">has site</Pill> : <Pill k="info">new site</Pill>)}</label>)}</div></div>
       <Field label="Purpose" req><Select placeholder={null} value={f.purpose} onChange={x => setF({ ...f, purpose: x })} options={['PURCHASE & PAYMENT', 'ONLY PAYMENT']} /></Field>
-      <Field label="Sponsoring buyer" req><input value={f.sponsor} onChange={set('sponsor')} required /></Field>
+      <Field label="Sponsoring buyer" req hint="From the employee master"><Lov set="employee_name" value={f.sponsor || null} showCode={false} onPick={c => setF({ ...f, sponsor: c ?? '' })} /></Field>
       <Field label="Business justification" req full><input value={f.why} onChange={set('why')} placeholder="e.g. New CFS for Mundra imports" required /></Field>
-      <Field label="Copy to (Dorf Ketal e-mail)"><input type="email" value={f.cc1} onChange={set('cc1')} placeholder="name@dorfketal.com" /></Field>
-      <Field label="Second copy to (Dorf Ketal e-mail)"><input type="email" value={f.cc2} onChange={set('cc2')} placeholder="name@dorfketal.com" /></Field>
+      {/* v48k: copies go to Dorf Ketal people picked from the employee master (their e-mail on record), never typed */}
+      <Field label="Copy to (Dorf Ketal person)"><Lov set="employee_dk_email" value={f.cc1 || null} showCode={false} onPick={c => setF({ ...f, cc1: c ?? '' })} /></Field>
+      <Field label="Second copy to (Dorf Ketal person)"><Lov set="employee_dk_email" value={f.cc2 || null} showCode={false} onPick={c => setF({ ...f, cc2: c ?? '' })} /></Field>
       {msg && <div className={`msg ${msg.t} f full`}>{msg.s}</div>}
       <div className="f full prow"><button className="btn" type="submit" disabled={busy || !ous.length || (mode === 'existing' && (!found || !!found.issues?.length))}>Send invite</button>
         <button className="btn ghost" type="button" onClick={() => dr.save(`${mode === 'existing' ? `Existing ${found?.name ?? ex}` : f.name || 'New supplier'}${f.email ? ` · ${f.email}` : ''}`, { f, mode, ous, ex })}>Save</button>
-        <button className="btn ghost" type="button" onClick={() => {   // v48f (tracker row 20): Cancel closes the form; asks first when something was typed
-          const typed = JSON.stringify(f) !== JSON.stringify(blank) || ex.trim() !== '';
-          if (typed && !confirm('Close the form? What you typed is not kept.')) return;
-          setF(blank); setOus([722]); setEx(''); dr.setId(null); location.hash = 'onboarding'; }}>Cancel</button>
+        {/* v48f (tracker row 20): Cancel closes the form; asks first (on the page, v48k) when something was typed */}
+        {JSON.stringify(f) !== JSON.stringify(blank) || ex.trim() !== ''
+          ? <ConfirmAction label="Cancel" question="Close the form? What you typed is not kept." yesLabel="Close" onConfirm={() => { setF(blank); setOus([722]); setEx(''); dr.setId(null); location.hash = 'onboarding'; }} />
+          : <button className="btn ghost" type="button" onClick={() => { dr.setId(null); location.hash = 'onboarding'; }}>Cancel</button>}
         <span className="hint">Link expires in 7 days (configurable).</span>{dr.note && <span className="small">{dr.note}</span>}</div>
     </form>
     <DraftList d={dr} what="invitation" onOpen={x => { setMode(x.mode); setF({ ...blank, ...x.f }); setOus(x.ous); setEx(x.ex); setMsg(null); }} />

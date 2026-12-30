@@ -70,7 +70,7 @@ function InviteAsked({ v }: { v: any }) {
 }
 
 function Review({ id, me, back }: { id: number; me: Me; back: () => void }) {
-  const [v, setV] = useState<any>(null); const [t, setT] = useState('co'); const [why, setWhy] = useState('');
+  const [v, setV] = useState<any>(null); const [t, setT] = useState('co'); const [why, setWhy] = useState(''); const [sure, setSure] = useState(false);
   const [msg, setMsg] = useState<{ t: string; s: string } | null>(null); const [busy, setBusy] = useState(false);
   const load = useCallback(() => api(`/api/suppliers/cases/${id}`).then(setV).catch(e => setMsg({ t: 'err', s: e.message })), [id]);
   useEffect(() => { load(); }, [load]);
@@ -187,7 +187,9 @@ function Review({ id, me, back }: { id: number; me: Me; back: () => void }) {
           {/* v48a point 16 (Decision Log 4.05 / 4.06): Return for changes (back to the supplier) and a final Reject */}
           {v.changeKind !== 'NEW_OU' && <button className="btn ghost wide" disabled={busy} onClick={() => why.trim().length < 3 ? setMsg({ t: 'err', s: 'Write what the supplier must change first' }) : act('return', { note: why })}>↩ Return for changes</button>}
           {!v.changeKind && <button className="btn danger ghost wide" disabled={busy} onClick={() => why.trim().length < 3 ? setMsg({ t: 'err', s: 'Write the rejection reason first' })
-            : confirm('Reject this supplier? The request is closed, the supplier is told and its login is closed. This cannot be undone.') && act('reject', { note: why })}>✕ Reject</button>}
+            : setSure(true)}>✕ Reject</button>}
+          {!v.changeKind && sure && <div className="confirmbar"><span className="small">Reject this supplier? The request is closed, the supplier is told and its login is closed. This cannot be undone.</span>
+            <button className="btn danger sm" disabled={busy} onClick={() => { setSure(false); act('reject', { note: why }); }}>Reject</button><button className="btn ghost sm" onClick={() => setSure(false)}>No</button></div>}
           {v.changeKind && <button className="btn danger ghost wide" disabled={busy} onClick={() => why.trim().length < 3 ? setMsg({ t: 'err', s: 'Write the reason first' }) : act('reject', { note: why })}>Turn down this {v.changeKind === 'ADD_SITE' ? 'site' : 'unit'} request</button>}
         </> : v.status === 'PENDING_INVITE' && has(me, 'AP_FINANCE') ? <>
           {v.invitedById === me.id ? <p className="small" style={{ color: 'var(--fail)' }}>You raised this invitation: a second Finance user approves it.</p>

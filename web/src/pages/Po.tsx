@@ -6,7 +6,7 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { api, has, type Me, ouName, showIds } from '../api';
 import { DataTable } from '../components/DataTable';
-import { Field, Pill, SearchPanel, fmtD, fmtDT } from '../components/Ui';
+import { Field, Pill, SearchPanel, Select, fmtD, fmtDT } from '../components/Ui';
 
 const inr = (n: number | null | undefined, cur?: string) => n === null || n === undefined ? '—'
   : `${!cur || cur === 'INR' ? '₹' : cur + ' '}${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -30,7 +30,7 @@ export function SupplierPos() {
       <div className="fld"><label htmlFor="pof">PO number</label><input id="pof" value={f.po} onChange={e => setF({ ...f, po: e.target.value })} /></div>
       <div className="fld"><label htmlFor="pod1">PO date from</label><input id="pod1" type="date" value={f.from} onChange={e => setF({ ...f, from: e.target.value })} /></div>
       <div className="fld"><label htmlFor="pod2">PO date to</label><input id="pod2" type="date" value={f.to} onChange={e => setF({ ...f, to: e.target.value })} /></div>
-      <div className="fld"><label htmlFor="pou">Dorf Ketal location (OU)</label><select id="pou" value={f.unit} onChange={e => setF({ ...f, unit: e.target.value })}><option value="">All</option>{units.map(u => <option key={u}>{u}</option>)}</select></div>
+      <div className="fld"><label htmlFor="pou">Dorf Ketal location (OU)</label><Select value={String(f.unit ?? '')} placeholder="All" id="pou" options={[...units.map((u) => ({ value: String(u), label: String(u) }))]} onChange={v => setF({ ...f, unit: v })} /></div>
     </SearchPanel>
     {d?.oracle && !list.length && <div className="card empty">No open purchase order.</div>}
     {list.map((p: any) => <div className="card" key={p.poHeaderId} style={{ marginBottom: 12 }}>
@@ -186,10 +186,9 @@ export function PurchaseOrders({ me }: { me: Me }) {
       <div className="fld wide"><label htmlFor="f2">Vendor name or number</label><input id="f2" value={f.vendor} onChange={e => set('vendor', e.target.value)} /></div>
       <div className="fld"><label htmlFor="f3">PO date from</label><input id="f3" type="date" value={f.from} onChange={e => set('from', e.target.value)} /></div>
       <div className="fld"><label htmlFor="f4">PO date to</label><input id="f4" type="date" value={f.to} onChange={e => set('to', e.target.value)} /></div>
-      <div className="fld"><label htmlFor="f5">OU</label><select id="f5" value={f.org} onChange={e => set('org', e.target.value)}><option value="">All</option>
-        {[['1801', 'Mundra'], ['102', 'Dadra'], ['722', 'Taloja / Mumbai'], ['1499', 'Lote'], ['1193', 'Dahej']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
-      <div className="fld"><label htmlFor="f6">Ship-to location</label><select id="f6" value={f.shipTo} onChange={e => set('shipTo', e.target.value)}><option value="">All</option>{shipTos.map(s => <option key={s}>{s}</option>)}</select></div>
-      <div className="fld"><label htmlFor="f7">Status</label><select id="f7" value={f.status} onChange={e => set('status', e.target.value)}><option value="">All</option><option value="OPEN">Open</option><option value="CLOSED">Closed</option></select></div>
+      <div className="fld"><label htmlFor="f5">OU</label><Select value={String(f.org ?? '')} placeholder="All" id="f5" options={[...[['1801', 'Mundra'], ['102', 'Dadra'], ['722', 'Taloja / Mumbai'], ['1499', 'Lote'], ['1193', 'Dahej']].map(([v, l]) => ({ value: String(v), label: String(l) }))]} onChange={v => set('org', v)} /></div>
+      <div className="fld"><label htmlFor="f6">Ship-to location</label><Select value={String(f.shipTo ?? '')} placeholder="All" id="f6" options={[...shipTos.map((s) => ({ value: String(s), label: String(s) }))]} onChange={v => set('shipTo', v)} /></div>
+      <div className="fld"><label htmlFor="f7">Status</label><Select value={String(f.status ?? '')} placeholder="All" id="f7" options={[{ value: 'OPEN', label: `Open` }, { value: 'CLOSED', label: `Closed` }]} onChange={v => set('status', v)} /></div>
       <div className="fld"><label htmlFor="f8">Buyer</label><input id="f8" value={f.buyer} onChange={e => set('buyer', e.target.value)} /></div>
       <button className="btn" onClick={() => setQ(f)}>Search</button></SearchPanel>
     <DataTable id="pos" title="Purchase orders" rows={rows} sticky={1} onRow={(r: any) => setOpen(r)} empty="No purchase order." cols={[
@@ -336,11 +335,11 @@ function IssueCard({ i, ap, busy, onDo }: { i: any; ap: boolean; busy: boolean; 
       : ap && i.code !== 'LD' ? <div className="prow" style={{ gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
         <input aria-label={`Comment on ${i.title}`} placeholder="Comment (needed)" style={{ flex: 1, minWidth: 220 }} value={note} onChange={e => setNote(e.target.value)} />
         {o.accept.length > 0 && <span className="prow" style={{ gap: 4 }}>
-          {o.accept.length > 1 && <select aria-label="Accept how" value={accept} onChange={e => setAccept(e.target.value)} style={{ width: 'auto' }}>{o.accept.map((x: any) => <option key={x.value} value={x.value}>{x.label}</option>)}</select>}
+          {o.accept.length > 1 && <span aria-label="Accept how" style={{ display: 'inline-block', minWidth: 220 }}><Select value={accept} placeholder={null} options={o.accept} onChange={setAccept} /></span>}
           <button className={`btn sm ${pre === 'ACCEPT' ? '' : 'ghost'}`} disabled={busy || note.trim().length < 3} title={o.accept.length === 1 ? o.accept[0].label : undefined}
             onClick={() => onDo({ action: 'ACCEPT', outcome: accept, note })}>Accept</button></span>}
         {o.ask.length > 0 && <span className="prow" style={{ gap: 4 }}>
-          {o.ask.length > 1 && <select aria-label="Ask whom" value={ask} onChange={e => setAsk(e.target.value)} style={{ width: 'auto' }}>{o.ask.map((x: any) => <option key={x.value} value={x.value}>{x.label}</option>)}</select>}
+          {o.ask.length > 1 && <span aria-label="Ask whom" style={{ display: 'inline-block', minWidth: 200 }}><Select value={ask} placeholder={null} options={o.ask} onChange={setAsk} /></span>}
           <button className={`btn sm ${pre === 'ASK' ? '' : 'ghost'}`} disabled={busy || note.trim().length < 3} title={o.ask.length === 1 ? o.ask[0].label : undefined}
             onClick={() => onDo({ action: 'ASK', outcome: ask, note })}>{o.ask.length === 1 && o.ask[0].value === 'SUPPLIER' ? 'Ask supplier' : 'Ask'}</button></span>}
       </div> : i.code === 'LD' && ap ? <p className="small hint">Decide in the LD proposal below.</p> : null}

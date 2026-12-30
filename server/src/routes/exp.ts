@@ -10,7 +10,7 @@ import { hasRole, requireUser } from '../lib/auth.js';
 import { ouName } from '../lib/ou.js';
 import { issueSetPasswordLink } from './auth.js';
 import { expCfg, levelRow } from '../lib/exp/master.js';
-import { decideLoad, decideLogins, loginCandidates, requestLogins, uploadLoad } from '../lib/exp/empload.js';
+import { batchDetail, decideLoad, decideLogins, loginCandidates, requestLogins, uploadLoad } from '../lib/exp/empload.js';
 import { addReceipt, aiBillsReader, readReceipt } from '../lib/exp/bills.js';
 import { book, createTravel, decide, decideAdvance, decideTravel, deleteLine, mayAct, me as empOf, monthClaim, recall, releaseAdvance, requestAdvance, requireEnabled, saveLine, specialClaim, submitClaim, type LineBody } from '../lib/exp/claims.js';
 import { retry } from '../lib/exp/oracleExp.js';
@@ -289,6 +289,9 @@ export default async function expRoutes(app: FastifyInstance) {
   app.get('/api/exp/logins/candidates', { preHandler: requireUser('ADMIN') }, async () => loginCandidates(pool));
   app.get('/api/exp/logins', { preHandler: requireUser('ADMIN') }, async () => (await pool.query(`SELECT b.id, b.status, jsonb_array_length(b.codes) AS n, b.requested_at, b.decided_at, b.result, b.requested_by, u.full_name AS requested_by_name, d.full_name AS decided_by_name
     FROM exp_login_batch b LEFT JOIN app_user u ON u.id=b.requested_by LEFT JOIN app_user d ON d.id=b.decided_by ORDER BY b.id DESC LIMIT 30`)).rows.map(r => ({ ...r, id: Number(r.id), requested_by: Number(r.requested_by) })));
+  app.get('/api/exp/logins/:id', { preHandler: requireUser('ADMIN') }, async (req, reply) => {
+    const d = await batchDetail(pool, Number((req.params as any).id)); return d ?? reply.code(404).send({ error: 'Not found' });
+  });
   app.post('/api/exp/logins', { preHandler: requireUser('ADMIN') }, async (req, reply) => {
     try { const b = z.object({ codes: z.array(z.string().min(2).max(20)).min(1).max(2000) }).parse(req.body); return { id: await requestLogins(pool, b.codes, uid(req)) }; } catch (e) { return bad(reply, e); }
   });

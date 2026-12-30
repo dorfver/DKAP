@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, has, type Me } from '../api';
 import { DataTable, type Col } from '../components/DataTable';
-import { Field, Pill, SearchPanel, Select, fileToUpload, fmtD, fmtDT } from '../components/Ui';
+import { Field, InPage, Pill, ReasonAction, SearchPanel, Select, fileToUpload, fmtD, fmtDT } from '../components/Ui';
 import { Modal } from './Users';
 
 const inr = (n: number | null | undefined) => n == null ? '—' : '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -108,7 +108,7 @@ function BuyerFlagsCard({ id, me }: { id: number; me: Me }) {
     {rows.length > 0 && <div className="wrap" style={{ marginTop: 8 }}><table className="tbl"><thead><tr><th>Ref</th><th>Issue</th><th>Note</th><th>Buyer</th><th>Sent</th><th>Status</th><th /></tr></thead>
       <tbody>{rows.map(r => <tr key={r.id}><td className="mono">{r.ref}</td><td>{ISS[r.issue]}</td><td>{r.note}</td><td>{r.buyer_email}</td><td>{r.sent_name}<div className="small hint">{fmtDT(r.sent_at)}</div></td>
         <td>{r.status === 'OPEN' ? <Pill k="warn">Open</Pill> : <><Pill k="ok">Closed</Pill><div className="small">{r.close_note}</div></>}</td>
-        <td>{r.status === 'OPEN' && ap && <button className="btn sm ghost" onClick={() => { const n = prompt('What did the buyer do or answer?'); if (n) api(`/api/buyer-flags/${r.id}/close`, { note: n }).then(load).catch(e => setMsg({ t: 'err', s: e.message })); }}>Close</button>}</td></tr>)}</tbody></table></div>}
+        <td>{r.status === 'OPEN' && ap && <ReasonAction className="btn sm ghost" label="Close" ask="What did the buyer do or answer?" min={3} onConfirm={n => api(`/api/buyer-flags/${r.id}/close`, { note: n }).then(load).catch(e => setMsg({ t: 'err', s: e.message }))} />}</td></tr>)}</tbody></table></div>}
   </div>;
 }
 
@@ -300,9 +300,9 @@ export function AdvanceAgeing({ me }: { me: Me }) {
         { key: 'decidedBy', label: 'Decided by', value: (x: any) => x.decidedBy ? `${x.decidedBy}${x.decisionNote ? `: ${x.decisionNote}` : ''}` : '' },
         { key: 'act', label: '', noFilter: true, value: () => '', render: (x: any) => x.canDecide ? <span className="prow" style={{ gap: 6 }}>
           <button className="btn sm" onClick={() => api(`/api/advance-close/${x.id}/approve`, {}).then(load).catch(e => setMsg({ t: 'err', s: e.message }))}>Approve</button>
-          <button className="btn sm ghost" onClick={() => { const n = prompt('Reason for rejecting'); if (n) api(`/api/advance-close/${x.id}/reject`, { note: n }).then(load).catch(e => setMsg({ t: 'err', s: e.message })); }}>Reject</button></span> : null }]} />
-    {close && <div className="modal-bg"><div className="modal">
-      <h2 style={{ marginTop: 0 }}>Close advance {close.num}</h2>
+          <ReasonAction className="btn sm ghost" label="Reject" ask="Reason for rejecting" onConfirm={n => api(`/api/advance-close/${x.id}/reject`, { note: n }).then(load).catch(e => setMsg({ t: 'err', s: e.message }))} /></span> : null }]} />
+    {close && <InPage title={`Close advance ${close.num}`} onClose={() => setClose(null)}>
+      {msg?.t === 'err' && <div className="msg err">{msg.s}</div>}
       <p className="small">Not yet covered: {inr(close.left)}. Record what was done in Oracle; the AP Manager approves it.</p>
       <Field label="How"><Select value={close.how} placeholder={null} onChange={v => setClose({ ...close, how: v || 'REFUND' })} options={Object.entries(HOW).map(([value, label]) => ({ value, label }))} /></Field>
       <Field label="Amount"><input inputMode="decimal" value={close.amount} onChange={e => setClose({ ...close, amount: e.target.value })} /></Field>
@@ -311,7 +311,7 @@ export function AdvanceAgeing({ me }: { me: Me }) {
       <div className="row"><button className="btn ghost" onClick={() => setClose(null)}>Cancel</button>
         <button className="btn" disabled={close.note.trim().length < 3} onClick={() => api('/api/advances/close', { prepayInvoiceId: close.prepayInvoiceId, how: close.how, amount: Number(close.amount), docRef: close.docRef || null, note: close.note })
           .then(r => { setClose(null); setMsg({ t: 'ok', s: `${r.ref} sent to the AP Manager` }); load(); }).catch(e => setMsg({ t: 'err', s: e.message }))}>Send for approval</button></div>
-    </div></div>}
+    </InPage>}
   </>;
 }
 

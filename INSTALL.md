@@ -205,6 +205,29 @@ v48g is built on v48f and contains all of it. Install **only the v48g zip**; thi
 15. LOCAL-TEST.md v48f steps 1 – 15 and v48g steps 1 – 16 on UAT.
 16. Rollback: `docker compose down`, start the v48e image tag, restore the backup of step 2 (`pg_restore … --clean`). Oracle objects need no rollback: views v1.40 / v1.41 and package v4.1 only add (v48e never calls them); if needed the Oracle team re-runs package v3.9 PART 1.
 
+## 3o1. v48k1 (30-Dec) – install v48k1 instead of v48k
+
+Same steps as 3o (views v1.46 already PASSED on EBS_TEST, V146_VALIDATION.xlsx); About shows v48k1, 066_v48k. Changes: sales person employee picked on the form when Oracle has none; ended Oracle users' AR limits count outside PROD; system activities left out.
+
+## 3o. v48k (30-Dec) – review of v48f – v48j1: no pop-ups, lists from Oracle, employee master linkage (Decision Log 5.99zzzz1 / 5.99zzzz2)
+
+v48k is v48j1 reworked against the portal standard (claude/DK_AP_v48k_Review.md, finalized by Mitesh 30-Dec 17:57). It needs Oracle **views v1.46** (5 new read-only views, no package change). Migration 066 only adds columns and rewrites two setting descriptions.
+
+**A. Oracle (EBS_TEST first)**
+1. Toad as APPS: `Queries\DK_AP_Portal_Oracle_Views_v1.46.sql` – PC0 first (every row OK; any MISSING = stop and send the sheet), then PART v1.46 with F5: 5 views, 5 grants, 5 comments.
+2. VA93 as APPS, VA94 – VA98 as XXDK_PORTAL → sheets of `Queries\V146_VALIDATION.xlsx` (Queries\ only – full bank account numbers).
+
+**B. Portal (UAT)**
+3. Backup as before (`docker compose exec -T db pg_dump -Fc …` to `~/dkap-uat-before-v48k-<date>.dump`, chmod 600); tag the running images v48j1.
+4. Deploy (GitHub deploy-uat). Migration 066 runs by itself. Then `docker compose ps` – recreate the customs-reader by hand if it shows a sha256. About shows v48k, 066_v48k, package 4.2, views 1.46.
+5. Administration › Oracle connection › **Lists of values** › Run now. The run detail shows `views_v146` with counts (bank accounts, receipt methods, salespersons, AR limits, activities) and `ar_receipt_methods` (rows added from Oracle). Before v1.46 is run each new list says "views v1.46 not run" and the masters that use it refuse a value ("the Oracle list is not loaded yet").
+6. Masters › **AR receipt methods**: one row per BRS account and unit, "Set by: Oracle (nightly)". Masters › **AR approval limits** is now a read-only page: Anita's Oracle limit next to her login; you as AR Head.
+7. Masters › Settings › **BRS activities (Oracle)**: pick the activity of each charge kind per unit (the five units' values are in DK_AP_v48k_Review / BRS_CHARGE_ACTIVITY_CHECK RA1); leave receipt methods empty unless one account needs another method. **Advance % of PO payment terms**: add terms only if a PO's terms text has no %.
+8. Masters › **AR sales persons**, **AR deduction activities**, **AR misc rules**: re-pick any row whose Oracle id was typed (Change → pick from the list).
+
+**C. Check** – LOCAL-TEST.md v48k steps 1 – 14 and the test case guide v1.1.
+Rollback: image tag v48j1 and the backup of step 3; views v1.46 only add (v48j1 never reads them).
+
 ## 3n. v48j1 (29-Dec) – expense roles in Change access (Decision Log 5.99zzzx)
 
 Web fix only: Users › Change access now lists Expense masters (Finance), Travel Desk and Employee (expenses). Deploy as 3m (no migration – About still shows 065_v48j; version v48j1). Recreate the customs-reader if `docker compose ps` shows a sha256.

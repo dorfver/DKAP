@@ -71,7 +71,8 @@ describe('login with password and e-mail code', () => {
 describe('set-password link and password rules', () => {
   it('admin creates a user; the link sets a password once; weak and reused passwords are refused', async () => {
     await makeUser('admin@dorfketal.com', ['ADMIN']);
-    await pool.query(`INSERT INTO employee(code,name,unit,status) VALUES ('E7001','New Person','Taloja','ACTIVE')`);
+    // v48k (review E1): the user ID is the employee master's e-mail
+    await pool.query(`INSERT INTO employee(code,name,unit,status,email) VALUES ('E7001','New Person','Taloja','ACTIVE','New.Person@dorfketal.com')`);
     const cookie = await signIn(app, 'admin@dorfketal.com');
     const c = await app.inject({ method: 'POST', url: '/api/users', headers: { cookie },
       payload: { employeeCode: 'E7001', loginId: 'New.Person@dorfketal.com', ouAccess: [722], requestRef: 'HR mail 19-Nov' } });

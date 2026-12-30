@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { api, fmt, has, type Me } from '../api';
 import { DataTable, type Col } from '../components/DataTable';
-import { Pill } from '../components/Ui';
+import { InPage, Pill, Select } from '../components/Ui';
 
 type W = { id: number; type: string; typeLabel: string; entity: string; entityId: number; step: string; title: string; location: string | null;
   ownerId: number | null; ownerName: string | null; ownerRole: string | null; assignedBy: string | null; startedAt: string; slaDays: number | null; dueAt: string | null;
@@ -87,15 +87,14 @@ function Reassign({ w, close }: { w: W; close: (ok: boolean) => void }) {
     setErr('');
     try { await api(`/api/work/${w.id}/reassign`, { userId: Number(to), reason: why }); close(true); } catch (e: any) { setErr(e.message); }
   };
-  return <div className="modal-bg"><div className="modal">
-    <h2 style={{ marginTop: 0 }}>Reassign: {w.title}</h2>
+  return <InPage title={`My work › Reassign: ${w.title}`} onClose={() => close(false)}>
     <p className="small">{w.typeLabel} · now with {w.ownerName ?? 'the team'}. The new owner must hold the same role; the change is kept in the audit trail.</p>
     {err && <div className="msg err">{err}</div>}
     <label>New owner</label>
-    <select value={to} onChange={e => setTo(e.target.value)}><option value="">Pick a user</option>{list.map(u => <option key={u.id} value={u.id}>{u.name} ({u.login})</option>)}</select>
+    <Select value={String(to ?? '')} placeholder="Pick a user" options={[...list.map((u) => ({ value: String(u.id), label: `${u.name} (${u.login})` }))]} onChange={v => setTo(v)} />
     <label>Reason</label><input value={why} onChange={e => setWhy(e.target.value)} placeholder="e.g. Vaibhav is on leave this week" />
     <div className="row"><button className="btn ghost" onClick={() => close(false)}>Cancel</button><button className="btn" disabled={!to || why.trim().length < 3} onClick={save}>Reassign</button></div>
-  </div></div>;
+  </InPage>;
 }
 
 type M = { id: number; legal_name: string; supplier_number: string | null; portal_ref: string | null; invoice_num: string | null; msme_due: string | null;
@@ -119,11 +118,11 @@ function MsmeTasks() {
       Update the supplier's MSME details in Oracle; the task closes by itself at the next check once Oracle shows it, or mark it done here.</div>
     {err && <div className="msg err">{err}</div>}
     {rows && <DataTable id="mywork.msme" title="MSME master updates" rows={rows} cols={cols} sticky={2} empty="No MSME master updates." />}
-    {done && <div className="modal-bg"><div className="modal">
-      <h2 style={{ marginTop: 0 }}>MSME updated in Oracle: {done.legal_name}</h2>
+    {done && <InPage title={`MSME updated in Oracle: ${done.legal_name}`} onClose={() => setDone(null)}>
+      {err && <div className="msg err">{err}</div>}
       <label>What was updated</label><input value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. MSME DFF set to Yes / Micro on the supplier" />
       <div className="row"><button className="btn ghost" onClick={() => setDone(null)}>Cancel</button>
         <button className="btn" disabled={note.trim().length < 3} onClick={async () => { try { await api(`/api/work/msme/${done.id}/done`, { note }); setDone(null); load(); } catch (e: any) { setErr(e.message); } }}>Mark done</button></div>
-    </div></div>}
+    </InPage>}
   </>;
 }

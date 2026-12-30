@@ -9,7 +9,7 @@ import { audit } from '../lib/audit.js';
 import { hasRole, requireUser } from '../lib/auth.js';
 import { ouName } from '../lib/ou.js';
 import { aiAdviceReader } from '../lib/ar/advice.js';
-import { addAdvice, approve, approveMove, arCfg, arLog, checks, confirmCustomer, dailyControl, giveBack, levelOf, ownerDecide, planOf, prepareMove, prefill, savePlan, submit, suggest, type Plan } from '../lib/ar/engine.js';
+import { addAdvice, approve, approveMove, arCfg, arLimits, arLog, checks, confirmCustomer, dailyControl, giveBack, levelOf, ownerDecide, planOf, prepareMove, prefill, savePlan, submit, suggest, type Plan } from '../lib/ar/engine.js';
 import { arOra, makeStatement, realisation, salesRows, SALES_COLS, sendStatement } from '../lib/ar/jobs.js';
 import { alertCfg, alertFromFile, confirmCredit, creditReturned, itemFromAlert } from '../lib/ar/alerts.js';
 
@@ -320,6 +320,15 @@ export default async function arRoutes(app: FastifyInstance) {
     await pool.query(`UPDATE ar_item SET firc_ref=$2, updated_at=now() WHERE id=$1`, [id, firc]);
     await audit(pool, { actorId: me(req), action: 'AR_FIRC_RECORDED', entity: 'ar_item', entityKey: String(id), oldValue: { firc: old.firc_ref }, newValue: { firc }, ip: req.ip });
     return { ok: true };
+  });
+  // v48k (Q1, 30-Dec): AR approval limits as Oracle has them (views v1.46 V82), matched to portal users; read-only
+  app.get('/api/ar/limits', { preHandler: requireUser(...VIEW, 'ADMIN') }, async () => {
+    const matched = await arLimits(pool);
+    const oracle = (await pool.query(`SELECT attrs, loaded_at FROM lov_value WHERE set_code='ora_ar_limit' AND enabled ORDER BY meaning`)).rows;
+    const heads = (await pool.query(`SELECT u.full_name, u.login_id, u.employee_code FROM app_user u JOIN role_grant g ON g.app_user_id=u.id AND g.status='ACTIVE' AND g.role_code='AR_HEAD'
+                                       WHERE u.status IN ('ACTIVE','INVITED') ORDER BY u.full_name`)).rows;
+    return { source: oracle.length ? 'ORACLE' : 'PORTAL', loadedAt: oracle[0]?.loaded_at ?? null, matched, heads,
+      unmatched: oracle.map(r => r.attrs).filter(a => !matched.some(m => m.oracleUser === a.userName && m.currency === a.currency)) };
   });
   app.get('/api/ar/statements', { preHandler: requireUser(...VIEW) }, async () => (await pool.query(`SELECT s.id, s.ref, s.as_of::text AS as_of, s.status, s.created_at, s.sent_at, p.salesrep, p.email,
       jsonb_array_length(s.rows) AS invoices, u.full_name AS sent_by_name FROM ar_statement s JOIN ar_sales_person p ON p.id=s.sales_person_id LEFT JOIN app_user u ON u.id=s.sent_by ORDER BY s.id DESC LIMIT 1000`)).rows.map(r => ({ ...r, id: Number(r.id) })));

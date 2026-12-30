@@ -6,7 +6,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { api, has, type Me, ouName } from '../api';
 import { Lov } from '../components/Lov';
 import { AcctPick } from '../components/AcctPick';
-import { Field, Pill, Select, fileToUpload, fmtD } from '../components/Ui';
+import { ConfirmAction, Field, Pill, Select, fileToUpload, fmtD } from '../components/Ui';
 
 const amt = (n?: number | null) => n == null ? '—' : Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtM = (p: string) => new Date(p + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }).replace(' ', '-');
@@ -84,7 +84,7 @@ function AgreementDetail({ id, me, onBack, onOpen, openBill }: { id: number; me:
           {Array.from({ length: a.extraFiles ?? 0 }, (_, k) => <a key={k} className="btn sm ghost" href={`/api/agreements/${id}/file?n=${k + 1}`} target="_blank" rel="noreferrer">File {k + 2}</a>)}
           {fin && a.status === 'DRAFT' && <><button className="btn sm ghost" onClick={() => setEdit(true)}>Change</button>
             <button className="btn sm" onClick={() => act('confirm', {}, 'Confirmed: a second AP Finance user approves it')}>Confirm</button>
-            <button className="btn sm ghost" onClick={() => { if (confirm('Discard this draft?')) act('discard', {}, 'Draft discarded'); }}>Discard</button></>}
+            <ConfirmAction className="btn sm ghost" label="Discard" question="Discard this draft?" yesLabel="Discard" onConfirm={() => act('discard', {}, 'Draft discarded')} /></>}
           {fin && a.canApprove && <button className="btn sm" onClick={() => act('approve', {}, a.previousId ? 'Approved: this version is now in force; the previous one is kept' : 'Approved: the agreement is in force')}>Approve</button>}
         </div></div>
       <div className="facts">{facts.map(([k, v, s]) => <div key={k} className="fact"><div className="k">{k}</div><div className="v">{v}</div><div className="s">{s}</div></div>)}</div>

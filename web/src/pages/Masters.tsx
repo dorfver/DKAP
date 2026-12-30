@@ -54,7 +54,7 @@ export const MASTERS: M[] = [
       { k: 'reporting_manager_code', label: 'Reporting manager (employee code)', type: 'lov', lov: 'employee_code', hint: 'Escalations go to this person' },
       { k: 'email', label: 'E-mail', hint: 'Escalation e-mails go here, even if the person is not a portal user; also the Expenses sign-in (company or personal, E3)' },
       // v48h (design 5d): grade -> policy level (Masters › Expense grade map) and mobile
-      { k: 'grade_code', label: 'Grade', hint: 'Policy level through Masters › Expense grade map (L1A … L5, T, L0)' }, { k: 'mobile', label: 'Mobile (10 digits)' }] },
+      { k: 'grade_code', label: 'Grade', type: 'lov', lov: 'exp_grade', showCode: false, hint: 'Grades of the HR file with their policy level (Masters › Expense grade map)' }, { k: 'mobile', label: 'Mobile (10 digits)' }] },
   { entity: 'business_line_map', table: 'business_line_map', title: 'Business line map', key: 'business_line', canEnd: true,
     intro: 'Business line of the item sold → GL product, used for freight outward, export and detention (decided 12-Nov). Blank product = not mapped. GL products come from the DKCI Ledger value set.',
     cols: ['business_line', 'product_code', 'note'],
@@ -239,11 +239,15 @@ export const MASTERS: M[] = [
       { k: 'sec393_code', label: 'Sec 393 code' }, { k: 'effective_from', label: 'From invoice date', type: 'date', def: '2026-04-01' }, { k: 'description', label: 'Description' }, { k: 'note', label: 'Note' }] },
   // v48g AR receipt automation masters (G12): requested and approved by the AR approver / AR Head (a second person)
   { entity: 'ar_receipt_method', table: 'ar_receipt_method', title: 'AR receipt methods', key: 'id', canEnd: true,
-    intro: 'The Oracle receipt method of each bank account (Masters › Bank accounts (BRS)) in each unit. A receipt of a unit on an account without a row here is refused before Oracle (5.85).',
-    cols: ['account_num', 'org_id', 'receipt_method_id', 'method_name', 'note', 'status', 'updated_at'], colLabels: { org_id: 'Unit', receipt_method_id: 'Receipt method id' }, render: { org_id: r => ouName(r.org_id) },
+    intro: 'The Oracle receipt method of each bank account (Masters › Bank accounts (BRS)) in each unit, filled from Oracle every night (views v1.46): the primary method, else the one with most receipts in 12 months. Change only to pick another Oracle method of the same account and unit. A receipt of a unit on an account without a row here is refused before Oracle (5.85).',
+    cols: ['account_num', 'org_id', 'method_name', 'receipt_method_id', 'currency', 'source', 'oracle_checked_at', 'note', 'status'], colLabels: { org_id: 'Unit', receipt_method_id: 'Oracle id', method_name: 'Receipt method', source: 'Set by', oracle_checked_at: 'Checked in Oracle' },
+    render: { org_id: r => ouName(r.org_id), source: r => r.source === 'ORACLE' ? 'Oracle (nightly)' : 'AR Head (picked)' },
     head: r => `${r.account_num} · ${ouName(r.org_id)}`,
-    fields: [{ k: 'account_num', label: 'Bank account (as in BRS)', req: true }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true },
-      { k: 'receipt_method_id', label: 'Oracle receipt method id', type: 'number', req: true }, { k: 'method_name', label: 'Receipt method name' }, { k: 'note', label: 'Note' }] },
+    fields: [{ k: 'account_num', label: 'Bank account', type: 'lov', lov: 'brs_account_num', showCode: false, req: true, only: 'CREATE', fill: (_i, v) => ({ ...v, receipt_method_id: '' }) },
+      { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true, only: 'CREATE', fill: (_i, v) => ({ ...v, receipt_method_id: '' }) },
+      { k: 'receipt_method_id', label: 'Oracle receipt method', type: 'lov', lov: 'ora_receipt_method_id', parent: v => v.org_id && v.account_num ? `${v.org_id}:${v.account_num}` : null, num: true, showCode: false, req: true,
+        hint: 'Methods Oracle has for this account in this unit (with their receipts in the last 12 months)' },
+      { k: 'note', label: 'Note' }] },
   { entity: 'ar_deduction_code', table: 'ar_deduction_code', title: 'AR deduction reason codes', key: 'code', canEnd: true,
     intro: 'Reason codes the AR team uses for what customers deduct. Owner KPI = Sales HOD approves first, LD = Supply Chain approves first. Built account: product and client from the invoice (Subledger Accounting) with this cost centre (KPI 101, LD 214).',
     cols: ['code', 'label', 'owner', 'account_rule', 'cost_centre', 'by_year', 'sort', 'note', 'status'], head: r => `${r.code} · ${r.label}`,
@@ -254,10 +258,13 @@ export const MASTERS: M[] = [
     intro: 'Receivables activity of each reason code in each unit (TDS: per financial year). Filled with the PROD ids at cutover (item 71). Each activity needs its document sequence in Oracle.',
     cols: ['code', 'org_id', 'fy', 'receivables_trx_id', 'activity_name', 'note', 'status', 'updated_at'], colLabels: { org_id: 'Unit', receivables_trx_id: 'Activity id' }, render: { org_id: r => ouName(r.org_id) },
     head: r => `${r.code} · ${ouName(r.org_id)}${r.fy ? ' · ' + r.fy : ''}`,
-    fields: [{ k: 'code', label: 'Reason code', req: true }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true }, { k: 'fy', label: 'Financial year (TDS)', hint: 'e.g. 2026-27' },
-      { k: 'receivables_trx_id', label: 'Oracle activity id', type: 'number', req: true }, { k: 'activity_name', label: 'Activity name' }, { k: 'note', label: 'Note' }] },
+    fields: [{ k: 'code', label: 'Reason code', type: 'lov', lov: 'ar_reason_code', showCode: false, req: true }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true, fill: (_i, v) => ({ ...v, receivables_trx_id: '' }) },
+      { k: 'fy', label: 'Financial year (TDS)', type: 'select', opts: ['', '2025-26', '2026-27', '2027-28', '2028-29'], hint: 'Only for a reason code with one activity per year (TDS)' },
+      { k: 'receivables_trx_id', label: 'Oracle activity (adjustment)', type: 'lov', lov: 'ora_ar_activity_of', parent: v => v.org_id ? `${v.org_id}:ADJUST` : null, num: true, showCode: false, req: true,
+        hint: 'Receivables activities of type Adjustment in this unit, from Oracle (views v1.46); name and GL account come with it' },
+      { k: 'note', label: 'Note' }] },
   { entity: 'ar_approval_limit', table: 'ar_approval_limit', title: 'AR approval limits', key: 'id', canEnd: true,
-    intro: 'Deductions of one receipt (sum per currency) an AR approver may approve. Above it the AR Head approves. DK_AP_PORTAL\'s Oracle adjustment limits must be at least the highest limit here.',
+    intro: 'From Oracle (Q1, 30-Dec): each AR approver may approve deductions within their Receivables approval limit in Oracle (adjustments); above it, or with no Oracle limit, the AR Head approves (no upper limit). Read-only here; limits are changed in Oracle.',
     cols: ['login_id', 'full_name', 'currency', 'max_amount', 'note', 'status', 'updated_at'], head: r => `${r.full_name ?? r.login_id} · ${r.currency}`,
     fields: [{ k: 'login_id', label: 'AR approver (portal user)', type: 'lov', lov: 'staff_user', showCode: false, req: true }, { k: 'currency', label: 'Currency', def: 'INR', req: true },
       { k: 'max_amount', label: 'Limit', type: 'number', req: true }, { k: 'note', label: 'Note' }] },
@@ -275,7 +282,7 @@ export const MASTERS: M[] = [
   { entity: 'exp_city', table: 'exp_city', title: 'Expense class A cities', key: 'id', canEnd: true,
     intro: 'Class A cities of the travel policy (all others are class B). Delhi and NCR = Delhi, Noida, Gurugram (4.47).',
     cols: ['city', 'class', 'group_name', 'note', 'status'], head: r => r.city,
-    fields: [{ k: 'city', label: 'City', req: true }, { k: 'class', label: 'Class', type: 'select', opts: ['A', 'B'], def: 'A' }, { k: 'group_name', label: 'Group (e.g. Delhi and NCR)' }, { k: 'note', label: 'Note' }] },
+    fields: [{ k: 'city', label: 'City', type: 'lov', lov: 'city_name', showCode: false, req: true, hint: 'Oracle\'s India city list' }, { k: 'class', label: 'Class', type: 'select', opts: ['A', 'B'], def: 'A' }, { k: 'group_name', label: 'Group (e.g. Delhi and NCR)' }, { k: 'note', label: 'Note' }] },
   { entity: 'exp_mileage', table: 'exp_mileage', title: 'Expense mileage rates', key: 'id', canEnd: true,
     intro: 'Own vehicle per km (policy): car petrol 12, diesel 10, EV / CNG 7; two-wheeler petrol 4, EV / CNG 2. Within city limits; no fuel bills.',
     cols: ['vehicle', 'rate', 'valid_from', 'note', 'status'], head: r => r.vehicle,
@@ -284,7 +291,7 @@ export const MASTERS: M[] = [
   { entity: 'exp_type', table: 'exp_type', title: 'Expense types', key: 'code', canEnd: true,
     intro: 'Expense types and their GL natural account (Concur set-up 3b, P11). The other account segments come from the employee. Bill rule: BILL (bill needed), DECLARATION (small items without a bill), SELF_DECLARED (toll, mileage). Rule: HOD = always an exception, STOP = not reimbursed.',
     cols: ['code', 'name', 'grp', 'account', 'limit_kind', 'special', 'bill_rule', 'rule', 'attendees', 'gst_possible', 'status'], head: r => `${r.code} · ${r.name}`,
-    fields: [{ k: 'code', label: 'Code', req: true, only: 'CREATE' }, { k: 'name', label: 'Name', req: true }, { k: 'grp', label: 'Group', req: true }, { k: 'account', label: 'Natural account (6 digits)', req: true },
+    fields: [{ k: 'code', label: 'Code', req: true, only: 'CREATE' }, { k: 'name', label: 'Name', req: true }, { k: 'grp', label: 'Group', req: true }, { k: 'account', label: 'Natural account', type: 'lov', lov: 'gl_account', req: true, hint: 'From the DKCI ledger account list; the other segments come from the employee' },
       { k: 'limit_kind', label: 'Limit check', type: 'select', opts: ['NONE', 'LODGING', 'FOOD', 'TRIP_ALLOWANCE', 'LAUNDRY', 'MILEAGE'], def: 'NONE' }, { k: 'special', label: 'Own claim', type: 'select', opts: ['', 'MOBILE', 'GOODS_SHIFTING'] },
       { k: 'bill_rule', label: 'Bill rule', type: 'select', opts: ['BILL', 'DECLARATION', 'SELF_DECLARED'], def: 'BILL' }, { k: 'rule', label: 'Rule', type: 'select', opts: ['OK', 'HOD', 'STOP'], def: 'OK' },
       { k: 'attendees', label: 'Attendee names needed', type: 'bool' }, { k: 'gst_possible', label: 'GST credit possible', type: 'bool' }, { k: 'sort', label: 'Order', type: 'number', def: 100 }, { k: 'note', label: 'Note' }] },
@@ -297,22 +304,27 @@ export const MASTERS: M[] = [
     intro: 'Input CGST / SGST / IGST account per unit for the monthly journal of GST credit on employee claims (debit side; the credit side is the expense account of the bill). Tax team review of the method is open.',
     cols: ['org_id', 'tax', 'account', 'note', 'status'], colLabels: { org_id: 'Unit' }, render: { org_id: r => ouName(r.org_id) }, head: r => `${ouName(r.org_id)} · ${r.tax}`,
     fields: [{ k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true }, { k: 'tax', label: 'Tax', type: 'select', opts: ['CGST', 'SGST', 'IGST'], req: true },
-      { k: 'account', label: 'Account (11.123456.1234.1234.123.123.12.1234.123)', req: true }, { k: 'note', label: 'Note' }] },
+      { k: 'account', label: 'Input GST account', type: 'acct', req: true, hint: 'Pick each segment from the ledger lists' }, { k: 'note', label: 'Note' }] },
   { entity: 'ar_misc_rule', table: 'ar_misc_rule', title: 'AR miscellaneous receipt rules', key: 'id', canEnd: true,
     intro: 'Credits that are not customer receipts: Water Division (SAP unit, invoice numbers 2627…) as misc receipts in Taloja, and other rules naming the activity and account (5.82).',
-    cols: ['name', 'kind', 'words', 'invoice_prefix', 'org_id', 'activity_id', 'ccid', 'account', 'note', 'status'], colLabels: { org_id: 'Unit' }, render: { org_id: r => ouName(r.org_id) }, head: r => r.name,
+    cols: ['name', 'kind', 'words', 'invoice_prefix', 'org_id', 'activity_name', 'activity_id', 'account', 'note', 'status'],  colLabels: { org_id: 'Unit' }, render: { org_id: r => ouName(r.org_id) }, head: r => r.name,
     fields: [{ k: 'name', label: 'Name', req: true }, { k: 'kind', label: 'Kind', type: 'select', opts: ['WATER', 'OTHER'], def: 'OTHER' }, { k: 'words', label: 'Words in the bank text (A + B)' },
-      { k: 'invoice_prefix', label: 'Advice invoice prefix' }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true }, { k: 'activity_id', label: 'Oracle activity id', type: 'number', req: true },
-      { k: 'ccid', label: 'Distribution account id (CCID)', type: 'number' }, { k: 'account', label: 'Account in words' }, { k: 'note', label: 'Note' }] },
+      { k: 'invoice_prefix', label: 'Advice invoice prefix' }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, req: true, fill: (_i, v) => ({ ...v, activity_id: '', account: '' }) },
+      { k: 'activity_id', label: 'Oracle activity (miscellaneous receipt)', type: 'lov', lov: 'ora_ar_activity_of', parent: v => v.org_id ? `${v.org_id}:MISCCASH` : null, num: true, showCode: false, req: true,
+        fill: (i, v) => ({ ...v, account: i?.attrs.account ?? '' }), hint: 'Receivables activities of type Miscellaneous cash in this unit, from Oracle (views v1.46)' },
+      { k: 'account', label: 'GL account (of the activity)', ro: true, show: true }, { k: 'note', label: 'Note' }] },
   { entity: 'ar_utr_rule', table: 'ar_utr_rule', title: 'AR UTR rules per bank', key: 'id', canEnd: true,
     intro: 'How the receipt number (UTR / bank reference) is read from a customer credit, per bank (G1). The first rule that finds a reference wins (bank rules before ANY, then by order).',
     cols: ['bank_code', 'name', 'source', 'pattern', 'strip_zeros', 'priority', 'note', 'status'], head: r => `${r.bank_code} · ${r.name}`,
-    fields: [{ k: 'bank_code', label: 'Bank code (or ANY)', req: true }, { k: 'name', label: 'Name', req: true }, { k: 'source', label: 'Read from', type: 'select', opts: ['TEXT', 'UTR', 'BANK_REF', 'BANK_NUMBER', 'CUSTOMER_REF'], def: 'TEXT' },
+    fields: [{ k: 'bank_code', label: 'Bank', type: 'lov', lov: 'brs_bank_code_any', showCode: false, req: true, hint: 'Banks of Masters › Bank accounts (BRS), or ANY' }, { k: 'name', label: 'Name', req: true }, { k: 'source', label: 'Read from', type: 'select', opts: ['TEXT', 'UTR', 'BANK_REF', 'BANK_NUMBER', 'CUSTOMER_REF'], def: 'TEXT' },
       { k: 'pattern', label: 'Pattern (first group = reference)', req: true }, { k: 'strip_zeros', label: 'Drop leading zeros', type: 'bool' }, { k: 'priority', label: 'Order', type: 'number', def: 100 }, { k: 'note', label: 'Note' }] },
   { entity: 'ar_sales_person', table: 'ar_sales_person', title: 'AR sales persons', key: 'id', canEnd: true,
-    intro: 'Sales persons who receive the outstanding statement of their customers (name as on the Oracle invoice).',
-    cols: ['salesrep', 'email', 'org_id', 'note', 'status', 'updated_at'], colLabels: { org_id: 'Unit' }, render: { org_id: r => r.org_id ? ouName(r.org_id) : 'All units' }, head: r => r.salesrep,
-    fields: [{ k: 'salesrep', label: 'Salesperson (as in Oracle)', req: true }, { k: 'email', label: 'E-mail', req: true }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, hint: 'Empty = all units' }, { k: 'note', label: 'Note' }] },
+    intro: 'Sales persons who receive the outstanding statement of their customers. Picked from Oracle\'s salespersons (views v1.46); the e-mail comes from the employee master through the employee number Oracle links to the salesperson.',
+    cols: ['salesrep', 'employee_code', 'email', 'org_id', 'note', 'status', 'updated_at'],  colLabels: { org_id: 'Unit' }, render: { org_id: r => r.org_id ? ouName(r.org_id) : 'All units' }, head: r => r.salesrep,
+    fields: [{ k: 'salesrep', label: 'Salesperson (Oracle)', type: 'lov', lov: 'ora_salesrep', showCode: false, req: true, fill: (i, v) => ({ ...v, employee_code: i?.attrs.employeeNumber ?? v.employee_code ?? '' }) },
+      // v48k1: Oracle links no employee to its salespersons on EBS_TEST (V146 VA96) – the AR team picks the employee; the e-mail comes from the employee master
+      { k: 'employee_code', label: 'Employee (employee master)', type: 'lov', lov: 'employee_code', showCode: false, hint: 'Filled when Oracle links the salesperson to an employee; otherwise pick the person – the e-mail is taken from the employee master on save' },
+      { k: 'email', label: 'E-mail (employee master)', ro: true, show: true }, { k: 'org_id', label: 'Operating unit', type: 'lov', lov: 'ou', num: true, hint: 'Empty = all units' }, { k: 'note', label: 'Note' }] },
   { entity: 'setting', table: 'setting', title: 'Settings', key: 'key', canEnd: false,
     intro: 'Rules the portal runs by. A change applies once a second AP Admin (IT settings: IT Admin) approves it.',
     cols: ['key', 'value', 'description'], colLabels: { key: 'Setting', value: 'Value' }, fields: [{ k: 'value', label: 'New value', req: true }] },
@@ -354,7 +366,36 @@ function objCell(v: Record<string, unknown>): React.ReactNode {
 }
 const cell = (v: unknown): React.ReactNode => v === null || v === undefined ? '' : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : typeof v === 'object' ? objCell(v as Record<string, unknown>) : String(v).slice(0, 10) === String(v).slice(0, 10) && /^\d{4}-\d{2}-\d{2}T/.test(String(v)) ? String(v).slice(0, 10) : String(v);
 
+/** v48k (Q1, Mitesh 30-Dec 17:53): AR approval limits as Oracle has them (Receivables approval limits, views v1.46 V82), read-only.
+ *  The portal matches each Oracle user to the AR approver's portal login by employee number (employee master), else by e-mail. */
+function ArLimits() {
+  const [d, setD] = useState<any>(null); const [err, setErr] = useState('');
+  useEffect(() => { api('/api/ar/limits').then(setD).catch(e => setErr(e.message)); }, []);
+  const amt = (n: number | null, c: string) => n == null ? 'no limit' : `${c} ${Number(n).toLocaleString('en-IN')}`;
+  return <>
+    <h1>AR approval limits</h1>
+    <p className="sub">Read-only, from Oracle (Q1, 30-Dec): an AR approver approves a receipt when Oracle's Receivables approval limit (adjustments) covers every deduction on it, per currency; above it, or without an Oracle limit, the AR Head approves – no upper limit. Limits are changed in Oracle (Receivables › Approval limits) and come in with the nightly Lists of values run.</p>
+    {err && <div className="msg err">{err}</div>}
+    {d && d.source === 'PORTAL' && <div className="msg warn">Oracle limits are not loaded yet (views v1.46, then Administration › Oracle connection › Lists of values). Until then the portal's old limit table is used.</div>}
+    {d && <>
+      <DataTable id="ar.limits" title="AR approval limits" rows={d.matched} rowKey={(r: any) => `${r.login}|${r.currency}`} empty="No AR approver has an Oracle limit yet."
+        cols={[{ key: 'name', label: 'AR approver' }, { key: 'login', label: 'Portal login' }, { key: 'oracleUser', label: 'Oracle user' }, { key: 'currency', label: 'Currency' },
+          { key: 'from', label: 'Deductions up to', num: true, render: (r: any) => r.from == null ? 'no limit' : amt(-r.from, r.currency) }, { key: 'source', label: 'From' }]} />
+      <h3>AR Head (final approval, no upper limit)</h3>
+      <p>{d.heads.length ? d.heads.map((h: any) => `${h.full_name} (${h.employee_code ?? h.login_id})`).join(', ') : 'No portal user has the AR Head role yet.'}</p>
+      {d.unmatched.length > 0 && <><h3>Oracle users with a limit but no AR approver login on the portal</h3>
+        <DataTable id="ar.limits.unmatched" title="Oracle limits not matched" rows={d.unmatched} rowKey={(r: any) => `${r.userName}|${r.currency}`}
+          cols={[{ key: 'name', label: 'Employee' }, { key: 'userName', label: 'Oracle user' }, { key: 'employeeNumber', label: 'Employee no.' }, { key: 'email', label: 'E-mail' },
+            { key: 'currency', label: 'Currency' }, { key: 'from', label: 'Amount from', num: true }, { key: 'to', label: 'Amount to', num: true }]} /></>}
+    </>}
+  </>;
+}
+
 export function Masters({ me, entity }: { me: Me; entity: string }) {
+  if (entity === 'ar_approval_limit') return <ArLimits />;
+  return <MasterPage me={me} entity={entity} />;
+}
+function MasterPage({ me, entity }: { me: Me; entity: string }) {
   const m = MASTERS.find(x => x.entity === entity)!;
   const [data, setData] = useState<{ rows: any[]; total: number; pending: string[] }>({ rows: [], total: 0, pending: [] });
   const [q, setQ] = useState(''); const [page, setPage] = useState(0);
@@ -403,12 +444,11 @@ export function Masters({ me, entity }: { me: Me; entity: string }) {
       <span className="small">Rows {page * 1000 + 1}–{Math.min((page + 1) * 1000, data.total)} of {data.total}</span>
       <button className="btn ghost sm" disabled={(page + 1) * 1000 >= data.total} onClick={() => setPage(page + 1)}>Next 1000</button></div>}
     {m.entity === 'department_cost_centre' && <CostCentreCheck />}
-    {view && <div className="modal-back" onClick={() => setView(null)}><div className="modal" role="dialog" aria-label={`${m.title} – view`} onClick={e => e.stopPropagation()}>
-      <h2>{m.title} – {String(view[m.key])}</h2>
+    {view && <Modal title={`${m.title} › ${m.head ? m.head(view) : String(view[m.key])}`} onClose={() => setView(null)}>
       <dl className="kv kv2">{[...new Set([...m.fields.map(f => f.k), ...m.cols])].filter(k => showIds() || !['inv_org_id', 'location_id', 'vendor_id', 'vendor_site_id'].includes(k)).map(k =>
         <div key={k}><dt>{m.fields.find(f => f.k === k)?.label ?? m.colLabels?.[k] ?? cap(k.replace(/^seg_/, '').replace(/_/g, ' '))}</dt><dd>{k === 'org_id' && !showIds() ? ouName(view[k]) : cell(view[k])}</dd></div>)}</dl>
       <div className="prow" style={{ gap: 8, marginTop: 10 }}>{canEdit && !data.pending.includes(String(view[m.key])) && <button className="btn" onClick={() => { setEdit({ action: 'UPDATE', row: view }); setView(null); }}>Change</button>}
-        <button className="btn ghost" onClick={() => setView(null)}>Close</button></div></div></div>}
+        <button className="btn ghost" onClick={() => setView(null)}>← Back</button></div></Modal>}
     {hist && <History entity={m.table} keyValue={hist} title={`${m.title} ${hist}`} onClose={() => setHist(null)} />}
     {edit && <Edit m={m} who={who} {...edit} drafts={edit.action === 'CREATE' ? dr : undefined} onClose={() => setEdit(null)} onSaved={async s => { if (edit.action === 'CREATE') await dr.done(); setEdit(null); setMsg({ t: 'ok', s }); load(); }} />}
   </>;

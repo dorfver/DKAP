@@ -2,6 +2,7 @@
 // Flow: a customer credit on a bank statement (BRS item T22) becomes a receipt item; the portal suggests the payer, the AR team confirms the
 // customer, uploads / reads the advice, picks invoices and deductions; deduction owners approve KPI / LD; the AR approver (or the AR Head
 // above her limit) approves; only then the portal posts in Oracle (one unit of work per unit) and AutoReconciliation closes the line.
+import { config } from '../../config.js';
 import type { Q } from '../../db.js';
 import { audit } from '../audit.js';
 import { ouName } from '../ou.js';
@@ -314,10 +315,31 @@ export async function submit(db: Q, ora: ArOracle | null, itemId: number, by: nu
 export async function levelOf(db: Q, itemId: number, login: string | null): Promise<'APPROVER' | 'HEAD'> {
   const sums = (await db.query(`SELECT l.invoice_currency AS cur, sum(d.amount) AS s FROM ar_deduction d JOIN ar_line l ON l.id=d.line_id WHERE d.item_id=$1 GROUP BY l.invoice_currency`, [itemId])).rows;
   if (!sums.length) return 'APPROVER';
-  const lim = (await db.query(`SELECT lower(login_id) AS login, currency, max_amount FROM ar_approval_limit WHERE status='ACTIVE' AND ($1::text IS NULL OR lower(login_id)=lower($1))`, [login])).rows;
+  const lim = (await arLimits(db)).filter(l => !login || l.login === login.toLowerCase());
   const logins = [...new Set(lim.map(l => l.login))];
-  const ok = logins.some(u => sums.every(s => lim.some(l => l.login === u && l.currency === s.cur && Number(l.max_amount) >= Number(s.s))));
+  // a deduction is a negative adjustment of -s: Oracle allows it when AMOUNT_FROM <= -s <= AMOUNT_TO (empty = no bound)
+  const covers = (l: ArLimit, s: number) => (l.from == null || l.from <= -s) && (l.to == null || l.to >= -s);
+  const ok = logins.some(u => sums.every(s => lim.some(l => l.login === u && l.currency === s.cur && covers(l, Number(s.s)))));
   return ok ? 'APPROVER' : 'HEAD';
+}
+export type ArLimit = { login: string; name: string | null; currency: string; from: number | null; to: number | null; oracleUser: string | null; source: 'ORACLE' | 'PORTAL' };
+/** v48k (Q1, Mitesh 30-Dec 17:53): AR approval limits come from Oracle's Receivables approval limits (views v1.46 V82, adjustments),
+ *  read-only on the portal. Each AR approver's portal login is matched to the Oracle user by employee number (employee master),
+ *  else by e-mail. Until V82 is loaded the portal's old table is used. The AR Head approves above any limit. */
+export async function arLimits(db: Q): Promise<ArLimit[]> {
+  const ora = (await db.query(`SELECT attrs FROM lov_value WHERE set_code='ora_ar_limit' AND enabled`)).rows.map(r => r.attrs);
+  if (!ora.length) return (await db.query(`SELECT lower(login_id) AS login, full_name, currency, max_amount FROM ar_approval_limit WHERE status='ACTIVE'`)).rows
+    .map(r => ({ login: r.login, name: r.full_name ?? null, currency: r.currency, from: -Number(r.max_amount), to: null, oracleUser: null, source: 'PORTAL' as const }));
+  const users = (await db.query(`SELECT DISTINCT lower(u.login_id) AS login, u.full_name, u.employee_code FROM app_user u JOIN role_grant g ON g.app_user_id=u.id AND g.status='ACTIVE'
+                                   AND g.role_code IN ('AR_APPROVER','AR_HEAD') WHERE u.status IN ('ACTIVE','INVITED')`)).rows;
+  const out: ArLimit[] = [];
+  for (const a of ora) {
+    // an ended Oracle user has no limit in PROD; on EBS_TEST / UAT the clone ended every user (V146 VA97), so the limit still counts there
+    if (a.ended && config.env === 'prod') continue;
+    const u = users.find(x => (a.employeeNumber && x.employee_code && String(x.employee_code) === String(a.employeeNumber)) || (a.email && x.login === String(a.email).toLowerCase()));
+    if (u) out.push({ login: u.login, name: u.full_name, currency: a.currency, from: a.from ?? null, to: a.to ?? null, oracleUser: a.userName, source: 'ORACLE' });
+  }
+  return out;
 }
 export async function ownerDecide(db: Q, dedId: number, by: number, roles: string[], ok: boolean, note: string, ip?: string) {
   const d = (await db.query(`SELECT d.*, c.owner, i.status AS item_status, i.prepared_by FROM ar_deduction d JOIN ar_deduction_code c ON c.code=d.code JOIN ar_item i ON i.id=d.item_id WHERE d.id=$1 FOR UPDATE OF d`, [dedId])).rows[0];

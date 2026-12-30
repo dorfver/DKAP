@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, fmt, has, type Me } from '../api';
-import { RefreshButton, Select } from '../components/Ui';
+import { ConfirmAction, RefreshButton, Select } from '../components/Ui';
 
 type Run = { id: number; job: string; started_at: string; finished_at: string | null; status: string; rows_read: number; detail: Record<string, unknown>; error: string | null; started_by: string | null };
 type Status = { configured: boolean; connect: string; user: string; runs: Run[]; runsTotal: number; latest: { job: string; started_at: string; status: string; rows_read: number }[];
@@ -139,8 +139,8 @@ function CopyCard({ c, admin, reload }: { c: any; admin: boolean; reload: () => 
   const slow = c.runs.filter((r: any) => r.slow).length;
   return <div className={`card${slow ? ' warnbox' : ''}`} style={{ marginBottom: 12 }}>
     <div className="sec-title"><h3>Portal copy of Oracle data</h3>
-      {admin && <button className="btn sm ghost" onClick={async () => { if (!confirm('Load the whole copy again now (one OU at a time)? Use outside working hours on Production.')) return;
-        try { setMsg((await api<any>('/api/oracle/copy/full', {})).note); } catch (e) { setMsg((e as Error).message); } }}>Full load now</button>}</div>
+      {admin && <ConfirmAction className="btn sm ghost" label="Full load now" question="Load the whole copy again now (one OU at a time)? Use outside working hours on Production."
+        onConfirm={async () => { try { setMsg((await api<any>('/api/oracle/copy/full', {})).note); } catch (e) { setMsg((e as Error).message); } }} />}</div>
     {msg && <div className="msg info">{msg}</div>}
     <p className="hint small">Changes every {c.cfg.minutes} minutes; first full load and the {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][c.cfg.weeklyDay]} re-check at {c.cfg.nightHour}:00 IST.
       {c.running ? ' A run is going now.' : ''} Screens read the copy for: <b>{c.served.length ? c.served.map((g: string) => PART[g]).join(', ') : 'nothing yet (they read Oracle itself)'}</b>.</p>

@@ -67,6 +67,7 @@ describe('role grants need a second user', () => {
   });
 
   it('Add user takes the name from the employee master and needs OU access and a reference', async () => {
+    await pool.query(`UPDATE employee SET email='ravi.kumar@dorfketal.com' WHERE code='E9001'`);   // v48k (E1): user ID = employee master e-mail
     const bad = await post('/api/users', admin, { employeeCode: 'E9001', loginId: 'ravi.kumar@dorfketal.com', ouAccess: [], requestRef: 'HR mail 19-Nov' });
     expect(bad.statusCode).toBe(400);
     const notEmp = await post('/api/users', admin, { employeeCode: 'X0000', loginId: 'x@dorfketal.com', ouAccess: [722], requestRef: 'HR mail' });
@@ -76,8 +77,10 @@ describe('role grants need a second user', () => {
     expect(ok.statusCode).toBe(200);
     const u = (await pool.query(`SELECT full_name, ou_access, valid_until::text FROM app_user WHERE login_id='ravi.kumar@dorfketal.com'`)).rows[0];
     expect(u).toEqual({ full_name: 'Ravi Kumar', ou_access: [722, 102], valid_until: '2027-03-31' });
-    const twice = await post('/api/users', admin, { employeeCode: 'E9001', loginId: 'ravi2@dorfketal.com', ouAccess: [722], requestRef: 'again' });
+    const twice = await post('/api/users', admin, { employeeCode: 'E9001', loginId: 'ravi.kumar.test@dorfketal.com', ouAccess: [722], requestRef: 'again' });
     expect(twice.statusCode).toBe(409);
+    // v48k (E1): another user ID than the employee master e-mail only for a test login
+    expect((await post('/api/users', admin, { employeeCode: 'E9001', loginId: 'ravi2@dorfketal.com', ouAccess: [722], requestRef: 'again' })).json().error).toMatch(/employee master/);
     expect((await post('/api/users', fin1, { employeeCode: 'E9002', loginId: 's@dorfketal.com', ouAccess: [722], requestRef: 'x y' })).statusCode).toBe(403);
   });
 

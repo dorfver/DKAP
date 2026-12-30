@@ -1,7 +1,7 @@
 // Release 2 part 1: what the portal reads from Oracle and keeps as copies (TSD s.7).
 // All Oracle access is SELECT on the XXDK_AP_PORTAL_* views (Queries\DK_AP_Portal_Oracle_Views_v1.24.sql).
 import { ouName, ouNames } from '../lib/ou.js';
-import { pool, settingNum, tx } from '../db.js';
+import { pool, settingNum, tx, type Q } from '../db.js';
 import { audit } from './audit.js';
 import { oracle, type Row } from './oracle.js';
 import { applyProductAllowed, loadCvr } from './gl.js';
@@ -175,6 +175,69 @@ export async function refreshLov(): Promise<JobResult> {
       detail.location_addresses = addr.length;
     }
   } catch (e) { detail.location_addresses = `not read: ${(e as Error).message.slice(0, 120)}`; }
+  // v48k (views v1.46, review L1 - L7): BRS / AR lists from Oracle instead of typed ids. Each view is skipped until v1.46 is run.
+  const v146: Record<string, string> = {};
+  // V79 bank accounts: one entry per Oracle account (code = BANK_ACCOUNT_ID) with the units where it is used
+  try {
+    const ba = await ora.select(`SELECT bank_account_id, bank_account_name, bank_account_num, currency_code, bank_id, bank_branch_id, bank_name, bank_branch_name,
+                                        bank_acct_use_id, org_id, ap_use_flag, ar_use_flag FROM apps.xxdk_ap_portal_bank_acct_v`);
+    const byId = new Map<string, any>();
+    for (const r of ba) {
+      const k = String(r.bank_account_id); const x = byId.get(k) ?? { r, uses: [] as any[] };
+      x.uses.push({ orgId: Number(r.org_id), useId: Number(r.bank_acct_use_id), ap: r.ap_use_flag === 'Y', ar: r.ar_use_flag === 'Y' }); byId.set(k, x);
+    }
+    for (const [k, { r, uses }] of byId) add('ora_bank_account', k,
+      `${r.bank_name ?? ''} · ${r.bank_branch_name ?? ''} · ${String(r.bank_account_num ?? '').replace(/.(?=.{4})/g, 'X')} · ${r.currency_code ?? ''}`.replace(/^ · /, ''),
+      { bankAccountId: Number(k), accountName: r.bank_account_name ?? null, accountNum: String(r.bank_account_num ?? ''), currency: r.currency_code ?? null,
+        bankId: r.bank_id != null ? Number(r.bank_id) : null, bankBranchId: r.bank_branch_id != null ? Number(r.bank_branch_id) : null,
+        bankName: r.bank_name ?? null, branchName: r.bank_branch_name ?? null, uses, orgIds: uses.map((u: any) => u.orgId) });
+    v146.bank_accounts = String(byId.size);
+  } catch (e) { v146.bank_accounts = `views v1.46 not run: ${(e as Error).message.slice(0, 80)}`; }
+  // V80 receipt methods: code = org:account:method, parent = org:account (the picker of one account in one unit)
+  let methods: Record<string, any>[] = [];
+  try {
+    methods = await ora.select(`SELECT org_id, bank_account_id, bank_account_num, currency_code, receipt_method_id, method_name, primary_flag, receipts_12m
+                                  FROM apps.xxdk_ap_portal_ar_rcpt_method_v`);
+    for (const r of methods) add('ora_receipt_method', `${r.org_id}:${r.bank_account_id}:${r.receipt_method_id}`,
+      `${r.method_name}${r.primary_flag === 'Y' ? ' (primary)' : ''} · ${Number(r.receipts_12m ?? 0)} receipts in 12 months`,
+      { orgId: Number(r.org_id), bankAccountId: Number(r.bank_account_id), accountNum: String(r.bank_account_num ?? ''), currency: r.currency_code ?? null,
+        methodId: Number(r.receipt_method_id), name: String(r.method_name), primary: r.primary_flag === 'Y', receipts12m: Number(r.receipts_12m ?? 0) },
+      `${r.org_id}:${r.bank_account_id}`);
+    v146.receipt_methods = String(methods.length);
+  } catch (e) { v146.receipt_methods = `views v1.46 not run: ${(e as Error).message.slice(0, 80)}`; }
+  // V81 salespersons (code = name as on the Oracle invoice; the outstanding statement selects by it)
+  try {
+    const sr = await ora.select(`SELECT salesrep_id, org_id, salesrep_name, salesrep_number, status, TO_CHAR(end_date_active, 'YYYY-MM-DD') AS end_date_active,
+                                        salesrep_email, employee_number, employee_name, employee_email FROM apps.xxdk_ap_portal_salesrep_v
+                                  WHERE NVL(status, 'A') = 'A' AND (end_date_active IS NULL OR end_date_active > SYSDATE)`);
+    for (const r of sr) add('ora_salesrep', String(r.salesrep_name), `${r.salesrep_name}${r.employee_number ? ` (${r.employee_number})` : ''}`,
+      { salesrepId: Number(r.salesrep_id), number: r.salesrep_number ?? null, employeeNumber: r.employee_number != null ? String(r.employee_number) : null,
+        oracleEmail: r.employee_email ?? r.salesrep_email ?? null, orgIds: [Number(r.org_id)] });
+    // one name in several units: one entry, all its units
+    const merged = new Map<string, any>();
+    for (const x of sets.get('ora_salesrep') ?? []) { const m = merged.get(x.code); if (m) m.attrs.orgIds = [...new Set([...m.attrs.orgIds, ...(x.attrs.orgIds as number[])])]; else merged.set(x.code, x); }
+    if (merged.size) sets.set('ora_salesrep', [...merged.values()]);
+    v146.salespersons = String(merged.size);
+  } catch (e) { v146.salespersons = `views v1.46 not run: ${(e as Error).message.slice(0, 80)}`; }
+  // V82 Receivables approval limits (adjustments): code = Oracle user name : currency
+  try {
+    const lim = await ora.select(`SELECT user_name, user_email, employee_number, employee_name, document_type, currency_code, amount_from, amount_to,
+                                         CASE WHEN user_end_date IS NOT NULL AND user_end_date <= SYSDATE THEN 'Y' ELSE 'N' END AS user_ended
+                                    FROM apps.xxdk_ap_portal_ar_limit_v WHERE document_type = 'ADJ'`);   // ended users kept with a flag (EBS_TEST clone ends them all, V146 VA97)
+    for (const r of lim) add('ora_ar_limit', `${r.user_name}:${r.currency_code}`, `${r.employee_name ?? r.user_name} · ${r.currency_code} ${r.amount_from ?? 0} – ${r.amount_to ?? 'no limit'}`,
+      { userName: String(r.user_name), email: r.user_email ?? null, employeeNumber: r.employee_number != null ? String(r.employee_number) : null, name: r.employee_name ?? null,
+        currency: String(r.currency_code), from: r.amount_from != null ? Number(r.amount_from) : null, to: r.amount_to != null ? Number(r.amount_to) : null, ended: r.user_ended === 'Y' });
+    v146.ar_limits = String(lim.length);
+  } catch (e) { v146.ar_limits = `views v1.46 not run: ${(e as Error).message.slice(0, 80)}`; }
+  // V83 Receivables activities (active), parent = ORG_ID: deduction activities (ADJUST), misc receipts and BRS charges (MISCCASH)
+  try {
+    const act = await ora.select(`SELECT receivables_trx_id, org_id, name, type, account, code_combination_id FROM apps.xxdk_ap_portal_ar_trx_v
+                                    WHERE status = 'A' AND receivables_trx_id > 0 AND (end_date_active IS NULL OR end_date_active > SYSDATE) AND (inactive_date IS NULL OR inactive_date > SYSDATE)`);   // < 0 = Oracle's system activities (V146 VA98)
+    for (const r of act) add('ora_ar_activity', String(r.receivables_trx_id), `${r.name} · ${r.type}`,
+      { orgId: Number(r.org_id), name: String(r.name), type: String(r.type), account: r.account ?? null, ccid: r.code_combination_id != null ? Number(r.code_combination_id) : null }, String(r.org_id));
+    v146.ar_activities = String(act.length);
+  } catch (e) { v146.ar_activities = `views v1.46 not run: ${(e as Error).message.slice(0, 80)}`; }
+  detail.views_v146 = v146;
   const kept: string[] = [];
   for (const [set, rows] of sets) {
     const unique = [...new Map(rows.map(r => [r.code, r])).values()];
@@ -188,12 +251,14 @@ export async function refreshLov(): Promise<JobResult> {
     });
     detail[set] = unique.length;
   }
+  // v48k (review L2): the AR receipt method master is filled from Oracle (V80), never typed
+  if (methods.length) detail.ar_receipt_methods = await syncReceiptMethods(pool, methods);
   // Product list limited to the products in use (setting gl_product_allowed, Mitesh 24-Nov); others stay loaded, disabled
   await applyProductAllowed(pool);
   // a list Oracle returned nothing for keeps its previous values (never empty a list by accident)
   for (const set of Object.values(GL_SETS)) if (!sets.has(set)) kept.push(set);
   if (kept.length) detail.kept_previous_values = kept;
-  return { rowsRead: gl.length + lk.length + tds.length + cities.length + gst.length + sup.length, detail };
+  return { rowsRead: gl.length + lk.length + tds.length + cities.length + gst.length + sup.length + methods.length, detail };
 }
 const GL_SETS_VALUES = new Set(Object.values(GL_SETS));
 
@@ -444,3 +509,43 @@ export async function checkTds(vendorSiteId: number, inv: { section?: string | n
   return evaluateTds(rows, inv);
 }
 
+
+
+/** v48k (review L2, views v1.46 V80): one row per bank account (as in Masters > Bank accounts (BRS)) and unit in the AR receipt
+ *  method master, taken from Oracle: the method the AR Head picked if Oracle still has it, else the primary method, else the one
+ *  with most receipts in 12 months. Rows whose account / unit has no method in Oracle any more are ended. Returns what changed. */
+export async function syncReceiptMethods(db: Q, methods: Record<string, any>[]): Promise<Record<string, number>> {
+  const by = new Map<string, Record<string, any>[]>();
+  for (const m of methods) { const k = `${String(m.bank_account_num)}|${Number(m.org_id)}`; by.set(k, [...(by.get(k) ?? []), m]); }
+  const brs = new Set((await db.query(`SELECT account_num FROM brs_account`)).rows.map(r => String(r.account_num)));
+  const out = { added: 0, changed: 0, ended: 0, kept: 0 };
+  return tx(async c => {
+    const cur = (await c.query(`SELECT id, account_num, org_id, receipt_method_id, source FROM ar_receipt_method WHERE status='ACTIVE'`)).rows;
+    const seen = new Set<string>();
+    for (const r of cur) {
+      const k = `${r.account_num}|${Number(r.org_id)}`; seen.add(k);
+      const list = by.get(k) ?? [];
+      if (!list.length) { await c.query(`UPDATE ar_receipt_method SET status='ENDED', note=COALESCE(note,'') || ' [ended: no method in Oracle]', updated_at=now() WHERE id=$1`, [r.id]); out.ended++; continue; }
+      if (list.some(m => Number(m.receipt_method_id) === Number(r.receipt_method_id))) {
+        const m = list.find(x => Number(x.receipt_method_id) === Number(r.receipt_method_id))!;
+        await c.query(`UPDATE ar_receipt_method SET method_name=$2, bank_account_id=$3, currency=$4, oracle_checked_at=now() WHERE id=$1`, [r.id, m.method_name, Number(m.bank_account_id), m.currency_code ?? null]);
+        out.kept++; continue;
+      }
+      const best = pick(list);
+      await c.query(`UPDATE ar_receipt_method SET receipt_method_id=$2, method_name=$3, bank_account_id=$4, currency=$5, source='ORACLE', oracle_checked_at=now(), updated_at=now() WHERE id=$1`,
+        [r.id, Number(best.receipt_method_id), best.method_name, Number(best.bank_account_id), best.currency_code ?? null]);
+      out.changed++;
+    }
+    for (const [k, list] of by) {
+      if (seen.has(k)) continue;
+      const [acct, org] = k.split('|');
+      if (!brs.has(acct)) continue;   // only accounts the portal reads statements for
+      const best = pick(list);
+      await c.query(`INSERT INTO ar_receipt_method(account_num, org_id, receipt_method_id, method_name, bank_account_id, currency, source, oracle_checked_at, note)
+                     VALUES ($1,$2,$3,$4,$5,$6,'ORACLE',now(),'From Oracle (views v1.46 V80)')`, [acct, Number(org), Number(best.receipt_method_id), best.method_name, Number(best.bank_account_id), best.currency_code ?? null]);
+      out.added++;
+    }
+    return out;
+  });
+}
+const pick = (list: Record<string, any>[]) => [...list].sort((a, b) => (b.primary_flag === 'Y' ? 1 : 0) - (a.primary_flag === 'Y' ? 1 : 0) || Number(b.receipts_12m ?? 0) - Number(a.receipts_12m ?? 0))[0];

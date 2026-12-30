@@ -39,14 +39,26 @@ export default async function brsRoutes(app: FastifyInstance) {
              (SELECT closing FROM brs_statement s WHERE s.account_id=a.id ORDER BY statement_date DESC LIMIT 1) AS last_closing,
              (SELECT count(*) FROM brs_queue q WHERE q.account_id=a.id AND q.status='OPEN') AS open_items
         FROM brs_account a ORDER BY a.phase, a.bank_name, a.account_num`)).rows.map(r => ({ ...r, id: Number(r.id), last_closing: num(r.last_closing), open_items: Number(r.open_items) })));
-  const acctBody = z.object({ bankAccountId: z.coerce.number().int().nullish(), bankBranchId: z.coerce.number().int().nullish(), bankName: z.string().trim().min(2).max(120), branchName: z.string().trim().max(120).nullish(),
-    accountNum: z.string().trim().min(4).max(40), fileAccount: z.string().trim().max(60).nullish(), currency: z.string().trim().length(3).default('INR'), orgId: z.coerce.number().int().nullish(),
+  const acctBody = z.object({ bankAccountId: z.coerce.number().int().nullish(), bankBranchId: z.coerce.number().int().nullish(), bankName: z.string().trim().max(120).nullish(), branchName: z.string().trim().max(120).nullish(),
+    accountNum: z.string().trim().max(40).nullish(), fileAccount: z.string().trim().max(60).nullish(), currency: z.string().trim().length(3).default('INR'), orgId: z.coerce.number().int().nullish(),
     format: z.enum(['BAI2', 'MT940', 'ICICI_CSV', 'TABLE', 'TYPED']), bankCode: z.string().trim().toUpperCase().max(20), channel: z.enum(['H2H', 'EMAIL', 'UPLOAD']), phase: z.coerce.number().int().min(1).max(9),
     loadToOracle: z.boolean().default(false), autoPost: z.boolean().default(true), debitCode: z.string().trim().max(30).nullish(), creditCode: z.string().trim().max(30).nullish(),
     fileDueTime: z.string().regex(/^\d{2}:\d{2}$/).default('10:00'), active: z.boolean().default(true), note: z.string().trim().max(300).nullish() });
   app.post('/api/brs/accounts', { preHandler: requireUser('AP_ADMIN') }, async (req, reply) => {
     const b = acctBody.safeParse(req.body); if (!b.success) return reply.code(400).send({ error: b.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') });
     const d = b.data; const id = num((req.body as any)?.id);
+    // v48k (review L1): bank, branch, account number, currency and Oracle ids come from Oracle's bank account (views v1.46 V79);
+    // only the file format, channel, phase, due time, codes and the unit (among the account's Oracle units) are portal settings
+    const loaded = (await pool.query(`SELECT 1 FROM lov_value WHERE set_code='ora_bank_account' LIMIT 1`)).rowCount;
+    if (loaded) {
+      if (!d.bankAccountId) return reply.code(400).send({ error: 'Pick the Oracle bank account' });
+      const a = (await pool.query(`SELECT attrs FROM lov_value WHERE set_code='ora_bank_account' AND code=$1 AND enabled`, [String(d.bankAccountId)])).rows[0]?.attrs;
+      if (!a) return reply.code(400).send({ error: `Oracle bank account ${d.bankAccountId} is not an active account in the 5 India units` });
+      const orgs: number[] = a.orgIds ?? [];
+      if (d.orgId && orgs.length && !orgs.includes(d.orgId)) return reply.code(400).send({ error: `The account is not used in that unit in Oracle (units: ${orgs.join(', ')})` });
+      Object.assign(d, { bankName: a.bankName ?? d.bankName, branchName: a.branchName ?? null, accountNum: a.accountNum, currency: a.currency ?? d.currency,
+        bankBranchId: a.bankBranchId ?? null, orgId: d.orgId ?? (orgs.length === 1 ? orgs[0] : null) });
+    } else if (!d.bankName || !d.accountNum || d.accountNum.length < 4) return reply.code(400).send({ error: 'Bank and account number are needed (the Oracle bank account list is not loaded yet: views v1.46)' });
     const vals = [d.bankAccountId ?? null, d.bankBranchId ?? null, d.bankName, d.branchName ?? null, d.accountNum, d.fileAccount ?? null, d.currency, d.orgId ?? null, d.format, d.bankCode, d.channel, d.phase,
       d.loadToOracle, d.autoPost, d.debitCode ?? null, d.creditCode ?? null, d.fileDueTime, d.active, d.note ?? null];
     const old = id ? (await pool.query(`SELECT * FROM brs_account WHERE id=$1`, [id])).rows[0] : null;
@@ -67,6 +79,13 @@ export default async function brsRoutes(app: FastifyInstance) {
   });
 
   // ------------------------------------------------------------------ owners (5.36): AP Admin, maker-checker
+  // v48k (review E3): owners are picked from portal users with the EXIM Team, AP Finance or AP Manager role, shown with employee code and unit
+  // (the page used /api/dk-people, which an AP Admin may not read - the list stayed empty)
+  app.get('/api/brs/owner-candidates', { preHandler: requireUser('AP_ADMIN', ...VIEW) }, async () => (await pool.query(
+    `SELECT u.id, u.full_name, u.employee_code, e.unit, string_agg(DISTINCT g.role_code, ', ') AS roles
+       FROM app_user u JOIN role_grant g ON g.app_user_id=u.id AND g.status='ACTIVE' AND g.role_code IN ('EXIM_TEAM','AP_FINANCE','AP_MANAGER')
+       LEFT JOIN employee e ON e.code=u.employee_code WHERE u.status IN ('ACTIVE','INVITED') GROUP BY u.id, e.unit ORDER BY u.full_name`)).rows
+    .map(r => ({ id: Number(r.id), name: r.full_name, label: `${r.full_name}${r.employee_code ? ` (${r.employee_code}${r.unit ? ` · ${r.unit}` : ''})` : ''} – ${String(r.roles).replace(/_/g, ' ').toLowerCase()}` })));
   app.get('/api/brs/owners', { preHandler: requireUser(...VIEW, 'AP_ADMIN') }, async () => ({
     types: Object.entries(ITEM_TYPES).map(([code, label]) => ({ code, label })),
     rows: (await pool.query(`SELECT o.*, u1.full_name AS owner1, u2.full_name AS owner2, a.account_num, a.bank_name, rq.full_name AS requested_by_name FROM brs_owner o LEFT JOIN app_user u1 ON u1.id=o.owner1_id LEFT JOIN app_user u2 ON u2.id=o.owner2_id

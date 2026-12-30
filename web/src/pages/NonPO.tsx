@@ -102,8 +102,8 @@ export function LdForm({ fixed, onDone }: { fixed?: { caseId: number; key: strin
       {!isLd && (gstKnown
         ? <Field label="GST" hint="As the original invoice; reverses that GST credit"><input readOnly className="ro" value={o.gstType === 'NONE' ? 'No GST on the original invoice' : `${o.gstType} ${o.gstRate}%`} /></Field>
         : <Field label="GST" req hint={d.mode === 'AGAINST' && o?.note ? o.note : 'Standalone: pick the GST type and rate'}><div className="row" style={{ margin: 0, justifyContent: 'flex-start' }}>
-            <select value={d.gstType} onChange={e => setD({ ...d, gstType: e.target.value })}><option value="">—</option><option>CGST+SGST</option><option>IGST</option><option value="NONE">No GST</option></select>
-            {d.gstType && d.gstType !== 'NONE' && <select value={d.gstRate} onChange={e => setD({ ...d, gstRate: e.target.value })}><option value="">%</option>{[5, 12, 18, 28].map(x => <option key={x} value={x}>{x}%</option>)}</select>}</div></Field>)}
+            <Select value={String(d.gstType ?? '')} placeholder="—" options={[{ value: `CGST+SGST`, label: `CGST+SGST` }, { value: `IGST`, label: `IGST` }, { value: 'NONE', label: `No GST` }]} onChange={v => setD({ ...d, gstType: v })} />
+            {d.gstType && d.gstType !== 'NONE' && <Select value={String(d.gstRate ?? '')} placeholder="%" options={[...[5, 12, 18, 28].map((x) => ({ value: String(x), label: `${x}%` }))]} onChange={v => setD({ ...d, gstRate: v })} />}</div></Field>)}
       {d.mode === 'STANDALONE' && <Field label="PO number" hint="Optional"><input value={d.poNumber} onChange={e => setD({ ...d, poNumber: e.target.value })} /></Field>}
       {isLd && <Field label="LD account"><input readOnly className="ro mono" value={loc?.account ?? 'pick the location'} /></Field>}
       {acctMode === 'ORIGINAL' && <Field full label="Account (from the original invoice)" req hint={origAccts.length > 1 ? 'Only the original invoice\'s accounts; split the amount over them if needed' : 'The original invoice\'s account'}>
@@ -492,7 +492,7 @@ export function DocsCard({ v, url, onAdded, required }: { v: any; url: string; o
     {required && required.length > 0 && <div style={{ marginTop: 8 }}><b className="small">Checklist for this account (D35)</b>
       {required.map((r: any) => { const ok = r.attached ?? have.includes(r.document);
         return <div key={r.document} className="prow small" style={{ gap: 8, margin: '3px 0' }}>{ok ? '✓' : r.level === 'M' ? '✗' : '•'} {r.document} <span className="hint">({r.level === 'M' ? 'mandatory' : 'warning only'} – Masters › Document checklist)</span>
-          {!ok && url.startsWith('/api/invoices/') && <button className="btn sm ghost" onClick={() => api(url.replace(/\/docs$/, '/docs/in-file'), { docName: r.document }).then(onAdded).catch(e => alert(e.message))}>It is in the invoice file</button>}</div>; })}</div>}
+          {!ok && url.startsWith('/api/invoices/') && <button className="btn sm ghost" onClick={() => api(url.replace(/\/docs$/, '/docs/in-file'), { docName: r.document }).then(onAdded).catch(e => setErr(e.message))}>It is in the invoice file</button>}</div>; })}</div>}
     <div className="prow" style={{ marginTop: 10, gap: 8, alignItems: 'end' }}>
       <div style={{ minWidth: 200 }}><Field label="Document name">{required?.length ? <Select value={name} onChange={setName} options={[...required.map((r: any) => r.document), 'Other']} /> : <input value={name} onChange={e => setName(e.target.value)} />}</Field></div>
       <div style={{ flex: 1 }}><Field label="Note"><input value={note} onChange={e => setNote(e.target.value)} /></Field></div>
@@ -616,7 +616,7 @@ function LineTds({ v }: { v: any }) {
     {!open ? <button className="btn sm ghost" onClick={() => setOpen(true)}>Two TDS sections on this invoice?</button> : <>
       <div className="small"><b>TDS per line</b> – with two sections the bill goes to Oracle as two invoices (-A / -B), each on the site with that section.</div>
       {(v.lines ?? []).map((l: any) => <div key={l.lineNo} className="prow small" style={{ gap: 8 }}>Line {l.lineNo} {String(l.description ?? '').slice(0, 50)}
-        <select value={vals[l.lineNo] ?? ''} onChange={e => setVals({ ...vals, [l.lineNo]: e.target.value })}><option value="">—</option>{secs.map(x => <option key={x}>{x}</option>)}</select></div>)}
+        <Select value={String(vals[l.lineNo] ?? '')} placeholder="—" options={[...secs.map((x) => ({ value: String(x), label: String(x) }))]} onChange={v => setVals({ ...vals, [l.lineNo]: v })} /></div>)}
       <button className="btn sm" onClick={save}>Save TDS per line</button>{msg && <span className="small"> {msg}</span>}</>}
   </div>;
 }

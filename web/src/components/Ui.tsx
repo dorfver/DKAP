@@ -1,5 +1,6 @@
 // Small building blocks shared by the vendor onboarding screens (as in the agreed prototype).
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Combo } from './Lov';
 
 export type Check = { area: string; check: string; result: 'PASS' | 'WARN' | 'FAIL'; message: string; owner: string; recheckedAt?: string; recheckedBy?: string | null };
@@ -107,4 +108,60 @@ export function RefreshButton({ onRefresh, label = 'Refresh', className = 'btn g
   return <span className="refreshbtn"><button className={className} disabled={busy} onClick={go} aria-busy={busy}>{busy ? <><span className="spin" aria-hidden /> Refreshing…</> : label}</button>
     {err ? <span className="small" style={{ color: 'var(--fail)' }}>{err}</span>
       : at && !busy && <span className="small hint flash-ok">Updated {at.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>}</span>;
+}
+
+// ------------------------------------------------------------------ v48k (review P1 / P2): no browser boxes
+/** A button that asks for a reason ON THE PAGE (under the button), never in a browser box (standing rule 20-Nov, review P1).
+ *  The reason is required (at least `min` characters); Confirm sends it, Cancel closes the box. */
+export function ReasonAction({ label, ask, onConfirm, className = 'btn ghost', min = 5, confirmLabel = 'Confirm', disabled, placeholder, type = 'text', second }: {
+  label: React.ReactNode; ask: string; onConfirm: (reason: string, second?: string) => Promise<unknown> | unknown; className?: string; min?: number;
+  confirmLabel?: string; disabled?: boolean; placeholder?: string; type?: 'text' | 'date';
+  /** a second required field in the same box (e.g. new GL date + reason) */
+  second?: { ask: string; min?: number };
+}) {
+  const [open, setOpen] = useState(false); const [v, setV] = useState(''); const [v2, setV2] = useState(''); const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
+  const ok = (type === 'date' ? /^\d{4}-\d{2}-\d{2}$/.test(v) : v.trim().length >= min) && (!second || v2.trim().length >= (second.min ?? 5));
+  const go = async () => { if (!ok || busy) return; setBusy(true); setErr('');
+    try { await onConfirm(v.trim(), second ? v2.trim() : undefined); setOpen(false); setV(''); setV2(''); } catch (e: any) { setErr(e?.message ?? String(e)); } finally { setBusy(false); } };
+  if (!open) return <button className={className} disabled={disabled} onClick={e => { e.stopPropagation(); setOpen(true); }}>{label}</button>;
+  return <span className="reasonbox" onClick={e => e.stopPropagation()} role="group" aria-label={typeof label === 'string' ? label : ask}>
+    <label className="small">{ask}{type === 'date' ? '' : ` (at least ${min} characters, logged)`}</label>
+    <input autoFocus type={type} value={v} placeholder={placeholder} onChange={e => setV(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !second) go(); if (e.key === 'Escape') setOpen(false); }} />
+    {second && <><label className="small">{second.ask} (logged)</label><input value={v2} onChange={e => setV2(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') go(); if (e.key === 'Escape') setOpen(false); }} /></>}
+    <span className="prow" style={{ gap: 6 }}><button className="btn primary sm" disabled={!ok || busy} onClick={go}>{busy ? 'Sending…' : confirmLabel}</button>
+      <button className="btn ghost sm" onClick={() => { setOpen(false); setV(''); setV2(''); setErr(''); }}>Cancel</button></span>
+    {err && <span className="msg bad">{err}</span>}</span>;
+}
+
+/** A button whose action needs a second click on the page ("Sure? Yes / No"), never a browser confirm box (review P2). */
+export function ConfirmAction({ label, question, onConfirm, className = 'btn ghost', yesLabel = 'Yes', disabled }: {
+  label: React.ReactNode; question: string; onConfirm: () => Promise<unknown> | unknown; className?: string; yesLabel?: string; disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false); const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
+  if (!open) return <button className={className} disabled={disabled} onClick={e => { e.stopPropagation(); setOpen(true); }}>{label}</button>;
+  return <span className="confirmbar" onClick={e => e.stopPropagation()} role="group" aria-label={question}><span className="small">{question}</span>
+    <button className="btn primary sm" disabled={busy} onClick={async () => { setBusy(true); setErr(''); try { await onConfirm(); setOpen(false); } catch (e: any) { setErr(e?.message ?? String(e)); } finally { setBusy(false); } }}>{yesLabel}</button>
+    <button className="btn ghost sm" onClick={() => { setOpen(false); setErr(''); }}>No</button>{err && <span className="msg bad">{err}</span>}</span>;
+}
+
+/** A form or detail screen shown IN the page (prototype style, Mitesh 20-Nov): it replaces the page content until ← Back.
+ *  Same as Users' Modal (kept under that name for the older pages). */
+export function InPage({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const host = document.getElementById('main');
+  useEffect(() => {
+    host?.classList.add('paneled'); window.scrollTo(0, 0);
+    return () => { setTimeout(() => { if (host && !host.querySelector(':scope > .inpage')) host.classList.remove('paneled'); }); };
+  }, [host]);
+  const body = <section className="inpage" aria-label={title}>
+    <div className="crumb"><button className="btn ghost sm" onClick={onClose}>← Back</button></div>
+    <h1>{title}</h1><div className="card">{children}</div></section>;
+  return host ? createPortal(body, host) : body;
+}
+
+/** v48k (review U3): an upload button of normal size (the file box itself is hidden), as on the older pages. */
+export function FileButton({ label, accept, onFile, className = 'btn', disabled, multiple }: { label: React.ReactNode; accept?: string; onFile: (f: File) => unknown; className?: string; disabled?: boolean; multiple?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  return <label className={`${className}${disabled || busy ? ' disabled' : ''}`} aria-disabled={disabled || busy}>{busy ? 'Working…' : label}
+    <input type="file" hidden accept={accept} multiple={multiple} disabled={disabled || busy} onChange={async e => { const fs = [...(e.target.files ?? [])]; e.target.value = '';
+      if (!fs.length) return; setBusy(true); try { for (const f of fs) await onFile(f); } finally { setBusy(false); } }} /></label>;
 }

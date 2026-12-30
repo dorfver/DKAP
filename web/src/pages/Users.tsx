@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { api, fmt, has, type Me } from '../api';
 import { Lov, type LovItem } from '../components/Lov';
 import { History } from '../components/History';
-import { Field } from '../components/Ui';
+import { ConfirmAction, Field } from '../components/Ui';
 import { DraftList, useDrafts } from '../components/Drafts';
 
 // v48j1 (5.99zzzx): EXP_ADMIN, TRAVEL_DESK, EMPLOYEE (roles of v48h) were missing from Change access
@@ -70,8 +70,8 @@ export function Users({ me }: { me: Me }) {
       { key: 'ou', label: 'OU access', hidden: true, value: u => u.ou_access.map(o => ouName(o)).join(', ') },
       { key: 'valid_until', label: 'Valid until', date: true },
       { key: 'roles', label: 'Roles', hidden: true, value: u => u.roles.map(r => `${roleName(r.role)} ${r.status}`).join(' '), render: u => <>{u.roles.map(r => <span key={r.id} className={`tag ${r.status}`} title={r.status}>{roleName(r.role)} · {r.orgId ? ouShort(r.orgId) : 'all OUs'}{r.status === 'PENDING' ? ' (pending)' : ''}
-          {r.status === 'ACTIVE' && <button className="btn ghost sm" style={{ border: 0, padding: '0 0 0 4px' }} title="Remove role"
-            onClick={() => confirm(`Remove ${roleName(r.role)} from ${u.full_name}?`) && act(() => api(`/api/role-grants/${r.id}/revoke`, {}), r.status === 'PENDING' ? 'Role request withdrawn' : 'Removal sent to a second Admin; the role stays until approved')}>×</button>}</span>)}</>, width: 220 },
+          {r.status === 'ACTIVE' && <ConfirmAction className="btn ghost sm" label="×" question={`Remove ${roleName(r.role)} from ${u.full_name}?`} yesLabel="Remove"
+            onConfirm={() => act(() => api(`/api/role-grants/${r.id}/revoke`, {}), r.status === 'PENDING' ? 'Role request withdrawn' : 'Removal sent to a second Admin; the role stays until approved')} />}</span>)}</>, width: 220 },
       { key: 'last_login_at', label: 'Last sign-in', date: true, render: u => <span className="small">{fmt(u.last_login_at)}</span> },
       { key: 'created_at', label: 'Added', date: true, render: u => <span className="small">{fmt(u.created_at)}<div>{u.created_by_name ?? 'install'}</div></span> },
       ...(tab === 'DK' ? [{ key: 'request_ref', label: 'Request reference' }] as Col<U>[] : []),
@@ -139,36 +139,43 @@ function RoleMatrix({ ous, roles, held, add, remove, onChange, view }: { ous: nu
 function NewUser({ onClose, onSave, err }: { onClose: () => void; onSave: (b: any) => void; err?: string | null }) {
   const [emp, setEmp] = useState<LovItem | null>(null);
   const [b, setB] = useState({ loginId: '', mobile: '', ouAccess: [] as number[], validUntil: '', requestRef: '' });
-  const [add, setAdd] = useState<{ role: string; orgId: number }[]>([]);
+  const [add, setAdd] = useState<{ role: string; orgId: number }[]>([]); const [test, setTest] = useState(false);
   const dr = useDrafts<{ emp: LovItem | null; b: typeof b; add: typeof add }>('new_user');
   const staffRoles = ROLES.filter(r => r[0] !== 'SUPPLIER');
   // why Create is greyed out (Mitesh 24-Nov: the button stayed disabled with no reason shown)
-  const why = !emp ? 'pick the employee' : !/@dorfketal\.com$/i.test(b.loginId) ? 'the user ID must be a @dorfketal.com address (for testing e.g. sharda.test@dorfketal.com – mail goes to the test mailbox)'
+  // v48k (review E1): the user ID and mobile come from the employee master; typing only for a test login (…test@dorfketal.com)
+  const empMail = String(emp?.attrs.email ?? ''); const dkMail = /@dorfketal\.com$/i.test(empMail);
+  const why = !emp ? 'pick the employee' : test ? (!/test\d*@dorfketal\.com$/i.test(b.loginId) ? 'a test login ends with test@dorfketal.com (e.g. sharda.test@dorfketal.com – mail goes to the test mailbox)' : '')
+      || (!b.ouAccess.length ? 'pick at least one OU' : b.requestRef.trim().length < 3 ? 'give the request reference' : '')
+    : !dkMail ? `the employee master has no Dorf Ketal e-mail for this employee (${empMail || 'empty'}) – Master Data updates the employee master first`
     : !b.ouAccess.length ? 'pick at least one OU' : b.requestRef.trim().length < 3 ? 'give the request reference' : '';
   const ok = !why;
   const roles = Object.entries(add.filter(a => b.ouAccess.includes(a.orgId)).reduce((m, a) => ({ ...m, [a.role]: [...(m[a.role] ?? []), a.orgId] }), {} as Record<string, number[]>))
     .map(([role, orgIds]) => ({ role, orgIds }));
   return <Modal title="Add user (Dorf Ketal staff)" onClose={onClose}>
     <div className="form4">
-      <div className="span2"><Field label="Employee" req><Lov set="employee" value={emp?.code ?? null} onPick={(_c, i) => setEmp(i)} placeholder="Type the employee code or name" /></Field></div>
+      <div className="span2"><Field label="Employee" req><Lov set="employee" value={emp?.code ?? null} placeholder="Type the employee code or name"
+        onPick={(_c, i) => { setEmp(i); setTest(false); setB({ ...b, loginId: /@dorfketal\.com$/i.test(String(i?.attrs.email ?? '')) ? String(i?.attrs.email) : '', mobile: String(i?.attrs.mobile ?? '') }); }} /></Field></div>
       <Field label="Full name"><input className="ro" disabled value={emp?.meaning ?? ''} /></Field>
       <Field label="Unit"><input className="ro" disabled value={emp?.attrs.unit ?? ''} /></Field>
       <Field label="Department"><input className="ro" disabled value={emp?.attrs.department ?? ''} /></Field>
       <Field label="Location"><input className="ro" disabled value={emp?.attrs.location ?? ''} /></Field>
-      <Field label="User ID (DK e-mail)" req><input value={b.loginId} onChange={e => setB({ ...b, loginId: e.target.value.trim() })} placeholder="name.surname@dorfketal.com" /></Field>
-      <Field label="Mobile"><input value={b.mobile} onChange={e => setB({ ...b, mobile: e.target.value })} placeholder="Optional" /></Field>
+      <Field label="User ID (e-mail, employee master)" req hint={<label className="chk small" style={{ minHeight: 0, margin: 0 }}><input type="checkbox" checked={test} onChange={e => { setTest(e.target.checked); setB({ ...b, loginId: e.target.checked ? '' : (dkMail ? empMail : '') }); }} /> Test login (…test@dorfketal.com)</label>}>
+        {test ? <input value={b.loginId} onChange={e => setB({ ...b, loginId: e.target.value.trim() })} placeholder="name.test@dorfketal.com" />
+          : <input className="ro" readOnly value={b.loginId} placeholder="From the employee master" />}</Field>
+      <Field label="Mobile (employee master)"><input className="ro" readOnly value={b.mobile} placeholder="Not in the employee master" /></Field>
       <div className="span4"><Field label="OU access (operating units this user may work in)" req><OuPick value={b.ouAccess} onChange={ouAccess => setB({ ...b, ouAccess })} /></Field></div>
       <Field label="Valid until"><input type="date" value={b.validUntil} onChange={e => setB({ ...b, validUntil: e.target.value })} /></Field>
       <div className="span2"><Field label="Request reference" req><input value={b.requestRef} onChange={e => setB({ ...b, requestRef: e.target.value })} placeholder="Who asked, e-mail or ticket no." /></Field></div>
     </div>
     <h3 style={{ marginTop: 16 }}>Roles</h3>
     <RoleMatrix ous={OUS.map(o => o[0] as number).filter(o => b.ouAccess.includes(o))} roles={staffRoles} held={[]} add={add} remove={[]} onChange={a => setAdd(a)} />
-    <p className="small">Name, unit, department and location come from the employee master. The person gets an e-mail with a single-use link (24 hours) to set their password. Admin cannot be held together with Approver or Master Data. Supplier users are created by supplier onboarding.</p>
+    <p className="small">Name, unit, department, location, user ID (e-mail) and mobile come from the employee master. The person gets an e-mail with a single-use link (24 hours) to set their password. Admin cannot be held together with Approver or Master Data. Supplier users are created by supplier onboarding.</p>
     {why && <div className="small" style={{ color: 'var(--warn)' }}>To create: {why}.</div>}
     {err && <div className="msg err" role="alert">{err}</div>}
     <div className="row"><button className="btn ghost" onClick={onClose}>Cancel</button>
       <button className="btn ghost" onClick={() => dr.save(`${emp?.meaning ?? 'No employee yet'}${b.loginId ? ` · ${b.loginId}` : ''}`, { emp, b, add })}>Save</button>
-      <button className="btn" disabled={!ok} onClick={async () => { await dr.done(); onSave({ ...b, employeeCode: emp!.code, mobile: b.mobile || undefined, validUntil: b.validUntil || undefined, roles }); }}>Create</button></div>
+      <button className="btn" disabled={!ok} onClick={async () => { await dr.done(); onSave({ ...b, loginId: test ? b.loginId : '', employeeCode: emp!.code, mobile: b.mobile || undefined, validUntil: b.validUntil || undefined, roles }); }}>Create</button></div>
     {dr.note && <div className="small">{dr.note}</div>}
     <DraftList d={dr} what="user" onOpen={x => { setEmp(x.emp); setB(x.b); setAdd(x.add); }} />
   </Modal>;

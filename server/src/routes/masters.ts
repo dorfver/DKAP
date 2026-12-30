@@ -56,7 +56,7 @@ export const MASTERS: Record<string, Master> = {
     lov: { unit: 'unit', location: 'emp_location', department: 'department', business_line: 'emp_business_line',
            seg_company: 'gl_company', seg_product: 'gl_product', seg_client: 'gl_client', seg_cost_centre: 'gl_cost_centre',
            seg_location: 'gl_location', seg_intercompany: 'gl_intercompany', seg_future1: 'gl_future1', seg_future2: 'gl_future2',
-           reporting_manager: 'employee_name', reporting_manager_code: 'employee_code' },
+           reporting_manager: 'employee_name', reporting_manager_code: 'employee_code', grade_code: 'exp_grade' },
     validate: async (c, v) => {
       if (v.reporting_manager_code && v.reporting_manager_code === v.code) return 'An employee cannot be their own reporting manager';
       // v48a point 12 (Decision Log 4.05 / 4.06): the cost centre must belong to the department (Department ↔ cost centre master,
@@ -404,8 +404,16 @@ export const MASTERS: Record<string, Master> = {
   ar_receipt_method: {
     table: 'ar_receipt_method', key: 'id', keyIsNumber: true, label: 'AR receipt methods (bank account + unit)', editRoles: ['AR_HEAD', 'AR_APPROVER'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'account_num, org_id',
     search: ['account_num', 'method_name', 'note'],
-    schema: z.object({ account_num: z.string().trim().min(4).max(40), org_id: z.coerce.number().int(), receipt_method_id: z.coerce.number().int().positive(), method_name: opt(z.string().max(120)), note: opt(z.string().max(200)) }),
+    schema: z.object({ account_num: z.string().trim().min(4).max(40), org_id: z.coerce.number().int(), receipt_method_id: z.coerce.number().int().positive(), note: opt(z.string().max(200)) }),
+    // v48k (review L2): rows come from Oracle (views v1.46 V80, nightly); a change only picks another Oracle method of the same account and unit
+    lov: { account_num: 'brs_account_num', org_id: 'ou', receipt_method_id: (v: any) => ({ set: 'ora_receipt_method_id', parent: `${v.org_id}:${v.account_num}` }) },
     validate: async (c, v) => (await c.query(`SELECT 1 FROM brs_account WHERE account_num=$1`, [v.account_num])).rowCount ? null : 'The account is not in Masters › Bank accounts (BRS)',
+    fill: async (c, v) => {
+      const m = (await c.query(`SELECT attrs FROM lov_value l JOIN brs_account b ON b.bank_account_id = (l.attrs->>'bankAccountId')::bigint
+                                 WHERE l.set_code='ora_receipt_method' AND b.account_num=$1 AND (l.attrs->>'orgId')::int=$2 AND (l.attrs->>'methodId')::bigint=$3 LIMIT 1`,
+        [v.account_num, Number(v.org_id), Number(v.receipt_method_id)])).rows[0]?.attrs;
+      return { method_name: m?.name ?? null, bank_account_id: m?.bankAccountId ?? null, currency: m?.currency ?? null, source: 'PORTAL' };
+    },
     end: async (c, k) => { await c.query(`UPDATE ar_receipt_method SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   ar_deduction_code: {
@@ -419,7 +427,10 @@ export const MASTERS: Record<string, Master> = {
   ar_activity_map: {
     table: 'ar_activity_map', key: 'id', keyIsNumber: true, label: 'AR deduction activities (per unit)', editRoles: ['AR_HEAD', 'AR_APPROVER'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'code, org_id, fy',
     search: ['code', 'activity_name', 'fy', 'note'],
-    schema: z.object({ code: z.string().trim().toUpperCase().max(20), org_id: z.coerce.number().int(), fy: opt(z.string().regex(/^\d{4}-\d{2}$/)), receivables_trx_id: z.coerce.number().int().positive(), activity_name: opt(z.string().max(120)), note: opt(z.string().max(200)) }),
+    schema: z.object({ code: z.string().trim().toUpperCase().max(20), org_id: z.coerce.number().int(), fy: opt(z.string().regex(/^\d{4}-\d{2}$/)), receivables_trx_id: z.coerce.number().int().positive(), note: opt(z.string().max(200)) }),
+    // v48k (review L3): the activity is picked from Oracle's Receivables activities of the unit (views v1.46 V83); its name is filled
+    lov: { code: 'ar_reason_code', org_id: 'ou', receivables_trx_id: (v: any) => ({ set: 'ora_ar_activity', parent: v.org_id != null ? String(v.org_id) : undefined }) },
+    fill: async (c, v) => ({ activity_name: (await c.query(`SELECT attrs->>'name' AS n FROM lov_value WHERE set_code='ora_ar_activity' AND code=$1`, [String(v.receivables_trx_id)])).rows[0]?.n ?? null }),
     validate: async (c, v) => {
       const code = (await c.query(`SELECT by_year FROM ar_deduction_code WHERE code=$1 AND status='ACTIVE'`, [v.code])).rows[0];
       if (!code) return 'Unknown reason code';
@@ -448,6 +459,7 @@ export const MASTERS: Record<string, Master> = {
     table: 'exp_city', key: 'id', keyIsNumber: true, label: 'Expense class A cities', editRoles: ['EXP_ADMIN', 'AP_FINANCE'], approveRoles: ['EXP_ADMIN', 'AP_FINANCE'], order: 'city',
     search: ['city', 'group_name', 'note'],
     schema: z.object({ city: z.string().trim().min(2).max(80), class: z.enum(['A', 'B']).default('A'), group_name: opt(z.string().max(80)), note: opt(z.string().max(200)) }),
+    lov: { city: 'city_name' },   // v48k (review L10): Oracle's India city list (V25)
     end: async (c, k) => { await c.query(`UPDATE exp_city SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   exp_mileage: {
@@ -459,6 +471,7 @@ export const MASTERS: Record<string, Master> = {
   exp_type: {
     table: 'exp_type', key: 'code', label: 'Expense types (→ GL account)', editRoles: ['EXP_ADMIN', 'AP_FINANCE'], approveRoles: ['EXP_ADMIN', 'AP_FINANCE'], order: 'sort, name',
     search: ['code', 'name', 'grp', 'account', 'note'],
+    lov: { account: 'gl_account' },   // v48k (review L9): natural account from the ledger's list
     schema: z.object({ code: z.string().trim().toUpperCase().regex(/^[A-Z0-9_]{2,30}$/), name: z.string().trim().min(2).max(120), grp: z.string().max(40), account: z.string().regex(/^\d{6}$/, 'natural account, 6 digits'),
       limit_kind: z.enum(['NONE', 'LODGING', 'FOOD', 'TRIP_ALLOWANCE', 'LAUNDRY', 'MILEAGE']).default('NONE'), special: opt(z.enum(['MOBILE', 'GOODS_SHIFTING'])),
       bill_rule: z.enum(['BILL', 'DECLARATION', 'SELF_DECLARED']).default('BILL'), rule: z.enum(['OK', 'HOD', 'STOP']).default('OK'), attendees: z.boolean().default(false), gst_possible: z.boolean().default(false),
@@ -491,12 +504,19 @@ export const MASTERS: Record<string, Master> = {
     table: 'ar_misc_rule', key: 'id', keyIsNumber: true, label: 'AR miscellaneous receipt rules (Water Division …)', editRoles: ['AR_HEAD', 'AR_APPROVER'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'kind, name',
     search: ['name', 'words', 'invoice_prefix', 'account', 'note'],
     schema: z.object({ name: z.string().trim().min(3).max(120), kind: z.enum(['WATER', 'OTHER']).default('OTHER'), words: opt(z.string().max(200)), invoice_prefix: opt(z.string().max(20)), org_id: z.coerce.number().int(),
-      activity_id: z.coerce.number().int().positive(), ccid: opt(z.coerce.number().int().positive()), account: opt(z.string().max(120)), note: opt(z.string().max(300)) }),
+      activity_id: z.coerce.number().int().positive(), note: opt(z.string().max(300)) }),
+    // v48k (review L4): the activity is picked from Oracle (views v1.46 V83, miscellaneous cash); its GL account and CCID are filled, never typed
+    lov: { org_id: 'ou', activity_id: (v: any) => ({ set: 'ora_ar_activity', parent: v.org_id != null ? String(v.org_id) : undefined }) },
+    fill: async (c, v) => {
+      const a = (await c.query(`SELECT attrs FROM lov_value WHERE set_code='ora_ar_activity' AND code=$1`, [String(v.activity_id)])).rows[0]?.attrs;
+      return { account: a?.account ?? null, ccid: a?.ccid ?? null, activity_name: a?.name ?? null };
+    },
     end: async (c, k) => { await c.query(`UPDATE ar_misc_rule SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   ar_utr_rule: {
     table: 'ar_utr_rule', key: 'id', keyIsNumber: true, label: 'AR UTR rules per bank', editRoles: ['AR_HEAD', 'AR_APPROVER'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'bank_code, priority',
     search: ['bank_code', 'name', 'pattern', 'note'],
+    lov: { bank_code: 'brs_bank_code_any' },   // v48k (review L11): banks of Masters › Bank accounts (BRS), or ANY
     schema: z.object({ bank_code: z.string().trim().toUpperCase().max(20), name: z.string().trim().min(3).max(120), source: z.enum(['TEXT', 'UTR', 'BANK_REF', 'BANK_NUMBER', 'CUSTOMER_REF']).default('TEXT'),
       pattern: z.string().min(3).max(300), strip_zeros: z.boolean().default(false), priority: z.coerce.number().int().default(100), note: opt(z.string().max(300)) }),
     validate: async (_c, v) => { try { new RegExp(String(v.pattern), 'i'); return null; } catch { return 'The pattern is not a valid regular expression'; } },
@@ -505,7 +525,24 @@ export const MASTERS: Record<string, Master> = {
   ar_sales_person: {
     table: 'ar_sales_person', key: 'id', keyIsNumber: true, label: 'AR sales persons (outstanding statements)', editRoles: ['AR_HEAD', 'AR_APPROVER', 'AR_TEAM'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'salesrep',
     search: ['salesrep', 'email', 'note'],
-    schema: z.object({ salesrep: z.string().trim().min(2).max(120), email: z.string().trim().email(), org_id: opt(z.coerce.number().int()), note: opt(z.string().max(200)) }),
+    schema: z.object({ salesrep: z.string().trim().min(2).max(120), employee_code: opt(z.string().trim().max(20)), org_id: opt(z.coerce.number().int()), note: opt(z.string().max(200)) }),
+    // v48k (review L5 / E2): the salesperson is picked from Oracle (views v1.46 V81); the e-mail comes from the employee master – through the
+    // employee Oracle links to the salesperson, or (v48k1: V146 VA96 shows no salesperson linked on EBS_TEST) the employee picked on the form
+    lov: { salesrep: 'ora_salesrep', org_id: 'ou', employee_code: 'employee_code' },
+    fill: async (c, v) => {
+      const a = (await c.query(`SELECT attrs FROM lov_value WHERE set_code='ora_salesrep' AND code=$1`, [v.salesrep])).rows[0]?.attrs ?? {};
+      const code = v.employee_code ? String(v.employee_code) : a.employeeNumber ? String(a.employeeNumber) : null;
+      const e = code ? (await c.query(`SELECT code, email FROM employee WHERE code=$1`, [code])).rows[0] : null;
+      return { email: e?.email ?? null, employee_code: e?.code ?? code };
+    },
+    validate: async (c, v) => {
+      const a = (await c.query(`SELECT attrs FROM lov_value WHERE set_code='ora_salesrep' AND code=$1`, [v.salesrep])).rows[0]?.attrs;
+      if (!a) return 'Pick the salesperson from the Oracle list';
+      const code = v.employee_code ? String(v.employee_code) : a.employeeNumber ? String(a.employeeNumber) : null;
+      if (!code) return `${v.salesrep} has no employee linked in Oracle: pick the employee (the statement goes to the employee master e-mail)`;
+      const e = (await c.query(`SELECT email FROM employee WHERE code=$1 AND status='ACTIVE'`, [code])).rows[0];
+      return !e ? `Employee ${code} is not active in the employee master` : !e.email ? `The employee master has no e-mail for employee ${code} (Master Data / HR)` : null;
+    },
     end: async (c, k) => { await c.query(`UPDATE ar_sales_person SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   setting: {
@@ -516,8 +553,30 @@ export const MASTERS: Record<string, Master> = {
     validate: async (c, row) => {
       const cur = (await c.query('SELECT value FROM setting WHERE key=$1', [row.key])).rows[0]?.value;
       const kind = (v: unknown) => v !== null && typeof v === 'object' ? 'object' : typeof v;
-      return cur !== undefined && kind(cur) !== kind(row.value) && !(kind(cur) === 'number' && !isNaN(Number(row.value)))
-        ? `This setting holds ${kind(cur) === 'object' ? 'a list of values' : `a ${kind(cur)}`}; enter the same kind of value` : null;
+      if (cur !== undefined && kind(cur) !== kind(row.value) && !(kind(cur) === 'number' && !isNaN(Number(row.value))))
+        return `This setting holds ${kind(cur) === 'object' ? 'a list of values' : `a ${kind(cur)}`}; enter the same kind of value`;
+      // v48k (review L7): activity ids, receipt methods and payment terms must be Oracle's (checked once the Oracle lists are loaded)
+      const has = async (set: string) => (await c.query(`SELECT 1 FROM lov_value WHERE set_code=$1 LIMIT 1`, [set])).rowCount;
+      if (row.key === 'brs_activities' && row.value && typeof row.value === 'object') {
+        const acts = await has('ora_ar_activity'); const meths = await has('ora_receipt_method');
+        for (const [org, u] of Object.entries(row.value as Record<string, any>)) {
+          for (const [k, id] of Object.entries(u ?? {})) {
+            if (k === 'methods') {
+              if (meths) for (const [acct, m] of Object.entries(id as Record<string, unknown>))
+                if (!(await c.query(`SELECT 1 FROM lov_value WHERE set_code='ora_receipt_method' AND code=$1`, [`${org}:${acct}:${m}`])).rowCount)
+                  return `Unit ${org}: receipt method ${m} is not an Oracle method of bank account ${acct} in that unit`;
+            } else if (acts && !(await c.query(`SELECT 1 FROM lov_value WHERE set_code='ora_ar_activity' AND code=$1 AND parent=$2`, [String(id), org])).rowCount)
+              return `Unit ${org}: ${k} activity ${id} is not an active Oracle Receivables activity of that unit`;
+          }
+        }
+      }
+      if (row.key === 'advance_terms_pct' && row.value && typeof row.value === 'object' && await has('ora_ap_terms')) {
+        for (const [t, p] of Object.entries(row.value as Record<string, unknown>)) {
+          if (!(await c.query(`SELECT 1 FROM lov_value WHERE set_code='ora_ap_terms' AND meaning=$1`, [t])).rowCount) return `"${t}" is not an Oracle payment terms name`;
+          if (!(Number(p) >= 0 && Number(p) <= 100)) return `${t}: the advance % is 0 – 100`;
+        }
+      }
+      return null;
     },
     end: async () => { throw new Error('Settings cannot be removed'); },
   },
@@ -654,8 +713,11 @@ export default async function masterRoutes(app: FastifyInstance) {
           if (!(field in values)) continue;                     // only fields this request sets
           const r = typeof rule === 'string' ? { set: rule } : rule(merged);
           const val = r.value ?? merged[field];
-          if (!(await inLov(c, r.set, val, r.parent)))
-            throw Object.assign(new Error(`${field}: ${merged[field]} is not in the list of values`), { statusCode: 400 });
+          if (!(await inLov(c, r.set, val, r.parent))) {
+            // v48k: say when an Oracle list is not loaded yet (views v1.46 + Administration › Oracle connection › Lists of values)
+            const loaded = r.set.startsWith('ora_') ? (await c.query(`SELECT 1 FROM lov_value WHERE set_code LIKE $1 LIMIT 1`, [r.set.replace(/_(id|of)$/, '') + '%'])).rowCount : 1;
+            throw Object.assign(new Error(loaded ? `${field}: ${merged[field]} is not in the list of values` : `${field}: the Oracle list is not loaded yet (views v1.46, then Administration › Oracle connection › Lists of values)`), { statusCode: 400 });
+          }
         }
       }
       if (m.validate && action !== 'END') {

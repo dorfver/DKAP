@@ -148,14 +148,17 @@ export async function decideLoad(db: Q, id: number, by: number, ok: boolean, not
 export async function loginCandidates(db: Q): Promise<{ ready: any[]; blocked: any[] }> {
   const emps = (await db.query(`SELECT e.code, e.name, e.email, e.grade_code, e.unit, u.id AS user_id, u.status AS user_status,
                                        (SELECT 1 FROM role_grant g WHERE g.app_user_id=u.id AND g.role_code='EMPLOYEE' AND g.status IN ('ACTIVE','PENDING') LIMIT 1) AS has_role,
-                                       (SELECT id FROM app_user x WHERE lower(x.login_id)=lower(e.email) AND (x.employee_code IS DISTINCT FROM e.code) LIMIT 1) AS other_login
+                                       (SELECT id FROM app_user x WHERE lower(x.login_id)=lower(e.email) AND (x.employee_code IS DISTINCT FROM e.code) LIMIT 1) AS other_login,
+                                       -- v48k: an ended login with this e-mail (a leaver who came back): a new login would clash; the Admin reopens it in Users
+                                       (SELECT id FROM app_user x WHERE lower(x.login_id)=lower(e.email) AND x.status='ENDED' LIMIT 1) AS ended_login
                                   FROM employee e LEFT JOIN app_user u ON u.employee_code=e.code AND u.status <> 'ENDED' WHERE e.status='ACTIVE' ORDER BY e.code`)).rows;
   const ready: any[] = [], blocked: any[] = [];
   for (const e of emps) {
     if (e.has_role) continue;
     const level = await levelOfGrade(db, e.grade_code);
     const why = !level ? `Grade ${e.grade_code ?? '(empty)'} not in the grade map` : level === 'NO_CLAIMS' ? null
-      : !emailOk(e.email) ? 'No usable e-mail in the employee master (Master Data)' : e.other_login ? `E-mail ${e.email} is the login of another user` : null;
+      : !emailOk(e.email) ? 'No usable e-mail in the employee master (Master Data)' : e.other_login ? `E-mail ${e.email} is the login of another user`
+      : !e.user_id && e.ended_login ? `E-mail ${e.email} belongs to an ended login – reopen it in Users (Change access)` : null;
     if (level === 'NO_CLAIMS') continue;                         // L0: no claims, no login for Expenses (E5)
     (why ? blocked : ready).push({ code: e.code, name: e.name, email: e.email, unit: e.unit, grade: e.grade_code, level, userId: e.user_id ? Number(e.user_id) : null, why });
   }
@@ -196,4 +199,27 @@ export async function decideLogins(db: Q, id: number, by: number, ok: boolean, n
   await db.query(`UPDATE exp_login_batch SET status='APPROVED', decided_by=$2, decided_at=now(), decision_note=$3, result=$4 WHERE id=$1`, [id, by, note, JSON.stringify(res)]);
   await audit(db, { actorId: by, action: 'EXP_LOGINS_APPROVED', entity: 'exp_login_batch', entityKey: String(id), newValue: res });
   return { status: 'APPROVED', ...res };
+}
+
+/** v48k (review S1): what one sign-in batch holds, shown to the approving Admin before Approve / Reject – per employee code, name, unit,
+ *  grade and policy level, e-mail, and what approval does (new login with a set-password link, Employee role added to the existing
+ *  login, or skipped with the reason). */
+export async function batchDetail(db: Q, id: number): Promise<any> {
+  const b = (await db.query(`SELECT b.*, u.full_name AS requested_by_name, d.full_name AS decided_by_name FROM exp_login_batch b
+                               LEFT JOIN app_user u ON u.id=b.requested_by LEFT JOIN app_user d ON d.id=b.decided_by WHERE b.id=$1`, [id])).rows[0];
+  if (!b) return null;
+  const codes = (b.codes ?? []) as string[];
+  const { ready, blocked } = b.status === 'PENDING' ? await loginCandidates(db) : { ready: [], blocked: [] };
+  const r1 = new Map(ready.map(r => [r.code, r])); const b1 = new Map(blocked.map(r => [r.code, r]));
+  const emps = new Map((await db.query(`SELECT code, name, unit, grade_code, email FROM employee WHERE code = ANY($1)`, [codes])).rows.map(r => [r.code, r]));
+  const rows = codes.map(code => {
+    const e = emps.get(code); const r = r1.get(code); const x = b1.get(code);
+    const action = b.status !== 'PENDING' ? (b.result?.skipped ?? []).includes(code) ? 'Skipped' : 'Done'
+      : r ? (r.userId ? 'Employee role added to the existing login' : 'New login – set-password link to the e-mail') : `Skipped – ${x?.why ?? 'no longer ready (left, L0 or already has the role)'}`;
+    return { code, name: e?.name ?? r?.name ?? null, unit: e?.unit ?? null, grade: e?.grade_code ?? null, level: r?.level ?? x?.level ?? null, email: e?.email ?? null, action };
+  });
+  return { id: Number(b.id), status: b.status, requestedBy: Number(b.requested_by), requestedByName: b.requested_by_name, requestedAt: b.requested_at,
+    decidedByName: b.decided_by_name, decidedAt: b.decided_at, note: b.decision_note, result: b.result, rows,
+    counts: { total: rows.length, newLogins: rows.filter(r => r.action.startsWith('New login')).length, roleAdded: rows.filter(r => r.action.startsWith('Employee role')).length,
+      skipped: rows.filter(r => r.action.startsWith('Skipped')).length } };
 }

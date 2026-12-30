@@ -10,7 +10,7 @@ import { api, has, type Me, ouName, showIds, todayIst, daysFromToday } from '../
 import { V47BillCards } from './V47';
 import { CustomsCard } from './Customs';
 import { type Check, CheckTable, Field, HistoryCard, Pill, RefreshButton, SearchPanel, Select, fileToUpload, fmtD, pillKind, worst } from '../components/Ui';
-import { Combo, loadLov } from '../components/Lov';
+import { Combo, Lov, loadLov } from '../components/Lov';
 import { BillFacts, DocsCard, LateGstCard, LdOnBill, PaymentsCard, QueriesCard, TdsCard } from './NonPO';
 import { PoAccounting, PoMatchTab, PoOracleCard } from './Po';
 
@@ -435,7 +435,7 @@ export function SubmitInvoice({ edit, done, preset, onDiscard, onBack, via, save
               <Field label="LR / consignment note no."><input value={l.lrNo ?? ''} maxLength={120} onChange={e => setR(n, 'lrNo', e.target.value)} /></Field>
               <Field label="Vehicle no."><input value={l.vehicleNo ?? ''} maxLength={120} onChange={e => setR(n, 'vehicleNo', e.target.value.toUpperCase())} /></Field>
               <Field label="E-way bill no."><input value={l.ewayBill ?? ''} maxLength={120} onChange={e => setR(n, 'ewayBill', e.target.value)} /></Field>
-              <Field label="Dorf Ketal employee code"><input value={l.employeeCode ?? ''} maxLength={20} placeholder="Travel / hotel: the traveller" onChange={e => setR(n, 'employeeCode', e.target.value.toUpperCase())} /></Field>
+              <Field label="Dorf Ketal employee" hint="Travel / hotel: the traveller (employee master)"><Lov set="employee_code" value={l.employeeCode ?? null} showCode={false} onPick={(c, i) => { setR(n, 'employeeCode', c ?? ''); if (i) setR(n, 'travellerName', String(i.meaning).replace(/ \([^)]*\)$/, '')); }} /></Field>
               <Field label="Traveller / guest name"><input value={l.travellerName ?? ''} maxLength={80} onChange={e => setR(n, 'travellerName', e.target.value)} /></Field>
               <Field label="Period (month)" hint="Rent, storage, monthly services"><input type="month" value={l.period ?? ''} onChange={e => setR(n, 'period', e.target.value)} /></Field>
               {!supplierView && <>

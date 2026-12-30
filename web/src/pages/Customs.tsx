@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import { api, has, type Me } from '../api';
 import { DataTable, type Col } from '../components/DataTable';
-import { Field, Pill, RefreshButton, fileToUpload, fmtD, fmtDT } from '../components/Ui';
+import { ConfirmAction, Field, Pill, RefreshButton, Select, fileToUpload, fmtD, fmtDT } from '../components/Ui';
 import { Viewer } from './Invoices';
 
 const inr = (n: any) => n == null ? '—' : `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -60,9 +60,9 @@ function DocList({ type, onOpen, f, setF }: { type: 'BOE' | 'SB'; onOpen: (id: n
       <Field label="Number" hint="BE / SB no., container, BL / AWB, invoice no., or a name"><input value={f.q} onChange={e => setF({ ...f, q: e.target.value })} onKeyDown={e => e.key === 'Enter' && load()} /></Field>
       <Field label="Date from"><input type="date" value={f.from} onChange={e => setF({ ...f, from: e.target.value })} /></Field>
       <Field label="Date to"><input type="date" value={f.to} onChange={e => setF({ ...f, to: e.target.value })} /></Field>
-      <Field label="Company"><select value={f.dkcil} onChange={e => setF({ ...f, dkcil: e.target.value })}><option value="Y">Dorf Ketal</option><option value="N">Other companies</option><option value="ALL">All</option></select></Field>
-      <Field label="Copy"><select value={f.copy} onChange={e => setF({ ...f, copy: e.target.value })}><option value="ALL">All</option><option value="FINAL">Final ({type === 'BOE' ? 'OOC' : 'LEO'})</option><option value="FIRST">First copy only</option></select></Field>
-      <Field label="Check"><select value={f.check} onChange={e => setF({ ...f, check: e.target.value })}><option value="ALL">All</option><option value="OK">OK</option><option value="NOT_OK">Not OK</option></select></Field>
+      <Field label="Company"><Select value={String(f.dkcil ?? '')} placeholder={null} options={[{ value: 'Y', label: `Dorf Ketal` }, { value: 'N', label: `Other companies` }, { value: 'ALL', label: `All` }]} onChange={v => setF({ ...f, dkcil: v })} /></Field>
+      <Field label="Copy"><Select value={String(f.copy ?? '')} placeholder={null} options={[{ value: 'ALL', label: `All` }, { value: 'FINAL', label: `Final (${type === 'BOE' ? 'OOC' : 'LEO'})` }, { value: 'FIRST', label: `First copy only` }]} onChange={v => setF({ ...f, copy: v })} /></Field>
+      <Field label="Check"><Select value={String(f.check ?? '')} placeholder={null} options={[{ value: 'ALL', label: `All` }, { value: 'OK', label: `OK` }, { value: 'NOT_OK', label: `Not OK` }]} onChange={v => setF({ ...f, check: v })} /></Field>
     </div>
     <div className="prow" style={{ gap: 8, marginTop: 8 }}><button className="btn" onClick={() => { setD(null); load(); }}>Search</button>
       <a className="btn ghost" href={`/api/customs/docs.xlsx?${qs()}`}>Download Excel</a><RefreshButton onRefresh={load} /></div></div>
@@ -183,7 +183,7 @@ function IntakeAdmin() {
       <div><dt>Last ICEGATE mail</dt><dd>{c.last_mail ? fmtDT(c.last_mail) : 'none yet'}</dd></div>
       <div><dt>Documents</dt><dd>{c.boe} bills of entry · {c.sb} shipping bills · {c.first_only} first copy only · {c.other_company} other companies · {c.not_ok} check not OK
         {/* v48e (4.28): read again every document whose check is not OK (after a reader fix) */}
-        {c.not_ok > 0 && <> <button className="btn xs ghost" disabled={busy} onClick={() => confirm(`Read again the ${c.not_ok} document(s) with check not OK?`) && run(api('/api/customs/reread-not-ok', {}), 'Queued: the documents with check not OK are read again within a few minutes; the counts update as they finish.')}>Read again all with check not OK</button></>}</dd></div>
+        {c.not_ok > 0 && <> <ConfirmAction className="btn xs ghost" disabled={busy} label="Read again all with check not OK" question={`Read again the ${c.not_ok} document(s) with check not OK?`} onConfirm={() => run(api('/api/customs/reread-not-ok', {}), 'Queued: the documents with check not OK are read again within a few minutes; the counts update as they finish.')} /></>}</dd></div>
       <div><dt>Files</dt><dd>{c.files} kept · {c.waiting} waiting to be read · {c.not_readable} not readable</dd></div></dl></div>
     <div className="card"><h3>Backlog folder (one time)</h3>
       <p className="small">Copy the past ICEGATE mails (Ctrl + drag in Outlook) into a folder of {s.mailbox ?? 'the portal mailbox'} – not the Inbox – then start the job. It reads about 25 mails a minute,

@@ -256,7 +256,7 @@ async function chargeUnit(db: Q, ora: BrsOracle | null, st: any, l: any, rule: a
   if (u.length !== 1) return { ...base, type: t, status: rule.kind === 'IMPORT' ? 'WAITING' : 'QUEUE', note: !ref ? 'No bank reference in the text' : u.length ? `Reference ${ref} points to more than one unit` : `No ${rule.unit_source === 'PAYMENT_REF' ? 'payment' : 'receipt'} with reference ${ref} yet` };
   const acts = ((await db.query(`SELECT value FROM setting WHERE key='brs_activities'`)).rows[0]?.value ?? {})[String(u[0])] ?? {};
   const activityId = Number(acts[rule.kind === 'GST' ? 'GST' : rule.kind] ?? acts.BANK ?? 0) || null;
-  const methodId = Number(acts.methods?.[String(st.bank_account_id)] ?? 0) || null;
+  const methodId = await brsMethod(db, acts, u[0], st.bank_account_id);
   if (!activityId || !methodId) return { ...base, type: t, status: 'QUEUE', orgId: u[0], note: `No activity / receipt method for unit ${u[0]} in Masters › Settings › brs_activities` };
   return { ...base, type: null, status: 'CHARGE', orgId: u[0], activityId, methodId };
 }
@@ -425,7 +425,7 @@ async function drawback(db: Q, ora: BrsOracle, l: any, cfg: BrsCfg): Promise<boo
   }
   const sc = s[0];
   const acts = ((await db.query(`SELECT value FROM setting WHERE key='brs_activities'`)).rows[0]?.value ?? {})[String(sc.org_id)] ?? {};
-  const activityId = Number(acts.DRAWBACK ?? 0), methodId = Number(acts.methods?.[String(l.bank_account_id)] ?? 0);
+  const activityId = Number(acts.DRAWBACK ?? 0), methodId = (await brsMethod(db, acts, Number(sc.org_id), l.bank_account_id)) ?? 0;
   if (!activityId || !methodId) { await queue(db, { accountId: Number(l.account_id), statementId: Number(l.sid), lineId: Number(l.id), type: 'T12', title: `Drawback ${inr(Number(l.amount))}: no DRAWBACK activity / method for unit ${sc.org_id} (brs_activities)` }); return false; }
   const num = `DBK-${sc.sb_number}`.slice(0, 30);
   const r = await ora.createMisc({ orgId: Number(sc.org_id), amount: Number(l.amount), receiptNumber: num, date: d, activityId, methodId, comments: `Drawback scroll ${sc.scroll_no} shipping bill ${sc.sb_number}${l.utr ? ` UTR ${l.utr}` : ''}` });
@@ -488,4 +488,19 @@ export async function monthBrs(db: Q, accountId: number, month: string) {
     ageing: [['0 – 7', 0, 7], ['8 – 30', 8, 30], ['31 – 90', 31, 90], ['Above 90', 91, 1e9]].map(([k, lo, hi]) => ({ bucket: k, count: items.filter(i => Number(i.age) >= Number(lo) && Number(i.age) <= Number(hi)).length,
       amount: Math.round(items.filter(i => Number(i.age) >= Number(lo) && Number(i.age) <= Number(hi)).reduce((a, i) => a + (i.dc === 'D' ? 1 : -1) * Number(i.amount), 0) * 100) / 100 })),
     items: items.map(i => ({ ...i, amount: Number(i.amount), age: Number(i.age), typeLabel: i.item_type ? ITEM_TYPES[i.item_type] : null })) };
+}
+
+
+/** v48k (review L7): the receipt method of a charge / drawback receipt: the one set in Settings › BRS activities for the account, else the
+ *  account's row of Masters › AR receipt methods (filled from Oracle, views v1.46 V80), else Oracle's primary / most-used method. */
+export async function brsMethod(db: Q, acts: any, orgId: number, bankAccountId: unknown): Promise<number | null> {
+  const set = Number(acts?.methods?.[String(bankAccountId)] ?? 0);
+  if (set) return set;
+  if (bankAccountId == null) return null;
+  const m = (await db.query(`SELECT r.receipt_method_id FROM ar_receipt_method r JOIN brs_account b ON b.account_num = r.account_num
+                              WHERE r.status='ACTIVE' AND r.org_id=$1 AND b.bank_account_id=$2 LIMIT 1`, [orgId, Number(bankAccountId)])).rows[0];
+  if (m) return Number(m.receipt_method_id);
+  const o = (await db.query(`SELECT attrs->>'methodId' AS id FROM lov_value WHERE set_code='ora_receipt_method' AND enabled AND parent=$1
+                              ORDER BY (attrs->>'primary')::boolean DESC, (attrs->>'receipts12m')::int DESC LIMIT 1`, [`${orgId}:${Number(bankAccountId)}`])).rows[0];
+  return o ? Number(o.id) : null;
 }

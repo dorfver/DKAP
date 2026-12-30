@@ -429,3 +429,15 @@ body.wideview .review.beside{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
 .modal-back{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:flex-start;justify-content:center;z-index:60;overflow:auto;padding:40px 10px}
 .block-pop{border:2px solid #c0392b;background:#fdecea;color:#7b1e14;border-radius:8px;padding:12px 14px;margin:10px 0}
 @media print{.side,.top,.searchpanel,.btn{display:none!important}.brs-print{box-shadow:none;border:0}}
+/* v48k (review P1 / P2): reason box and confirm bar on the page, under the button */
+.reasonbox{display:inline-flex;flex-direction:column;gap:4px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--soft);min-width:260px;max-width:460px;vertical-align:top}
+.reasonbox input{width:100%}
+.confirmbar{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--soft)}
+/* v48k (review U3): a file button keeps its normal size (label is display:block by default) */
+label.btn{display:inline-flex;align-items:center;gap:6px;width:auto;max-width:max-content;margin:0;cursor:pointer;font-size:inherit;color:inherit}
+label.btn.primary{color:#fff}
+/* v48k (review U2): group headings centred in height; chevron is an icon, centred */
+.side .grp.fold{padding:9px 10px;line-height:20px;min-height:40px}
+.side .grp.fold .gico{height:20px;margin-right:2px}
+.side .grp.fold .chev{height:20px;width:20px}
+.side .grp.fold .chev svg{display:block}

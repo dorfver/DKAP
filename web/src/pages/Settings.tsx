@@ -6,7 +6,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, has, OU_NAMES, type Me } from '../api';
 import { Modal } from './Users';
 import { History } from '../components/History';
-import { Pill } from '../components/Ui';
+import { Pill, Select } from '../components/Ui';
+import { Lov, useLov } from '../components/Lov';
 
 type Row = { key: string; value: unknown; description: string; updated_at?: string };
 type Meta = { owners: Record<string, string>; workTypes: { code: string; label: string }[] };
@@ -30,7 +31,7 @@ const GROUPS: [string, RegExp][] = [
 const groupOf = (k: string) => GROUPS.find(([, r]) => r.test(k))?.[0] ?? 'Other';
 
 /** Titles in words; keys not listed get their name in words. */
-const TITLE: Record<string, string> = {
+const TITLE: Record<string, string> = { brs_activities: 'BRS activities (Oracle)', advance_terms_pct: 'Advance % of PO payment terms',
   work_sla: 'My work SLAs and escalations', work_digest: 'My work daily e-mail', ap_unit_contacts: 'AP e-mail of each unit', gst_paid_digest: '"Paid while not in GSTR-2B" daily e-mail',
   draft_keep: 'Unsaved drafts', po_match: 'PO bill matching', po_copy: 'PO copy to the supplier', po_contacts: 'Fallback contacts for Oracle fixes', po_months: 'POs shown (months)',
   po_reminders: 'PO reminders to suppliers', gstr2b: 'GSTR-2B / 6A matching', recon: 'Portal ↔ Oracle reconciliation', customs_master: 'ICEGATE mails and our PAN',
@@ -139,7 +140,8 @@ function SettingEdit({ row, meta, onClose, onSaved }: { row: Row; meta: Meta; on
   };
   return <Modal title={`Change – ${TITLE[row.key] ?? words(row.key)}`} onClose={onClose}>
     <p className="small">{row.description}</p>
-    {row.key === 'work_sla' ? <SlaTable v={v} set={setV} meta={meta} /> : <ValueEdit v={v} set={setV} path={[row.key]} />}
+    {row.key === 'work_sla' ? <SlaTable v={v} set={setV} meta={meta} /> : row.key === 'brs_activities' ? <BrsActivitiesEdit v={v ?? {}} set={setV} />
+      : row.key === 'advance_terms_pct' ? <TermsPctEdit v={v ?? {}} set={setV} /> : <ValueEdit v={v} set={setV} path={[row.key]} />}
     <div style={{ marginTop: 12 }}><label>Reason for the change *</label><input value={reason} onChange={e => setReason(e.target.value)} placeholder="Who asked, e-mail or decision" /></div>
     {err && <div className="msg err" role="alert">{err}</div>}
     <div className="row"><button className="btn ghost" onClick={onClose}>Cancel</button>
@@ -156,7 +158,7 @@ function check(v: unknown, at = ''): string | null {
 
 function ValueEdit({ v, set, path }: { v: any; set: (x: any) => void; path: string[] }): React.ReactElement {
   const key = path[0];
-  if (typeof v === 'boolean') return <select value={v ? 'Y' : 'N'} onChange={e => set(e.target.value === 'Y')}><option value="Y">Yes</option><option value="N">No</option></select>;
+  if (typeof v === 'boolean') return <Select value={v ? 'Y' : 'N'} placeholder={null} options={[{ value: 'Y', label: `Yes` }, { value: 'N', label: `No` }]} onChange={v => set(v === 'Y')} />;
   if (typeof v === 'number') return <input type="number" value={Number.isFinite(v) ? v : ''} onChange={e => set(e.target.value === '' ? NaN : Number(e.target.value))} style={{ maxWidth: 160 }} />;
   if (typeof v === 'string' || v === null) {
     const s = v ?? '';
@@ -176,7 +178,8 @@ function ValueEdit({ v, set, path }: { v: any; set: (x: any) => void; path: stri
         <td><ValueEdit v={o in v ? v[o] : blank} path={[...path, o]} set={x => { const n = { ...v }; if (Array.isArray(x) && !x.length && key === 'customs_unit_ports') delete n[o]; else n[o] = x; set(n); }} /></td></tr>)}
         {'*' in v && <tr><td>Any other</td><td><ValueEdit v={v['*']} path={[...path, '*']} set={x => set({ ...v, '*': x })} /></td></tr>}</tbody></table>;
     }
-    if (isFreeMap(v)) return <MapEdit v={v} set={set} path={path} />;
+    // next version (5.99zzzy): an empty table-type setting (e.g. advance_terms_pct = {}) showed no field to add a row
+    if (isFreeMap(v) || (path.length === 1 && Object.keys(v).length === 0)) return <MapEdit v={v} set={set} path={path} />;
     return <div className="form" style={{ gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 10 }}>{Object.entries(v).map(([k, x]) => {
       const [label, unit] = fieldOf(path, k); const wide = x !== null && typeof x === 'object';
       return <div key={k} style={wide ? { gridColumn: '1 / -1' } : undefined}><label>{label}</label>
@@ -201,12 +204,12 @@ function ListEdit({ v, set }: { v: (string | number)[]; set: (x: any) => void })
 /** A map with free keys (e.g. a TDS section → words, a field → Hidden / Optional / Required): Add / Remove entries. */
 function MapEdit({ v, set, path }: { v: Record<string, any>; set: (x: any) => void; path: string[] }) {
   const [k, setK] = useState(''); const sample = Object.values(v)[0];
-  const blank = Array.isArray(sample) ? [] : typeof sample === 'number' ? 0 : typeof sample === 'boolean' ? false : '';
+  const blank = path[0] === 'advance_terms_pct' ? 0 : Array.isArray(sample) ? [] : typeof sample === 'number' ? 0 : typeof sample === 'boolean' ? false : '';
   return <div><table className="tbl compact"><tbody>{Object.entries(v).map(([a, x]) => <tr key={a}><td style={{ width: 220 }} className="mono small">{a}</td>
-    <td>{path[0] === 'onboarding_fields' ? <select value={String(x)} onChange={e => set({ ...v, [a]: e.target.value })}><option value="R">Required</option><option value="O">Optional</option><option value="H">Hidden</option></select>
+    <td>{path[0] === 'onboarding_fields' ? <Select value={String(x)} placeholder={null} options={[{ value: 'R', label: `Required` }, { value: 'O', label: `Optional` }, { value: 'H', label: `Hidden` }]} onChange={sv => set({ ...v, [a]: sv })} />
       : <ValueEdit v={x} path={[...path, a]} set={y => set({ ...v, [a]: y })} />}</td>
     <td style={{ width: 80 }}><button type="button" className="btn ghost sm" onClick={() => { const n = { ...v }; delete n[a]; set(n); }}>Remove</button></td></tr>)}</tbody></table>
-    <div className="bar" style={{ marginTop: 6 }}><input value={k} onChange={e => setK(e.target.value)} placeholder="New entry name" style={{ maxWidth: 260 }} />
+    <div className="bar" style={{ marginTop: 6 }}><input value={k} onChange={e => setK(e.target.value)} placeholder={path[0] === 'advance_terms_pct' ? 'Oracle payment terms name, exactly' : 'New entry name'} style={{ maxWidth: 260 }} />
       <button type="button" className="btn ghost sm" disabled={!k.trim() || k.trim() in v} onClick={() => { set({ ...v, [k.trim()]: structuredClone(blank) }); setK(''); }}>Add</button></div></div>;
 }
 
@@ -227,8 +230,7 @@ const WORK_HELP: Record<string, string> = {
 function SlaTable({ v, set, meta }: { v: Record<string, any>; set: (x: any) => void; meta: Meta }) {
   const row = (c: string) => v[c] ?? { days: 2, esc1: 'AP_MANAGER', esc2: null };
   const put = (c: string, p: Record<string, unknown>) => { const n = { ...row(c), ...p }; if (!n.daily) delete n.daily; set({ ...v, [c]: n }); };
-  const pick = (c: string, f: 'esc1' | 'esc2') => <select value={row(c)[f] ?? ''} onChange={e => put(c, { [f]: e.target.value || null })}>
-    <option value="">Nobody</option>{ESC.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>;
+  const pick = (c: string, f: 'esc1' | 'esc2') => <Select value={String(row(c)[f] ?? '')} placeholder="Nobody" options={[...ESC.map(([k, l]) => ({ value: String(k), label: String(l) }))]} onChange={v => put(c, { [f]: v || null })} />;
   return <div className="wrap"><table className="tbl compact"><thead><tr><th>Work</th><th>Working days</th><th>Level 1 (when overdue)</th><th>Level 2 (2 working days later)</th><th title="A reminder every day until it is done, to every owner">Daily reminder</th></tr></thead>
     <tbody>{meta.workTypes.map(w => <tr key={w.code} className={v[w.code] ? undefined : 'muted'}>
       <td><b>{w.label}</b><div className="small hint">{WORK_HELP[w.code] ?? ''}{!v[w.code] && ' · not set: 2 days, then the AP Manager'}</div></td>
@@ -236,4 +238,46 @@ function SlaTable({ v, set, meta }: { v: Record<string, any>; set: (x: any) => v
       <td>{pick(w.code, 'esc1')}</td><td>{pick(w.code, 'esc2')}</td>
       <td className="c"><input type="checkbox" checked={!!row(w.code).daily} onChange={e => put(w.code, { daily: e.target.checked })} /></td></tr>)}</tbody></table>
     <p className="small hint">Working days are Monday to Saturday. The owner gets a reminder on the due day; level 1 is told when it is overdue, level 2 two working days after level 1. All of it goes in the one daily e-mail at the My work e-mail time.</p></div>;
+}
+
+
+// ------------------------------------------------------------------ v48k (review L7, Mitesh's notes C1 / C6): Oracle lists, not typed ids
+const BRS_KINDS: [string, string, string][] = [['BANK', 'Bank charges', 'MISCCASH'], ['BG', 'Bank guarantee charges', 'MISCCASH'], ['EXPORT', 'Export bank charges', 'MISCCASH'],
+  ['IMPORT', 'Import bank charges', 'MISCCASH'], ['GST', 'GST on bank charges', 'MISCCASH'], ['DRAWBACK', 'Drawback (ICEGATE scrolls)', 'MISCCASH']];
+/** Settings › BRS activities: per unit the Receivables activity of each charge kind and the receipt method of each BRS bank account,
+ *  all picked from Oracle (views v1.46 V80 / V83). An account without a method here uses its row of Masters › AR receipt methods. */
+function BrsActivitiesEdit({ v, set }: { v: Record<string, any>; set: (x: any) => void }) {
+  const [accts, setAccts] = useState<any[]>([]);
+  useEffect(() => { api<any[]>('/api/brs/accounts').then(setAccts).catch(() => setAccts([])); }, []);
+  const put = (o: string, k: string, x: unknown) => { const u = { ...(v[o] ?? {}) }; if (x === null || x === '') delete u[k]; else u[k] = x; set({ ...v, [o]: u }); };
+  const putM = (o: string, id: string, x: string | null) => { const u = { ...(v[o] ?? {}) }; const m = { ...(u.methods ?? {}) }; if (x) m[id] = Number(x); else delete m[id]; u.methods = m; set({ ...v, [o]: u }); };
+  return <div>
+    {OU_IDS.map(o => { const u = v[o] ?? {}; const mine = accts.filter(a => a.bank_account_id && (a.org_id == null || String(a.org_id) === o));
+      return <details key={o} className="card" style={{ marginTop: 8 }} open={o === OU_IDS[0]}><summary><b>{OU_NAMES[o]}</b> <span className="small mono hint">{o}</span>
+        <span className="small hint"> · {BRS_KINDS.filter(([k]) => u[k]).length} of {BRS_KINDS.length} activities · {Object.keys(u.methods ?? {}).length} methods set</span></summary>
+        <div className="form" style={{ gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 10, marginTop: 8 }}>
+          {BRS_KINDS.map(([k, label, type]) => <div key={k}><label>{label}</label>
+            <Lov set="ora_ar_activity_of" parent={`${o}:${type}`} value={u[k] != null ? String(u[k]) : null} showCode onPick={c => put(o, k, c ? Number(c) : null)} /></div>)}</div>
+        <h4 style={{ margin: '12px 0 4px' }}>Receipt method per bank account</h4>
+        {!mine.length ? <div className="small hint">No BRS bank account with an Oracle bank account id for this unit.</div>
+          : <table className="tbl compact"><tbody>{mine.map(a => <tr key={a.id}><td style={{ width: 260 }}>{a.bank_name} {String(a.account_num).replace(/.(?=.{4})/g, 'X')} <span className="small hint">{a.currency}</span></td>
+            <td><Lov set="ora_receipt_method_of" parent={`${o}:${a.bank_account_id}`} value={u.methods?.[String(a.bank_account_id)] != null ? String(u.methods[String(a.bank_account_id)]) : null}
+              showCode={false} placeholder="(Masters › AR receipt methods)" onPick={c => putM(o, String(a.bank_account_id), c)} /></td></tr>)}</tbody></table>}
+      </details>; })}
+  </div>;
+}
+
+/** Settings › Advance terms pct: Oracle payment terms (picked, never typed) → advance % when the terms text does not say it. */
+function TermsPctEdit({ v, set }: { v: Record<string, number>; set: (x: any) => void }) {
+  const [k, setK] = useState<string | null>(null); const { items } = useLov('ora_ap_terms_name');
+  return <div>
+    <table className="tbl compact"><thead><tr><th>Oracle payment terms</th><th style={{ width: 140 }}>Advance %</th><th style={{ width: 80 }} /></tr></thead><tbody>
+      {Object.entries(v).map(([a, x]) => <tr key={a}><td>{a}{items.length > 0 && !items.some(i => i.code === a) && <div className="small" style={{ color: 'var(--fail)' }}>Not in Oracle's terms list any more</div>}</td>
+        <td><input type="number" min={0} max={100} value={Number.isFinite(x) ? x : ''} onChange={e => set({ ...v, [a]: e.target.value === '' ? NaN : Number(e.target.value) })} /></td>
+        <td><button type="button" className="btn ghost sm" onClick={() => { const n = { ...v }; delete n[a]; set(n); }}>Remove</button></td></tr>)}
+      {!Object.keys(v).length && <tr><td colSpan={3} className="small hint">No terms yet.</td></tr>}</tbody></table>
+    <div className="bar" style={{ marginTop: 6, alignItems: 'end' }}><div style={{ minWidth: 340 }}><label className="small">Add terms</label>
+      <Lov set="ora_ap_terms_name" value={k} showCode={false} filter={i => !(i.code in v)} onPick={c => setK(c)} /></div>
+      <button type="button" className="btn ghost sm" disabled={!k} onClick={() => { if (k) { set({ ...v, [k]: 0 }); setK(null); } }}>Add</button></div>
+  </div>;
 }

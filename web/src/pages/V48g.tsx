@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { api, has, ouName, OU_NAMES, type Me } from '../api';
 import { DataTable, type Col } from '../components/DataTable';
-import { Field, Pill, RefreshButton, SearchPanel, fileToUpload, fmtD, fmtDT } from '../components/Ui';
+import { ConfirmAction, Field, FileButton, Pill, ReasonAction, RefreshButton, SearchPanel, Select, fileToUpload, fmtD, fmtDT } from '../components/Ui';
 
 const amt = (n?: number | null, c = 'INR') => n == null ? '—' : `${c === 'INR' ? '₹' : c} ${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const ST: Record<string, string> = { NEW: 'warn', TO_PREPARE: 'warn', RETURNED: 'bad', PREPARED: '', APPROVED: '', POSTING: '', POSTED: 'ok', RECONCILED: 'ok', ERROR: 'bad', HELD: 'bad', NOT_RECEIPT: '', CANCELLED: '', REVERSAL: 'bad' };
@@ -38,7 +38,7 @@ export function ArReceipts({ me }: { me: Me }) {
     <SearchPanel id="ar.items" quick={{ label: 'Reference, UTR, payer or customer', value: f.q, onChange: q => setF({ ...f, q }) }} tags={[]} onSearch={load}>
       <Field label="From"><input type="date" value={f.from} onChange={e => setF({ ...f, from: e.target.value })} /></Field>
       <Field label="To"><input type="date" value={f.to} onChange={e => setF({ ...f, to: e.target.value })} /></Field>
-      <Field label="Status"><select value={f.status} onChange={e => setF({ ...f, status: e.target.value })}><option value="">All</option>{Object.entries(STW).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+      <Field label="Status"><Select value={String(f.status ?? '')} placeholder="All" options={[...Object.entries(STW).map(([k, v]) => ({ value: String(k), label: String(v) }))]} onChange={v => setF({ ...f, status: v })} /></Field>
       <button className="btn primary" onClick={load}>Search</button>
     </SearchPanel>
     <DataTable<any> id="ar.items" rows={rows} cols={cols} title="AR_receipts" onRow={r => setOpen(r.id)} tools={<RefreshButton onRefresh={load} />} />
@@ -64,7 +64,7 @@ function ArReceipt({ id, me, back }: { id: number; me: Me; back: () => void }) {
   const applied = plan.lines.reduce((s: number, l: any) => s + Number((l.invoiceCurrency !== (plan.receiptCurrency || d.currency) ? l.amountAppliedFrom : l.amountApplied) || 0), 0);
   const target = plan.receiptCurrency && plan.receiptCurrency !== d.currency ? Number(plan.receiptAmount || 0) : d.amount;
   return <>
-    <button className="btn ghost" onClick={back}>← Back to Customer receipts</button>
+    <div className="crumb"><button className="btn ghost sm" onClick={back}>← Back</button></div>
     <h1>{d.ref} · {amt(d.amount, d.currency)} · {fmtD(d.date)}</h1>
     <div className="card"><div className="prow" style={{ gap: 24, flexWrap: 'wrap' }}>
       <span>Account <b>{d.bank_name} {d.account_num}</b></span><span>Statement <b>{d.statement_number ?? '—'}</b></span><span>Receipt number (UTR) <b>{d.receipt_number}</b></span>
@@ -101,12 +101,11 @@ function ArReceipt({ id, me, back }: { id: number; me: Me; back: () => void }) {
     <h2>3 · What the receipt pays</h2>
     <div className="card">
       <div className="filters">
-        <Field label="Kind"><select disabled={!prep} value={plan.kind} onChange={e => setPlan({ ...plan, kind: e.target.value, lines: e.target.value === 'ADVANCE' ? [{ kind: 'ON_ACCOUNT', orgId: plan.lines[0]?.orgId ?? 102, amountApplied: d.amount, deductions: [] }] : e.target.value === 'CUSTOMER' ? plan.lines.filter((l: any) => l.kind === 'INVOICE') : [] })}>
-          <option value="CUSTOMER">Customer receipt (invoices)</option><option value="ADVANCE">Customer advance (On Account)</option><option value="WATER">Water Division (misc receipt, Taloja)</option><option value="MISC">Other miscellaneous credit</option></select></Field>
-        {['WATER', 'MISC'].includes(plan.kind) && <Field label="Rule"><select disabled={!prep} value={plan.miscRuleId ?? ''} onChange={e => setPlan({ ...plan, miscRuleId: Number(e.target.value) || null })}><option value="">Pick</option>
-          {codes.rules.filter((r: any) => plan.kind === 'WATER' ? r.kind === 'WATER' : r.kind !== 'WATER').map((r: any) => <option key={r.id} value={r.id}>{r.name} · {ouName(r.org_id)}</option>)}</select></Field>}
-        {d.currency === 'INR' && plan.kind !== 'WATER' && <Field label="Invoice currency (FC into INR account)" hint="Receipt in the invoice currency at the bank's rate (5.99v)"><select disabled={!prep} value={plan.receiptCurrency ?? ''} onChange={e => setPlan({ ...plan, receiptCurrency: e.target.value || null })}>
-          <option value="">INR</option>{['USD', 'EUR', 'GBP', 'AED', 'JPY'].map(c => <option key={c}>{c}</option>)}</select></Field>}
+        <Field label="Kind"><Select value={String(plan.kind ?? '')} placeholder={null} disabled={!prep} options={[{ value: 'CUSTOMER', label: `Customer receipt (invoices)` }, { value: 'ADVANCE', label: `Customer advance (On Account)` }, { value: 'WATER', label: `Water Division (misc receipt, Taloja)` }, { value: 'MISC', label: `Other miscellaneous credit` }]} onChange={v => setPlan({ ...plan, kind: v, lines: v === 'ADVANCE' ? [{ kind: 'ON_ACCOUNT', orgId: plan.lines[0]?.orgId ?? 102, amountApplied: d.amount, deductions: [] }] : v === 'CUSTOMER' ? plan.lines.filter((l: any) => l.kind === 'INVOICE') : [] })} /></Field>
+        {['WATER', 'MISC'].includes(plan.kind) && <Field label="Rule"><Select disabled={!prep} value={String(plan.miscRuleId ?? '')} placeholder="Pick"
+          options={codes.rules.filter((r: any) => plan.kind === 'WATER' ? r.kind === 'WATER' : r.kind !== 'WATER').map((r: any) => ({ value: String(r.id), label: `${r.name} · ${ouName(r.org_id)}` }))}
+          onChange={v => setPlan({ ...plan, miscRuleId: Number(v) || null })} /></Field>}
+        {d.currency === 'INR' && plan.kind !== 'WATER' && <Field label="Invoice currency (FC into INR account)" hint="Receipt in the invoice currency at the bank's rate (5.99v)"><Select value={String(plan.receiptCurrency ?? '')} placeholder="INR" disabled={!prep} options={[...['USD', 'EUR', 'GBP', 'AED', 'JPY'].map((c) => ({ value: String(c), label: String(c) }))]} onChange={v => setPlan({ ...plan, receiptCurrency: v || null })} /></Field>}
         {plan.receiptCurrency && plan.receiptCurrency !== d.currency && <Field label={`Net amount in ${plan.receiptCurrency}`} hint={plan.receiptAmount ? `Bank rate ${(d.amount / plan.receiptAmount).toFixed(6)}` : 'INR credited ÷ bank rate'}>
           <input type="number" disabled={!prep} value={plan.receiptAmount ?? ''} onChange={e => setPlan({ ...plan, receiptAmount: Number(e.target.value) || null })} /></Field>}
         <Field label="GL date"><input type="date" disabled={!prep} value={plan.glDate ?? ''} onChange={e => setPlan({ ...plan, glDate: e.target.value })} /></Field>
@@ -117,7 +116,8 @@ function ArReceipt({ id, me, back }: { id: number; me: Me; back: () => void }) {
           <td><input type="number" disabled={!prep} value={l.amountApplied} onChange={e => setLine(k, { amountApplied: Number(e.target.value) })} style={{ width: 120 }} /></td>
           {plan.lines.some((x: any) => x.invoiceCurrency && x.invoiceCurrency !== (plan.receiptCurrency || d.currency)) && <td>{l.invoiceCurrency !== (plan.receiptCurrency || d.currency) && <input type="number" disabled={!prep} value={l.amountAppliedFrom ?? ''} onChange={e => setLine(k, { amountAppliedFrom: Number(e.target.value) })} style={{ width: 120 }} />}</td>}
           <td>{l.kind === 'INVOICE' && <>{(l.deductions ?? []).map((x: any, j: number) => <div key={j} className="prow" style={{ gap: 4 }}>
-            <select disabled={!prep} value={x.code} onChange={e => setLine(k, { deductions: l.deductions.map((y: any, i: number) => i === j ? { ...y, code: e.target.value } : y) })}>{codes.codes.map((c: any) => <option key={c.code} value={c.code}>{c.label}</option>)}</select>
+            <span style={{ display: 'inline-block', minWidth: 220 }}><Select disabled={!prep} value={x.code} placeholder={null} options={codes.codes.map((c: any) => ({ value: c.code, label: c.label }))}
+              onChange={v => setLine(k, { deductions: l.deductions.map((y: any, i: number) => i === j ? { ...y, code: v } : y) })} /></span>
             <input type="number" disabled={!prep} value={x.amount} style={{ width: 100 }} onChange={e => setLine(k, { deductions: l.deductions.map((y: any, i: number) => i === j ? { ...y, amount: Number(e.target.value) } : y) })} />
             {x.owner_status && x.owner_status !== 'NOT_NEEDED' && <Pill k={x.owner_status === 'APPROVED' ? 'ok' : x.owner_status === 'REJECTED' ? 'bad' : 'warn'}>{x.owner_status.toLowerCase()}</Pill>}
             {x.adjustment_number && <span className="small">adj {x.adjustment_number} ({x.adj_type})</span>}
@@ -139,9 +139,9 @@ function ArReceipt({ id, me, back }: { id: number; me: Me; back: () => void }) {
         {['PREPARED', 'HELD', 'ERROR'].includes(d.status) && appr && <><input placeholder="What to correct" value={note} onChange={e => setNote(e.target.value)} style={{ maxWidth: 300 }} />
           <button className="btn" onClick={() => act(() => api(`/api/ar/items/${id}/return`, { note }), 'Returned to the preparer')}>Return</button></>}
         {d.status === 'ERROR' && appr && <button className="btn" onClick={() => act(() => api(`/api/ar/items/${id}/post-again`, {}), 'Sent again')}>Post again (Oracle was not reachable)</button>}
-        {d.status === 'HELD' && appr && <button className="btn" onClick={() => { const g = prompt('New GL date (YYYY-MM-DD)'); const r = g && prompt('Reason (logged)'); if (g && r) act(() => api(`/api/ar/items/${id}/gl-date`, { glDate: g, note: r }), 'GL date changed'); }}>New GL date</button>}
-        {prep && <button className="btn ghost" onClick={() => { const n = prompt('What is this credit (own transfer, refund, interest …)?'); if (n) act(() => api(`/api/ar/items/${id}/not-receipt`, { note: n }), 'Back to the BRS work queue'); }}>Not a customer receipt</button>}
-        {['POSTED', 'RECONCILED', 'REVERSAL'].includes(d.status) && appr && <button className="btn ghost" onClick={() => { const r = prompt('Reason for the reversal (Reverse Payment)'); if (r) act(() => api(`/api/ar/items/${id}/reverse`, { reason: r }), d.status === 'REVERSAL' ? 'Reversed – the alert item is closed' : 'Reversed – prepare it again'); }}>Reverse</button>}
+        {d.status === 'HELD' && appr && <ReasonAction className="btn" label="New GL date" ask="New GL date (an open Receivables period)" type="date" second={{ ask: 'Reason' }} onConfirm={(g, r) => act(() => api(`/api/ar/items/${id}/gl-date`, { glDate: g, note: r }), 'GL date changed')} />}
+        {prep && <ReasonAction label="Not a customer receipt" ask="What is this credit (own transfer, refund, interest …)?" onConfirm={n => act(() => api(`/api/ar/items/${id}/not-receipt`, { note: n }), 'Back to the BRS work queue')} />}
+        {['POSTED', 'RECONCILED', 'REVERSAL'].includes(d.status) && appr && <ReasonAction label="Reverse" ask="Reason for the reversal (Reverse Payment)" confirmLabel="Reverse the receipt" onConfirm={r => act(() => api(`/api/ar/items/${id}/reverse`, { reason: r }), d.status === 'REVERSAL' ? 'Reversed – the alert item is closed' : 'Reversed – prepare it again')} />}
       </div>
     </div>
 
@@ -164,7 +164,7 @@ export function ArDeductions({ me }: { me: Me }) {
   const [rows, setRows] = useState<any[]>([]); const [msg, setMsg] = useState('');
   const load = () => api<any[]>('/api/ar/deductions/pending').then(setRows).catch(e => setMsg(msgOf(e)));
   useEffect(() => { load(); }, []);
-  const decide = async (r: any, ok: boolean) => { const note = ok ? '' : prompt('Reason for the rejection') ?? ''; if (!ok && note.length < 5) return;
+  const decide = async (r: any, ok: boolean, note = '') => {
     try { await api(`/api/ar/deductions/${r.id}/decide`, { approve: ok, note }); load(); } catch (e) { setMsg(msgOf(e)); } };
   const can = has(me, 'SALES_HOD', 'SUPPLY_CHAIN');
   return <>
@@ -173,7 +173,7 @@ export function ArDeductions({ me }: { me: Me }) {
     {msg && <div className="msg bad">{msg}</div>}
     <DataTable<any> id="ar.ded.pending" rows={rows} title="AR_deductions_to_approve" cols={[{ key: 'ref', label: 'Receipt' }, { key: 'date', label: 'Bank date', date: true }, { key: 'customer_name', label: 'Customer' }, { key: 'unit', label: 'Unit' },
       { key: 'trx_number', label: 'Invoice' }, { key: 'label', label: 'Reason' }, { key: 'amount', label: 'Amount', num: true, total: true, render: r => amt(r.amount, r.invoice_currency) }, { key: 'note', label: 'Note' }, { key: 'prepared_by_name', label: 'Prepared by' },
-      { key: 'id', label: '', render: r => can ? <span className="prow" style={{ gap: 4 }}><button className="btn" onClick={() => decide(r, true)}>Approve</button><button className="btn ghost" onClick={() => decide(r, false)}>Reject</button></span> : null }]} tools={<RefreshButton onRefresh={load} />} />
+      { key: 'id', label: '', render: r => can ? <span className="prow" style={{ gap: 4 }}><button className="btn" onClick={() => decide(r, true)}>Approve</button><ReasonAction label="Reject" ask="Reason for the rejection" onConfirm={n => decide(r, false, n)} /></span> : null }]} tools={<RefreshButton onRefresh={load} />} />
   </>;
 }
 
@@ -189,7 +189,7 @@ export function ArRegister() {
     <SearchPanel id="ar.reg" quick={{ label: 'Customer or invoice', value: f.q, onChange: q => setF({ ...f, q }) }} tags={[]} onSearch={load}>
       <Field label="From"><input type="date" value={f.from} onChange={e => setF({ ...f, from: e.target.value })} /></Field>
       <Field label="To"><input type="date" value={f.to} onChange={e => setF({ ...f, to: e.target.value })} /></Field>
-      <Field label="Reason"><select value={f.code} onChange={e => setF({ ...f, code: e.target.value })}><option value="">All</option>{['TDS', 'IGST_TDS', 'CGST_TDS', 'SGST_TDS', 'BANK_CHARGES', 'ROUNDING', 'KPI', 'LD'].map(c => <option key={c}>{c}</option>)}</select></Field>
+      <Field label="Reason"><Select value={String(f.code ?? '')} placeholder="All" options={[...['TDS', 'IGST_TDS', 'CGST_TDS', 'SGST_TDS', 'BANK_CHARGES', 'ROUNDING', 'KPI', 'LD'].map((c) => ({ value: String(c), label: String(c) }))]} onChange={v => setF({ ...f, code: v })} /></Field>
       <button className="btn primary" onClick={load}>Search</button>
     </SearchPanel>
     <DataTable<any> id="ar.register" rows={rows} title="AR_deduction_register" cols={[{ key: 'month', label: 'Month' }, { key: 'date', label: 'Bank date', date: true }, { key: 'ref', label: 'Receipt' }, { key: 'customer_name', label: 'Customer' },
@@ -215,7 +215,7 @@ export function ArAdvances({ me }: { me: Me }) {
     <h1>AR receipts › Advances on account</h1>
     <p className="sub">Customer advances are receipts On Account (goods only – no GST at receipt; tax team to confirm, Notification 66/2017-CT). When the invoice comes, the AR team picks the invoices and the AR approver approves; the portal takes the amount off account and applies it – the bank line stays reconciled.</p>
     {msg && <div className={`msg ${msg.k}`}>{msg.t}</div>}
-    <div className="prow" style={{ gap: 8 }}><select value={org} onChange={e => setOrg(e.target.value)}><option value="">All units</option>{Object.entries(OU_NAMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+    <div className="prow" style={{ gap: 8 }}><Select value={String(org ?? '')} placeholder="All units" options={[...Object.entries(OU_NAMES).map(([k, v]) => ({ value: String(k), label: String(v) }))]} onChange={v => setOrg(v)} /></div>
     <DataTable<any> id="ar.onacct" rows={oa} title="AR_on_account" cols={[{ key: 'receiptNumber', label: 'Receipt' }, { key: 'receiptDate', label: 'Date', date: true }, { key: 'orgId', label: 'Unit', render: r => ouName(r.orgId) },
       { key: 'customerName', label: 'Customer' }, { key: 'onAccount', label: 'On account', num: true, total: true, render: r => amt(r.onAccount, r.currency) }]} onRow={r => has(me, 'AR_TEAM') && choose(r)} />
     {pick && <div className="card"><h3>Apply {pick.receiptNumber} ({amt(pick.onAccount, pick.currency)}) to invoices of {pick.customerName}</h3>
@@ -227,7 +227,7 @@ export function ArAdvances({ me }: { me: Me }) {
       { key: 'lines', label: 'Invoices', render: r => (r.lines ?? []).map((l: any) => `${l.trxNumber} ${l.amount}`).join(', ') }, { key: 'status', label: 'Status' }, { key: 'error', label: 'Message' },
       { key: 'prepared_by_name', label: 'Prepared by' }, { key: 'approved_by_name', label: 'Approved by' },
       { key: 'id', label: '', render: r => r.status === 'PREPARED' && appr ? <span className="prow" style={{ gap: 4 }}><button className="btn" onClick={async () => { try { await api(`/api/ar/moves/${r.id}/approve`, {}); load(); } catch (e) { setMsg({ k: 'bad', t: msgOf(e) }); } }}>Approve</button>
-        <button className="btn ghost" onClick={async () => { const n = prompt('What to correct'); if (n) { try { await api(`/api/ar/moves/${r.id}/return`, { note: n }); load(); } catch (e) { setMsg({ k: 'bad', t: msgOf(e) }); } } }}>Return</button></span> : null }]} />
+        <ReasonAction label="Return" ask="What to correct" onConfirm={async n => { try { await api(`/api/ar/moves/${r.id}/return`, { note: n }); load(); } catch (e) { setMsg({ k: 'bad', t: msgOf(e) }); } }} /></span> : null }]} />
   </>;
 }
 
@@ -236,7 +236,7 @@ export function ArControl({ me }: { me: Me }) {
   const [rows, setRows] = useState<any[]>([]); const [acc, setAcc] = useState<any[]>([]); const [msg, setMsg] = useState('');
   const load = () => { api<any[]>('/api/ar/control').then(setRows).catch(e => setMsg(msgOf(e))); api<any[]>('/api/ar/accounts').then(setAcc).catch(() => {}); };
   useEffect(() => { load(); }, []);
-  const sw = async (a: any) => { const tested = a.ar_on ? '' : prompt('Evidence of the account\'s own EBS_TEST load test (date, workbook)') ?? ''; if (!a.ar_on && tested.length < 5) return;
+  const sw = async (a: any, tested = '') => {
     try { await api(`/api/ar/accounts/${a.id}/switch`, { on: !a.ar_on, tested }); load(); } catch (e) { setMsg(msgOf(e)); } };
   return <>
     <h1>AR receipts › Daily control</h1>
@@ -251,7 +251,7 @@ export function ArControl({ me }: { me: Me }) {
     <p className="small">Each account is switched on only after its own EBS_TEST load test (AR Head). Until then its customer credits keep the bank's number.</p>
     <DataTable<any> id="ar.accounts" rows={acc} cols={[{ key: 'bank_name', label: 'Bank' }, { key: 'account_num', label: 'Account' }, { key: 'currency', label: 'Currency' }, { key: 'load_to_oracle', label: 'Portal loads to Oracle', render: r => r.load_to_oracle ? 'Yes' : 'No' },
       { key: 'ar_on', label: 'UTR rules on', render: r => <Pill k={r.ar_on ? 'ok' : ''}>{r.ar_on ? 'on' : 'off'}</Pill> }, { key: 'ar_tested', label: 'Load test' },
-      { key: 'id', label: '', render: r => has(me, 'AR_HEAD') ? <button className="btn ghost" onClick={() => sw(r)}>{r.ar_on ? 'Switch off' : 'Switch on'}</button> : null }]} />
+      { key: 'id', label: '', render: r => has(me, 'AR_HEAD') ? r.ar_on ? <ConfirmAction label="Switch off" question={`Stop automatic receipts on ${r.account_num}?`} onConfirm={() => sw(r)} /> : <ReasonAction label="Switch on" ask="Evidence of the account's own EBS_TEST load test (date, workbook)" onConfirm={t => sw(r, t)} /> : null }]} />
   </>;
 }
 
@@ -270,7 +270,7 @@ export function ArRealisation() {
 }
 
 export function ArStatements({ me }: { me: Me }) {
-  const [rows, setRows] = useState<any[]>([]); const [sp, setSp] = useState<any[]>([]); const [open, setOpen] = useState<any>(null); const [rem, setRem] = useState<Record<string, any>>({}); const [msg, setMsg] = useState<{ k: string; t: string } | null>(null);
+  const [rows, setRows] = useState<any[]>([]); const [sp, setSp] = useState<any[]>([]); const [spPick, setSpPick] = useState(''); const [open, setOpen] = useState<any>(null); const [rem, setRem] = useState<Record<string, any>>({}); const [msg, setMsg] = useState<{ k: string; t: string } | null>(null);
   const load = () => { api<any[]>('/api/ar/statements').then(setRows).catch(e => setMsg({ k: 'bad', t: msgOf(e) })); api<any>('/api/masters/ar_sales_person').then(x => setSp(x.rows.filter((r: any) => r.status === 'ACTIVE'))).catch(() => {}); };
   useEffect(() => { load(); }, []);
   const show = async (id: number) => { const s = await api<any>(`/api/ar/statements/${id}`); setOpen(s); setRem(s.remarks ?? {}); };
@@ -280,8 +280,8 @@ export function ArStatements({ me }: { me: Me }) {
     <h1>AR receipts › Outstanding statements</h1>
     <p className="sub">Statements go to sales persons, not customers – at month start (drafts made by the portal) and whenever the AR team asks. The AR team reviews, adds remarks and sends; the full DK AR Aging Report (Blitz) stays for internal use.</p>
     {msg && <div className={`msg ${msg.k}`}>{msg.t}</div>}
-    {can && <div className="prow" style={{ gap: 8 }}><select id="spsel">{sp.map(s => <option key={s.id} value={s.id}>{s.salesrep} · {s.email}</option>)}</select>
-      <button className="btn" onClick={() => act(() => api('/api/ar/statements', { salesPersonIds: [Number((document.getElementById('spsel') as HTMLSelectElement).value)] }), 'Draft made')}>Make a draft</button>
+    {can && <div className="prow" style={{ gap: 8 }}><span style={{ display: 'inline-block', minWidth: 320 }}><Select value={spPick} placeholder="Pick the sales person" options={sp.map(s => ({ value: String(s.id), label: `${s.salesrep} · ${s.email}` }))} onChange={setSpPick} /></span>
+      <button className="btn" disabled={!spPick} onClick={() => act(() => api('/api/ar/statements', { salesPersonIds: [Number(spPick)] }), 'Draft made')}>Make a draft</button>
       <button className="btn ghost" onClick={() => act(() => api('/api/ar/statements', { salesPersonIds: sp.map(s => s.id) }), 'Drafts made for every sales person')}>Drafts for all</button></div>}
     <DataTable<any> id="ar.statements" rows={rows} title="AR_statements" onRow={r => show(r.id)} cols={[{ key: 'ref', label: 'Reference' }, { key: 'salesrep', label: 'Sales person' }, { key: 'email', label: 'E-mail' }, { key: 'as_of', label: 'As of', date: true },
       { key: 'invoices', label: 'Invoices', num: true }, { key: 'status', label: 'Status' }, { key: 'sent_at', label: 'Sent', render: r => fmtDT(r.sent_at) }, { key: 'sent_by_name', label: 'Sent by' }]} tools={<RefreshButton onRefresh={load} />} />
@@ -312,8 +312,8 @@ export function BankGuarantees({ me }: { me: Me }) {
     {msg && <div className={`msg ${msg.k}`}>{msg.t}</div>}
     {tab === 'reg' && <>
       <SearchPanel id="bg.reg" quick={{ label: 'BG, PO, supplier or reference', value: f.q, onChange: q => setF({ ...f, q }) }} tags={[]} onSearch={load}>
-        <Field label="Status"><select value={f.status} onChange={e => setF({ ...f, status: e.target.value })}><option value="ACTIVE,EXPIRED">Active and expired</option><option value="">All</option>{Object.keys(BS).map(s => <option key={s}>{s}</option>)}</select></Field>
-        <Field label="Kind"><select value={f.kind} onChange={e => setF({ ...f, kind: e.target.value })}><option value="">Both</option><option>PBG</option><option>ABG</option></select></Field>
+        <Field label="Status"><Select value={String(f.status ?? '')} placeholder="All" options={[{ value: 'ACTIVE,EXPIRED', label: `Active and expired` }, ...Object.keys(BS).map((s) => ({ value: String(s), label: String(s) }))]} onChange={v => setF({ ...f, status: v })} /></Field>
+        <Field label="Kind"><Select value={String(f.kind ?? '')} placeholder="Both" options={[{ value: `PBG`, label: `PBG` }, { value: `ABG`, label: `ABG` }]} onChange={v => setF({ ...f, kind: v })} /></Field>
         <button className="btn primary" onClick={load}>Search</button>
       </SearchPanel>
       {ap && <button className="btn primary" onClick={() => setEd({ kind: 'PBG', orgId: 722, currency: 'INR', electronic: false })}>Record a guarantee</button>}
@@ -332,8 +332,8 @@ export function BankGuarantees({ me }: { me: Me }) {
 function BgForm({ v, set, save, cancel }: { v: any; set: (x: any) => void; save: () => void; cancel: () => void }) {
   const t = (k: string, label: string, type = 'text', req = false) => <Field label={label} req={req}><input type={type} value={v[k] ?? ''} onChange={e => set({ ...v, [k]: type === 'number' ? Number(e.target.value) : e.target.value })} /></Field>;
   return <div className="card"><div className="filters">
-    <Field label="Kind" req><select value={v.kind} onChange={e => set({ ...v, kind: e.target.value })}><option>PBG</option><option>ABG</option></select></Field>
-    <Field label="Unit" req><select value={v.orgId} onChange={e => set({ ...v, orgId: Number(e.target.value) })}>{Object.entries(OU_NAMES).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Field>
+    <Field label="Kind" req><Select value={String(v.kind ?? '')} placeholder={null} options={[{ value: `PBG`, label: `PBG` }, { value: `ABG`, label: `ABG` }]} onChange={sv => set({ ...v, kind: sv })} /></Field>
+    <Field label="Unit" req><Select value={String(v.orgId ?? '')} placeholder={null} options={[...Object.entries(OU_NAMES).map(([k, n]) => ({ value: String(k), label: String(n) }))]} onChange={sv => set({ ...v, orgId: Number(sv) })} /></Field>
     {t('plant', 'Plant')}{t('poNumber', 'PO number', 'text', true)}{t('bgNumber', 'BG number', 'text', true)}{t('bankName', 'Issuing bank')}{t('bankBranch', 'Branch')}{t('amount', 'Amount', 'number', true)}{t('currency', 'Currency')}
     {t('issueDate', 'Issue date', 'date')}{t('expiryDate', 'Expiry (validity) date', 'date', true)}{t('claimDate', 'Claim date', 'date')}
     <Field label="Electronic BG"><input type="checkbox" checked={!!v.electronic} onChange={e => set({ ...v, electronic: e.target.checked })} /></Field>
@@ -350,7 +350,7 @@ function BgOne({ id, me, back }: { id: number; me: Me; back: () => void }) {
   const act = async (fn: () => Promise<any>, ok: string) => { try { await fn(); setMsg({ k: 'ok', t: ok }); setForm(null); await load(); } catch (e) { setMsg({ k: 'bad', t: msgOf(e) }); } };
   const pending = g.actions.find((a: any) => a.status === 'PENDING'); const approved = g.actions.find((a: any) => a.status === 'APPROVED');
   return <>
-    <button className="btn ghost" onClick={back}>← Back to Bank guarantees</button>
+    <div className="crumb"><button className="btn ghost sm" onClick={back}>← Back</button></div>
     <h1>{g.ref} · {g.kind} {g.bg_number} · PO {g.po_number}</h1>
     <div className="card"><div className="prow" style={{ gap: 24, flexWrap: 'wrap' }}><span>{g.supplier_name}</span><span>{g.unit}{g.plant ? ` · ${g.plant}` : ''}</span><span>{amt(g.amount, g.currency)}</span>
       <span>Issue {fmtD(g.issue_date)}</span><span>Expiry <b>{fmtD(g.expiry_date)}</b></span><span>Claim {fmtD(g.claim_date)}</span><span>{g.electronic ? 'Electronic BG' : 'Paper original'}</span><Pill k={BS[g.status]}>{g.status.toLowerCase()}</Pill></div>
@@ -364,11 +364,11 @@ function BgOne({ id, me, back }: { id: number; me: Me; back: () => void }) {
         <button className="btn ghost" onClick={() => setForm({ t: 'action', kind: 'INVOKE', buyerName: '', buyerConfirmedAt: '', reason: '' })}>Invoke</button></div>}
       {pending && <div className="msg info">{pending.kind === 'RETURN' ? 'Return' : 'Invocation'} waits for the AP Manager · buyer {pending.buyer_name} confirmed {fmtD(pending.buyer_confirmed_at)} · {pending.reason}
         {apm && <span className="prow" style={{ gap: 6 }}><button className="btn primary" onClick={() => act(() => api(`/api/bg/actions/${pending.id}/approve`, {}), 'Approved')}>Approve</button>
-          <button className="btn ghost" onClick={() => { const n = prompt('Reason'); if (n) act(() => api(`/api/bg/actions/${pending.id}/reject`, { note: n }), 'Rejected'); }}>Reject</button></span>}</div>}
+          <ReasonAction label="Reject" ask="Reason for the rejection" onConfirm={n => act(() => api(`/api/bg/actions/${pending.id}/reject`, { note: n }), 'Rejected')} /></span>}</div>}
       {approved && ap && <button className="btn primary" onClick={() => setForm(approved.kind === 'RETURN' ? { t: 'close', returnedTo: '', address: '', mobile: '', returnedDate: '', courier: '', pod: '' } : { t: 'close', invokeRef: '', invokedDate: '' })}>{approved.kind === 'RETURN' ? 'Enter the return (POD)' : 'Enter the invocation'}</button>}
       {form && <div className="filters">{Object.keys(form).filter(k => k !== 't' && k !== 'kind').map(k => <Field key={k} label={k.replace(/([A-Z])/g, ' $1').toLowerCase()}>
         <input type={/Date|At$/.test(k) ? 'date' : 'text'} value={form[k]} onChange={e => setForm({ ...form, [k]: e.target.value })} /></Field>)}
-        {form.t === 'action' && <Field label="Buyer's mail (file)"><input type="file" onChange={async e => { const fl = e.target.files?.[0]; if (fl) setForm({ ...form, evidence: await fileToUpload(fl) }); }} /></Field>}
+        {form.t === 'action' && <Field label="Buyer's mail (file)"><FileButton label={form.evidence ? `Attached: ${form.evidence.fileName} – replace` : 'Attach the buyer\'s mail'} onFile={async fl => setForm({ ...form, evidence: await fileToUpload(fl) })} /></Field>}
         <button className="btn primary" onClick={() => act(() => api(form.t === 'extend' ? `/api/bg/${id}/extend` : form.t === 'action' ? `/api/bg/${id}/actions` : `/api/bg/${id}/close`, form), 'Saved')}>Save</button><button className="btn ghost" onClick={() => setForm(null)}>Cancel</button></div>}
     </div>
     {g.chain.length > 0 && <><h2>Earlier / later records of this guarantee</h2><DataTable<any> id="bg.chain" rows={g.chain} cols={[{ key: 'ref', label: 'Reference' }, { key: 'bg_number', label: 'BG number' }, { key: 'expiry_date', label: 'Expiry', date: true }, { key: 'status', label: 'Status' }]} /></>}
@@ -384,7 +384,7 @@ function BgPo({ me }: { me: Me }) {
   const look = async () => { try { const x = await api<any>(`/api/bg/po/${q.orgId}/${encodeURIComponent(q.po)}`); setD(x); setReq(x.requirement ? { pbgRequired: x.requirement.pbg_required, pbgAmount: Number(x.requirement.pbg_amount ?? 0), abgRequired: x.requirement.abg_required, note: x.requirement.note ?? '' } : { pbgRequired: false, pbgAmount: x.suggestedPbg ?? 0, abgRequired: false, note: '' }); } catch (e) { setMsg({ k: 'bad', t: msgOf(e) }); } };
   const save = async () => { try { await api('/api/bg/requirement', { orgId: Number(q.orgId), poNumber: q.po, ...req }); setMsg({ k: 'ok', t: 'Requirement saved' }); look(); } catch (e) { setMsg({ k: 'bad', t: msgOf(e) }); } };
   return <div className="card">
-    <div className="prow" style={{ gap: 8 }}><select value={q.orgId} onChange={e => setQ({ ...q, orgId: e.target.value })}>{Object.entries(OU_NAMES).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select>
+    <div className="prow" style={{ gap: 8 }}><Select value={String(q.orgId ?? '')} placeholder={null} options={[...Object.entries(OU_NAMES).map(([k, n]) => ({ value: String(k), label: String(n) }))]} onChange={v => setQ({ ...q, orgId: v })} />
       <input placeholder="PO number" value={q.po} onChange={e => setQ({ ...q, po: e.target.value })} /><button className="btn primary" onClick={look}>Show</button></div>
     {msg && <div className={`msg ${msg.k}`}>{msg.t}</div>}
     {d && <>
@@ -416,7 +416,7 @@ function BgUploads({ me }: { me: Me }) {
   const [rows, setRows] = useState<any[]>([]); const [msg, setMsg] = useState<{ k: string; t: string } | null>(null);
   const load = () => api<any[]>('/api/bg/uploads').then(setRows).catch(e => setMsg({ k: 'bad', t: msgOf(e) }));
   useEffect(() => { load(); }, []);
-  const decide = async (r: any, v: string) => { try { const x = await api<any>(`/api/bg/uploads/${r.id}/${v}`, { note: v === 'reject' ? prompt('Reason') ?? '' : '' }); setMsg({ k: 'ok', t: v === 'approve' ? `${x.loaded} guarantee(s) loaded` : 'Rejected' }); load(); } catch (e) { setMsg({ k: 'bad', t: msgOf(e) }); } };
+  const decide = async (r: any, v: string, note = '') => { try { const x = await api<any>(`/api/bg/uploads/${r.id}/${v}`, { note }); setMsg({ k: 'ok', t: v === 'approve' ? `${x.loaded} guarantee(s) loaded` : 'Rejected' }); load(); } catch (e) { setMsg({ k: 'bad', t: msgOf(e) }); } };
   return <>
     <p className="small">Existing guarantees at go-live: fill the template (columns of the AP tracker; "BG Issue Dt / Validity" split into Issue date and Expiry date), upload it; the portal checks each row and a second AP user approves the load.</p>
     <div className="prow" style={{ gap: 8 }}><a className="btn ghost" href="/api/bg/template">Download the template</a>
@@ -425,7 +425,7 @@ function BgUploads({ me }: { me: Me }) {
     {msg && <div className={`msg ${msg.k}`}>{msg.t}</div>}
     <DataTable<any> id="bg.uploads" rows={rows} cols={[{ key: 'file_name', label: 'File' }, { key: 'rows', label: 'Rows', num: true }, { key: 'problems', label: 'Problems', render: r => (r.problems ?? []).join('; ') }, { key: 'status', label: 'Status' },
       { key: 'uploaded_by_name', label: 'Uploaded by' }, { key: 'uploaded_at', label: 'Uploaded', render: r => fmtDT(r.uploaded_at) }, { key: 'decided_by_name', label: 'Decided by' },
-      { key: 'id', label: '', render: r => r.status === 'PENDING' && has(me, 'AP_FINANCE') && Number(r.uploaded_by) !== me.id ? <span className="prow" style={{ gap: 4 }}><button className="btn" onClick={() => decide(r, 'approve')}>Approve</button><button className="btn ghost" onClick={() => decide(r, 'reject')}>Reject</button></span> : null }]} />
+      { key: 'id', label: '', render: r => r.status === 'PENDING' && has(me, 'AP_FINANCE') && Number(r.uploaded_by) !== me.id ? <span className="prow" style={{ gap: 4 }}><button className="btn" onClick={() => decide(r, 'approve')}>Approve</button><ReasonAction label="Reject" ask="Reason for the rejection" onConfirm={n => decide(r, 'reject', n)} /></span> : null }]} />
   </>;
 }
 
@@ -447,7 +447,7 @@ function AlertCard({ d, id, me, act }: { d: any; id: number; me: Me; act: (fn: (
           <input placeholder="Where you saw it (statement / net banking) and what you checked" value={how} onChange={e => setHow(e.target.value)} style={{ minWidth: 380 }} />
           <button className="btn primary" onClick={() => act(() => api(`/api/ar/items/${id}/confirm-credit`, { how }), 'Credit confirmed')}>Confirm the credit</button></div>}
       {d.returned_note && <div className="msg warn">{d.returned_note}</div>}
-      {(prep || appr) && !['CANCELLED', 'REVERSAL', 'NOT_RECEIPT'].includes(d.status) && <button className="btn ghost" onClick={() => { const n = prompt('Credit not received or returned - what did the bank say?'); if (n) act(() => api(`/api/ar/items/${id}/credit-returned`, { note: n }), 'Marked'); }}>Credit not received / returned</button>}
+      {(prep || appr) && !['CANCELLED', 'REVERSAL', 'NOT_RECEIPT'].includes(d.status) && <ReasonAction label="Credit not received / returned" ask="What did the bank say?" onConfirm={n => act(() => api(`/api/ar/items/${id}/credit-returned`, { note: n }), 'Marked')} />}
     </div></>;
 }
 
@@ -476,12 +476,12 @@ export function ArAlerts({ me }: { me: Me }) {
       {prep && <label className="btn">Upload saved alert (.msg, .eml, .txt)<input type="file" hidden accept=".msg,.eml,.txt" onChange={async e => {
         const fl = e.target.files?.[0]; if (!fl) return; const u = await fileToUpload(fl);
         try { const r: any = await api('/api/ar/alerts/upload', { name: u.fileName, data: u.base64 }); setMsg({ k: r.status === 'TAKEN' ? 'ok' : 'warn', t: `${SW[r.status] ?? r.status}${r.note ? `: ${r.note}` : ''}` }); load(); } catch (er) { setMsg({ k: 'bad', t: msgOf(er) }); } }} /></label>}
-      <select value={f.status} onChange={e => setF({ ...f, status: e.target.value })}><option value="">All results</option>{Object.entries(SW).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+      <Select value={String(f.status ?? '')} placeholder="All results" options={[...Object.entries(SW).map(([k, v]) => ({ value: String(k), label: String(v) }))]} onChange={v => setF({ ...f, status: v })} />
       <input placeholder="UTR, payer or alert" value={f.q} onChange={e => setF({ ...f, q: e.target.value })} onKeyDown={e => { if (e.key === 'Enter') load(); }} style={{ maxWidth: 260 }} />
       <RefreshButton onRefresh={load} />
     </div>
-    <DataTable<any> id="ar.alerts" rows={d.rows} cols={[...cols, { key: 'pick', label: '', render: r => r.status === 'NO_ACCOUNT' && prep ? <select defaultValue="" onChange={async e => {
-      try { await api(`/api/ar/alerts/${r.id}/account`, { accountId: Number(e.target.value) }); setMsg({ k: 'ok', t: 'Receipt item made' }); load(); } catch (er) { setMsg({ k: 'bad', t: msgOf(er) }); } }}>
-      <option value="">Pick the account</option>{accounts.filter(a => a.active && a.bank_code === r.bank_code && String(a.account_num).endsWith(String(r.account_mask ?? '').replace(/\D/g, ''))).map(a => <option key={a.id} value={a.id}>{a.account_num} · {ouName(a.org_id)}</option>)}</select> : null }]} title="Bank_credit_alerts" />
+    <DataTable<any> id="ar.alerts" rows={d.rows} cols={[...cols, { key: 'pick', label: '', render: r => r.status === 'NO_ACCOUNT' && prep ? <span style={{ display: 'inline-block', minWidth: 240 }}><Select value="" placeholder="Pick the account"
+      options={accounts.filter(a => a.active && a.bank_code === r.bank_code && String(a.account_num).endsWith(String(r.account_mask ?? '').replace(/\D/g, ''))).map(a => ({ value: String(a.id), label: `${a.account_num} · ${ouName(a.org_id)}` }))}
+      onChange={async v => { if (!v) return; try { await api(`/api/ar/alerts/${r.id}/account`, { accountId: Number(v) }); setMsg({ k: 'ok', t: 'Receipt item made' }); load(); } catch (er) { setMsg({ k: 'bad', t: msgOf(er) }); } }} /></span> : null }]} title="Bank_credit_alerts" />
   </>;
 }
