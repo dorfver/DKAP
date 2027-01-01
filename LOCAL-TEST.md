@@ -766,6 +766,21 @@ Start with `start-local.cmd` (or `start-local-oracle.cmd` for the Oracle steps, 
 16. **Bank guarantees (rows 14 / 15):** Invoices › Bank guarantees › Record a PBG on a PO (the supplier comes from the PO; an expiry before the received date warns); PO guarantees › requirement (PBG 10 % suggested, ABG yes / no); with `bg_control.abgForAdvanceFrom` set, an advance on a PO without a received ABG stops at the checks; Extension makes a new record; Return → AP Manager approves (needs `letterNext`) → letter DKCL/RTN/BGnnn opens for print → enter courier and POD → Returned; an ABG return before expiry is refused; Excel upload → a second AP user approves; with `holdFrom` set, a PO bill in Oracle of a PO whose PBG is missing shows in Holds to apply.
 
 
+## v48l (31-Dec) – BRS-only roles, set-up review fixes, sales persons by rule, grouped menus
+
+1. Menu › Masters shows 7 groups (Organisation & People, AP Bills & Approvals, Tax & Compliance, AR Receipts, Bank Reconciliation, Employee Expenses, Settings); Administration 3 (Users & Access, Oracle, Services & Tools). A group opens a page of tiles; a tile opens the page with "← Masters › <group>". Menu search "mileage" finds Expense Mileage Rates.
+2. Titles in Title Case (Employee Master, AR Receipt Methods, Department ↔ Cost Centre …).
+3. Users and Roles: give a BRS Preparer the BRS Reviewer role → refused ("cannot be held by one person").
+4. AP Finance user: BRS pages open, no Upload / Decide / Prepare buttons. BRS Preparer: upload, queue decisions, charge rules, Prepare. BRS Reviewer: Review and sign / Return; a reviewer cannot prepare.
+5. BRS Owners: the pick list shows BRS Preparer, BRS Reviewer and EXIM Team users only.
+6. Masters › Bank Reconciliation › BRS Activities: per unit activities, no receipt method section; Settings no longer lists BRS activities.
+7. Bank Accounts (BRS) › Add account: no Phase; fields on one grid (From Oracle / Portal settings).
+8. Any master: View shows the same form as Add / Change (read-only) with Change and ← Back. AR Receipt Methods › Change shows the bank account and unit (grey) and the method list.
+9. AR Deduction Activities: GL account shown next to the Oracle activity (column and form, view only).
+10. AR Sales Persons: Add with an employee (e-mail from the master); a person not in the master with a Dorf Ketal e-mail; a non-Dorf Ketal e-mail is refused.
+11. AR Sales Person Rules › Upload rules (Excel) with the first-load file; the uploader cannot approve; a second AR approver / AR Head approves → rules active, sales persons added. AR receipts › Invoice Sales Persons: By rule / Rules disagree / No rule; confirm one with a reason; the statement of that person then holds it; intercompany / FPS / scrap invoices get no statement.
+12. Indexer bill page: Cancel with nothing changed goes straight back to the queue; with a change it asks "Leave without saving what you changed?". PO advance whose PO terms have no % but whose Note to Vendor says "30% advance": the check shows 30 % "from the PO's Note to Vendor – AP to confirm".
+
 ## v48k (30-Dec) – review of v48f – v48j1 (no pop-ups, Oracle lists, employee master linkage)
 1. **No pop-ups:** every Reject / Return / Reverse / Not a receipt / Credit returned / GL date / switch-on asks for the reason in a box on the page under the button (Confirm / Cancel); Remove role, Discard draft, Delete saved, Read again, Full load ask "Sure? Yes / No" on the page. No browser box anywhere.
 2. **Forms in the page:** BRS work-queue decision, Charge rule, Bank account, BRS owners, Masters › View, My work Reassign / MSME done, Close advance – each opens as its own page with ← Back.

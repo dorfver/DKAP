@@ -4,6 +4,7 @@
 // ar_move (UNAPPLY_ON_ACCOUNT + APPLY), ar_reverse (AR_RECEIPT_API_PUB.REVERSE) and ar_clear_multi (CE_AUTO_BANK_CLEAR1.RECONCILE_TRX +
 // CE_AUTO_BANK_CLEAR.UPDATE_LINE_STATUS after CEP_STANDARD.INIT_SECURITY, receipts only, 5.26 / 5.99zq conditions).
 import type { OracleSource } from '../oracle.js';
+import type { InvAttr } from './salesRules.js';
 
 export type ArInvoice = { customerTrxId: number; paymentScheduleId: number; trxNumber: string; trxDate: string; dueDate: string | null; orgId: number;
   customerId: number; customerNumber: string; customerName: string; siteUseId: number | null; currency: string; original: number; balance: number;
@@ -40,6 +41,8 @@ export interface ArOracle {
   clearMulti(p: { statementLineId: number; receipts: { cashReceiptId: number; orgId: number; amount: number }[] }): Promise<{ status: string; message: string }>;
   unrealised(blBefore: string): Promise<RealisationRow[]>;
   outstanding(salesrep: string | null, orgId: number | null): Promise<OutstandingRow[]>;
+  /** v48l (row 64): what the AR sales person rules look at, per open invoice (views v1.47 V84) */
+  invAttrs(): Promise<InvAttr[]>;
 }
 
 const PKG = 'apps.xxdk_ap_portal_pkg';
@@ -139,6 +142,13 @@ export function arOracle(ora: OracleSource): ArOracle {
         .map(r => ({ orgId: Number(r.org_id), customerName: String(r.party_name), location: r.location ?? null, itemDescription: r.item_description ?? null, trxNumber: String(r.trx_number),
           trxDate: day(r.trx_date)!, dueDate: day(r.due_date), customerPo: r.customer_po ?? null, commercialInvoice: r.commercial_invoice ?? null, currency: String(r.invoice_currency_code),
           original: Number(r.amount_due_original), balance: Number(r.amount_due_remaining), salesrep: r.salesrep_name ?? null, customerTrxId: Number(r.customer_trx_id) }));
+    },
+    async invAttrs() {
+      return (await ora.select(`SELECT customer_trx_id, org_id, trx_number, customer_number, trx_type, bill_to_site, bill_to_city, ship_to_site, ship_to_city, item_descriptions, warehouse_codes
+                                  FROM apps.xxdk_ap_portal_ar_inv_attr_v WHERE org_id IN (722, 102, 1193, 1499, 1801)`))
+        .map(r => ({ customerTrxId: Number(r.customer_trx_id), orgId: Number(r.org_id), trxNumber: String(r.trx_number), customerNumber: String(r.customer_number ?? ''), trxType: r.trx_type ?? null,
+          billToSite: r.bill_to_site ?? null, billToCity: r.bill_to_city ?? null, shipToSite: r.ship_to_site ?? null, shipToCity: r.ship_to_city ?? null, items: r.item_descriptions ?? null,
+          warehouses: r.warehouse_codes ?? null }));
     },
   };
 }

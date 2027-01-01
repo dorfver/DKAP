@@ -40,7 +40,7 @@ export function BrsStatements({ me }: { me: Me }) {
       <Field label="Status"><Select value={String(f.status ?? '')} placeholder="All" options={[...Object.keys(ST).map((s) => ({ value: String(s), label: String(s) }))]} onChange={v => setF({ ...f, status: v })} /></Field>
       <button className="btn primary" onClick={load}>Search</button>
     </SearchPanel>
-    {has(me, 'AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER') && <BrsUpload accounts={accounts} done={load} />}
+    {has(me, 'BRS_PREPARER', 'EXIM_TEAM') && <BrsUpload accounts={accounts} done={load} />}
     <DataTable<any> id="brs.statements" rows={rows} cols={cols} title="BRS_statements" onRow={r => setOpen(r.id)} tools={<RefreshButton onRefresh={load} />} />
   </>;
 }
@@ -67,7 +67,7 @@ function BrsStatement({ id, back, me }: { id: number; back: () => void; me: Me }
       <span>Credits <b>{inr(Number(s.total_cr))}</b> ({s.cr_count})</span><span>Closing <b>{inr(Number(s.closing))}</b></span><Pill k={ST[s.status]}>{s.status}</Pill></div>
       {(s.checks ?? []).length > 0 && <div className="msg bad">{s.checks.join('; ')}</div>}
       {s.error && <div className="msg bad">{s.error}</div>}
-      {['ERROR', 'CHECK_FAILED', 'HELD'].includes(s.status) && has(me, 'AP_FINANCE', 'AP_MANAGER') && <div className="prow" style={{ gap: 8 }}>
+      {['ERROR', 'CHECK_FAILED', 'HELD'].includes(s.status) && has(me, 'BRS_PREPARER', 'EXIM_TEAM') && <div className="prow" style={{ gap: 8 }}>
         <input placeholder="Why it may go on (logged)" value={note} onChange={e => setNote(e.target.value)} style={{ maxWidth: 420 }} /><button className="btn" onClick={retry}>Try again</button></div>}
       {msg && <div className="msg bad">{msg}</div>}</div>
     <DataTable<any> id="brs.lines" rows={s.lines} cols={cols} title={`BRS_${s.ref}`} />
@@ -139,7 +139,7 @@ export function BrsQueue({ me }: { me: Me }) {
       <Select value={String(f.status ?? '')} placeholder={null} options={[{ value: 'OPEN', label: `Open` }, { value: 'DONE', label: `Done` }]} onChange={v => setF({ ...f, status: v })} />
       <label><input type="checkbox" checked={f.mine === '1'} onChange={e => setF({ ...f, mine: e.target.checked ? '1' : '' })} /> Mine only</label></div>
     {msg && <div className="msg bad">{msg}</div>}
-    <DataTable<any> id="brs.queue" rows={d.rows} cols={cols} title="BRS_queue" onRow={r => r.status === 'OPEN' && has(me, 'AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER') && setAct(r)} tools={<RefreshButton onRefresh={load} />} />
+    <DataTable<any> id="brs.queue" rows={d.rows} cols={cols} title="BRS_queue" onRow={r => r.status === 'OPEN' && has(me, 'BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM') && setAct(r)} tools={<RefreshButton onRefresh={load} />} />
     {act && <QueueDecide q={act} close={() => { setAct(null); load(); }} />}
   </>;
 }
@@ -175,7 +175,7 @@ export function BrsRules({ me }: { me: Me }) {
   const load = () => api<any[]>('/api/brs/rules').then(setRows).catch(e => setMsg(e.message));
   useEffect(() => { load(); }, []);
   const save = async () => { try { await api('/api/brs/rules', ed); setEd(null); load(); } catch (e: any) { setMsg(e.message); } };
-  const can = has(me, 'EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER');
+  const can = has(me, 'EXIM_TEAM', 'BRS_PREPARER');
   return <>
     <h1>Bank reconciliation › Charge rules</h1>
     <p className="sub">Words in the bank text decide the charge kind; the unit comes from the payment / receipt of the bank reference, the guarantee register, a fixed unit or its charge line (GST). One person decides a rule (Decision Log 5.15); charges above the limit go to the queue (₹ 50,000). New and changed rules are listed in the monthly BRS review.</p>
@@ -195,7 +195,7 @@ export function BrsRules({ me }: { me: Me }) {
       <Field label="Active"><Select value={String(ed.active ? '1' : '0')} placeholder={null} options={[{ value: '1', label: `Yes` }, { value: '0', label: `No` }]} onChange={v => setEd({ ...ed, active: v === '1' })} /></Field>
       <Field label="Note (logged)" req full><input value={ed.note} onChange={e => setEd({ ...ed, note: e.target.value })} /></Field></div>
       {msg && <div className="msg bad">{msg}</div>}
-      <div className="prow" style={{ gap: 8 }}><button className="btn primary" onClick={save}>Save</button><button className="btn ghost" onClick={() => setEd(null)}>Cancel</button></div></InPage>}
+      <div className="prow" style={{ gap: 8, marginTop: 16 }}><button className="btn primary" onClick={save}>Save</button><button className="btn ghost" onClick={() => setEd(null)}>Cancel</button></div></InPage>}
   </>;
 }
 
@@ -233,8 +233,8 @@ export function BrsMonthly({ me }: { me: Me }) {
         {d.saved && <Pill k={d.saved.status === 'REVIEWED' ? 'ok' : 'warn'}>{d.saved.status}</Pill>}</div>
       <div className="prow" style={{ gap: 8 }}>
         <input placeholder="Note" value={note} onChange={e => setNote(e.target.value)} style={{ maxWidth: 360 }} />
-        {has(me, 'AP_FINANCE', 'AP_MANAGER') && <button className="btn" onClick={() => step('prepare')}>Prepare</button>}
-        {has(me, 'AP_MANAGER') && d.saved?.status === 'PREPARED' && <><button className="btn primary" onClick={() => step('review')}>Review and sign</button><ReasonAction label="Return" ask="What the preparer must correct" onConfirm={async n => { try { await api(`/api/brs/month/return`, { accountId: acct, month, note: n }); setMsg(''); load(); } catch (e: any) { setMsg(e.message); } }} /></>}
+        {has(me, 'BRS_PREPARER') && <button className="btn" onClick={() => step('prepare')}>Prepare</button>}
+        {has(me, 'BRS_REVIEWER') && d.saved?.status === 'PREPARED' && <><button className="btn primary" onClick={() => step('review')}>Review and sign</button><ReasonAction label="Return" ask="What the preparer must correct" onConfirm={async n => { try { await api(`/api/brs/month/return`, { accountId: acct, month, note: n }); setMsg(''); load(); } catch (e: any) { setMsg(e.message); } }} /></>}
         <button className="btn ghost" onClick={() => window.print()}>Print / PDF</button></div>
     </div>}
   </>;
@@ -250,40 +250,46 @@ export function BrsAccounts({ me }: { me: Me }) {
   const stop = async (r: any, note: string) => {
     try { await api(`/api/brs/accounts/${r.id}/stop`, { autoPost: !r.auto_post, note }); load(); } catch (e: any) { setMsg(e.message); } };
   const admin = has(me, 'AP_ADMIN');
-  const blank = { bankName: '', accountNum: '', currency: 'INR', format: 'BAI2', bankCode: 'OTHER', channel: 'UPLOAD', phase: 3, loadToOracle: false, autoPost: true, fileDueTime: '10:00', active: true };
+  const blank = { bankName: '', accountNum: '', currency: 'INR', format: 'BAI2', bankCode: 'OTHER', channel: 'UPLOAD', loadToOracle: false, autoPost: true, fileDueTime: '10:00', active: true };
   return <>
-    <h1>Masters › Bank accounts (BRS)</h1>
-    <p className="sub">The 32 accounts of the portal statement load (Mitesh's review 22-Dec): intake channel (H2H, e-mail, upload), format and phase. Only accounts with "Load to Oracle" are written into Oracle's interface by the portal; the stop switch keeps an account to reading and queueing only.</p>
+    <h1>Bank Accounts (BRS)</h1>
+    <p className="sub">The 32 accounts of the portal statement load (Mitesh's review 22-Dec): intake channel (H2H, e-mail, upload) and file format. Only accounts with "Load to Oracle" are written into Oracle's interface by the portal; the stop switch keeps an account to reading and queueing only.</p>
     {admin && <button className="btn primary" onClick={() => setEd(blank)}>Add account</button>}
     {msg && <div className="msg bad">{msg}</div>}
     <DataTable<any> id="brs.accounts" rows={rows} title="BRS_accounts" onRow={r => admin && setEd({ id: r.id, bankAccountId: r.bank_account_id, bankBranchId: r.bank_branch_id, bankName: r.bank_name, branchName: r.branch_name, accountNum: r.account_num, fileAccount: r.file_account,
-      currency: r.currency, orgId: r.org_id, format: r.format, bankCode: r.bank_code, channel: r.channel, phase: r.phase, loadToOracle: r.load_to_oracle, autoPost: r.auto_post, debitCode: r.debit_code, creditCode: r.credit_code, fileDueTime: r.file_due_time, active: r.active, note: r.note })}
-      cols={[{ key: 'phase', label: 'Phase', num: true }, { key: 'bank_name', label: 'Bank' }, { key: 'account_num', label: 'Account' }, { key: 'currency', label: 'Currency' }, { key: 'format', label: 'Format' },
+      currency: r.currency, orgId: r.org_id, format: r.format, bankCode: r.bank_code, channel: r.channel, loadToOracle: r.load_to_oracle, autoPost: r.auto_post, debitCode: r.debit_code, creditCode: r.credit_code, fileDueTime: r.file_due_time, active: r.active, note: r.note })}
+      cols={[{ key: 'bank_name', label: 'Bank' }, { key: 'account_num', label: 'Account' }, { key: 'currency', label: 'Currency' }, { key: 'format', label: 'Format' },
         { key: 'channel', label: 'Channel' }, { key: 'load_to_oracle', label: 'Load to Oracle', render: r => r.load_to_oracle ? 'Yes' : 'No' },
-        { key: 'auto_post', label: 'Automatic posting', render: r => has(me, 'AP_MANAGER', 'AP_ADMIN') ? <ReasonAction className="btn sm ghost" label={r.auto_post ? 'On – stop' : 'Stopped – start'} ask={r.auto_post ? 'Why stop automatic posting for this account?' : 'Why start automatic posting again?'} onConfirm={n => stop(r, n)} /> : r.auto_post ? 'On' : 'Stopped' },
+        { key: 'auto_post', label: 'Automatic posting', render: r => has(me, 'BRS_REVIEWER', 'AP_ADMIN') ? <ReasonAction className="btn sm ghost" label={r.auto_post ? 'On – stop' : 'Stopped – start'} ask={r.auto_post ? 'Why stop automatic posting for this account?' : 'Why start automatic posting again?'} onConfirm={n => stop(r, n)} /> : r.auto_post ? 'On' : 'Stopped' },
         { key: 'last_date', label: 'Last statement', date: true }, { key: 'last_closing', label: 'Last closing', num: true, render: r => inr(r.last_closing) }, { key: 'open_items', label: 'Open items', num: true }, { key: 'note', label: 'Note' }]} />
-    {ed && <InPage title={`Bank accounts (BRS) › ${ed.id ? 'Change account' : 'Add account'}`} onClose={() => setEd(null)}><div className="filters">
+    {ed && <InPage title={`Bank Accounts (BRS) › ${ed.id ? 'Change Account' : 'Add Account'}`} onClose={() => setEd(null)}>
+      {/* v48l (tracker row 64, Mitesh 31-Dec 20:23): fields aligned on a 4-column grid with short labels; Phase removed ("Remove this") */}
+      <h3 style={{ margin: '0 0 8px' }}>From Oracle</h3>
+      <div className="form4">
       {/* v48k (review L1): the account is picked from Oracle (views v1.46 V79); bank, branch, number, currency and ids come with it */}
-      <Field label="Oracle bank account" req full hint={oraLoaded ? 'Active accounts of the 5 India units in Oracle; bank, branch, number and currency are filled from Oracle' : 'The Oracle list is not loaded yet (views v1.46, then Administration › Oracle connection › Lists of values)'}>
+      <div className="span4"><Field label="Oracle bank account" req hint={oraLoaded ? 'Active accounts of the 5 India units in Oracle; bank, branch, number and currency are filled from Oracle' : 'The Oracle list is not loaded yet (views v1.46, then Administration › Oracle connection › Lists of values)'}>
         <Lov set="ora_bank_account" value={ed.bankAccountId != null ? String(ed.bankAccountId) : null} showCode={false}
           onPick={(c, i) => setEd({ ...ed, bankAccountId: c ? Number(c) : null, bankName: i?.attrs.bankName ?? '', branchName: i?.attrs.branchName ?? '', accountNum: i?.attrs.accountNum ?? '',
-            currency: i?.attrs.currency ?? 'INR', bankBranchId: i?.attrs.bankBranchId ?? null, orgIds: i?.attrs.orgIds ?? [], orgId: (i?.attrs.orgIds ?? []).length === 1 ? i?.attrs.orgIds[0] : ed.orgId })} /></Field>
+            currency: i?.attrs.currency ?? 'INR', bankBranchId: i?.attrs.bankBranchId ?? null, orgIds: i?.attrs.orgIds ?? [], orgId: (i?.attrs.orgIds ?? []).length === 1 ? i?.attrs.orgIds[0] : ed.orgId })} /></Field></div>
       {[['bankName', 'Bank'], ['branchName', 'Branch'], ['accountNum', 'Account number'], ['currency', 'Currency']].map(([k, l]) =>
-        <Field key={k} label={`${l} (Oracle)`}><input readOnly className="ro" value={ed[k] ?? ''} /></Field>)}
-      <Field label="Unit (owner of the account)" hint="Units where Oracle uses this account"><Select value={String(ed.orgId ?? '')} placeholder="—"
+        <Field key={k} label={l}><input readOnly className="ro" value={ed[k] ?? ''} /></Field>)}
+      </div>
+      <h3 style={{ margin: '18px 0 8px' }}>Portal settings</h3>
+      <div className="form4">
+      <Field label="Unit (owner)" hint="Units where Oracle uses this account"><Select value={String(ed.orgId ?? '')} placeholder="—"
         options={Object.entries(OU_NAMES).filter(([k]) => !(ed.orgIds ?? []).length || (ed.orgIds as number[]).includes(Number(k))).map(([k, n]) => ({ value: k, label: n }))}
         onChange={v => setEd({ ...ed, orgId: v ? Number(v) : null })} /></Field>
-      <Field label="Account as in the file" hint="Only when the bank file writes the account differently (SMBC 8817-CA-INR-1-10118401)"><input value={ed.fileAccount ?? ''} onChange={e => setEd({ ...ed, fileAccount: e.target.value })} /></Field>
       <Field label="Bank (for rules)"><Select value={ed.bankCode ?? 'OTHER'} placeholder={null} options={['KOTAK', 'CITI', 'JPM', 'HSBC', 'SMBC', 'HDFC', 'ICICI', 'DBS', 'BOB', 'SBI', 'AXIS', 'YES', 'OTHER'].map(k => ({ value: k, label: k }))} onChange={v => setEd({ ...ed, bankCode: v })} /></Field>
-      <Field label="Format"><Select value={String(ed.format ?? '')} placeholder={null} options={['BAI2', 'MT940', 'ICICI_CSV', 'TABLE', 'TYPED'].map(k => ({ value: k, label: k }))} onChange={v => setEd({ ...ed, format: v })} /></Field>
+      <Field label="File format"><Select value={String(ed.format ?? '')} placeholder={null} options={['BAI2', 'MT940', 'ICICI_CSV', 'TABLE', 'TYPED'].map(k => ({ value: k, label: k }))} onChange={v => setEd({ ...ed, format: v })} /></Field>
       <Field label="Channel"><Select value={String(ed.channel ?? '')} placeholder={null} options={[{ value: 'H2H', label: 'H2H (bank sends)' }, { value: 'EMAIL', label: 'E-mail' }, { value: 'UPLOAD', label: 'Upload' }]} onChange={v => setEd({ ...ed, channel: v })} /></Field>
-      <Field label="Phase"><Select value={String(ed.phase ?? 1)} placeholder={null} options={['1', '2', '3'].map(k => ({ value: k, label: `Phase ${k}` }))} onChange={v => setEd({ ...ed, phase: Number(v) })} /></Field>
       <Field label="File due by (IST)"><input type="time" value={ed.fileDueTime ?? '10:00'} onChange={e => setEd({ ...ed, fileDueTime: e.target.value })} /></Field>
-      <Field label="Debit code (when the bank gives none)"><input value={ed.debitCode ?? ''} onChange={e => setEd({ ...ed, debitCode: e.target.value })} /></Field>
-      <Field label="Credit code (when the bank gives none)"><input value={ed.creditCode ?? ''} onChange={e => setEd({ ...ed, creditCode: e.target.value })} /></Field>
       <Field label="Load to Oracle"><Select value={String(ed.loadToOracle ? '1' : '0')} placeholder={null} options={[{ value: '0', label: `No` }, { value: '1', label: `Yes` }]} onChange={v => setEd({ ...ed, loadToOracle: v === '1' })} /></Field>
-      <Field label="Note"><input value={ed.note ?? ''} onChange={e => setEd({ ...ed, note: e.target.value })} /></Field>
-      <Field label="Active"><Select value={String(ed.active ? '1' : '0')} placeholder={null} options={[{ value: '1', label: `Yes` }, { value: '0', label: `No` }]} onChange={v => setEd({ ...ed, active: v === '1' })} /></Field></div>
+      <Field label="Active"><Select value={String(ed.active ? '1' : '0')} placeholder={null} options={[{ value: '1', label: `Yes` }, { value: '0', label: `No` }]} onChange={v => setEd({ ...ed, active: v === '1' })} /></Field>
+      <Field label="Account as in the file" hint="Only when the file writes it differently (SMBC 8817-CA-INR-1-10118401)"><input value={ed.fileAccount ?? ''} onChange={e => setEd({ ...ed, fileAccount: e.target.value })} /></Field>
+      <Field label="Debit code" hint="When the bank gives none"><input value={ed.debitCode ?? ''} onChange={e => setEd({ ...ed, debitCode: e.target.value })} /></Field>
+      <Field label="Credit code" hint="When the bank gives none"><input value={ed.creditCode ?? ''} onChange={e => setEd({ ...ed, creditCode: e.target.value })} /></Field>
+      <div className="span2"><Field label="Note"><input value={ed.note ?? ''} onChange={e => setEd({ ...ed, note: e.target.value })} /></Field></div>
+      </div>
       {msg && <div className="msg bad">{msg}</div>}
       <div className="prow" style={{ gap: 8 }}><button className="btn primary" onClick={save}>Save</button><button className="btn ghost" onClick={() => setEd(null)}>Cancel</button></div></InPage>}
   </>;
@@ -297,15 +303,15 @@ export function BrsOwners({ me }: { me: Me }) {
   const decide = async (id: number, w: string, note = '') => { try { await api(`/api/brs/owners/${id}/${w}`, { note }); load(); } catch (e: any) { setMsg(e.message); } };
   const admin = has(me, 'AP_ADMIN');
   return <>
-    <h1>Masters › BRS owners</h1>
-    <p className="sub">Per item type and bank account a 1st and 2nd owner (EXIM Team, AP Finance or AP Manager). A change waits for a second AP Admin. The same person never prepares and reviews one monthly BRS.</p>
+    <h1>BRS Owners</h1>
+    <p className="sub">Per item type and bank account a 1st and 2nd owner (BRS Preparer, BRS Reviewer or EXIM Team – v48l). A change waits for a second AP Admin. The same person never prepares and reviews one monthly BRS.</p>
     {admin && <button className="btn primary" onClick={() => setEd({ itemType: 'T1' })}>Set owners</button>}
     {msg && <div className="msg bad">{msg}</div>}
     <DataTable<any> id="brs.owners" rows={d.rows} title="BRS_owners" cols={[
       { key: 'item_type', label: 'Type', render: r => `${r.item_type} ${d.types.find((t: any) => t.code === r.item_type)?.label ?? ''}` }, { key: 'account_num', label: 'Account', render: r => r.account_num ? `${r.bank_name} ${r.account_num}` : 'All accounts' },
       { key: 'owner1', label: '1st owner' }, { key: 'owner2', label: '2nd owner' }, { key: 'status', label: 'Status' }, { key: 'requested_by_name', label: 'Asked by' },
       { key: 'id', label: '', noFilter: true, render: r => admin && r.status === 'PENDING' && Number(r.requested_by) !== me.id ? <><button className="btn sm" onClick={() => decide(r.id, 'approve')}>Approve</button> <ReasonAction className="btn sm ghost" label="Reject" ask="Reason for the rejection" onConfirm={n => decide(r.id, 'reject', n)} /></> : null }]} />
-    {ed && <InPage title="BRS owners › Set owners" onClose={() => setEd(null)}><div className="filters">
+    {ed && <InPage title="BRS Owners › Set Owners" onClose={() => setEd(null)}><div className="filters">
       <Field label="Item type" full><Select value={ed.itemType} placeholder={null} options={d.types.map((t: any) => ({ value: t.code, label: `${t.code} ${t.label}` }))} onChange={v => setEd({ ...ed, itemType: v })} /></Field>
       <Field label="Account"><Select value={String(ed.accountId ?? '')} placeholder="All accounts" options={[...accounts.map((a) => ({ value: String(a.id), label: `${a.bank_name} ${a.account_num}` }))]} onChange={v => setEd({ ...ed, accountId: v || null })} /></Field>
       <Field label="1st owner"><Select value={String(ed.owner1Id ?? '')} placeholder="Pick" options={people.map(p => ({ value: String(p.id), label: p.label }))} onChange={v => setEd({ ...ed, owner1Id: Number(v) })} /></Field>

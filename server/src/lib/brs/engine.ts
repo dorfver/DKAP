@@ -16,10 +16,11 @@ export const ITEM_TYPES: Record<string, string> = {
   T18: 'NACH, cheques and DD', T19: 'Any other line not identified', T20: 'Monthly BRS – prepare', T21: 'Monthly BRS – review', T22: 'Customer receipt to create (AR)',
 };
 /** First proposal of who owns each type (5.34), used until Masters > BRS owners names a person. */
+// v48l (row 63): BRS Preparer works the bank items, BRS Reviewer the monthly BRS (T21); EXIM items unchanged
 export const DEFAULT_ROLE: Record<string, string> = {
-  T1: 'AP_FINANCE', T2: 'AP_FINANCE', T3: 'AP_FINANCE', T4: 'AP_FINANCE', T5: 'EXIM_TEAM', T6: 'EXIM_TEAM', T7: 'AP_FINANCE', T8: 'EXIM_TEAM', T9: 'EXIM_TEAM', T10: 'EXIM_TEAM',
-  T11: 'EXIM_TEAM', T12: 'EXIM_TEAM', T13: 'AP_FINANCE', T14: 'AP_FINANCE', T15: 'AP_FINANCE', T16: 'AP_FINANCE', T17: 'AP_FINANCE', T18: 'AP_FINANCE', T19: 'AP_FINANCE',
-  T20: 'AP_FINANCE', T21: 'AP_MANAGER', T22: 'AP_FINANCE',
+  T1: 'BRS_PREPARER', T2: 'BRS_PREPARER', T3: 'BRS_PREPARER', T4: 'BRS_PREPARER', T5: 'EXIM_TEAM', T6: 'EXIM_TEAM', T7: 'BRS_PREPARER', T8: 'EXIM_TEAM', T9: 'EXIM_TEAM', T10: 'EXIM_TEAM',
+  T11: 'EXIM_TEAM', T12: 'EXIM_TEAM', T13: 'BRS_PREPARER', T14: 'BRS_PREPARER', T15: 'BRS_PREPARER', T16: 'BRS_PREPARER', T17: 'BRS_PREPARER', T18: 'BRS_PREPARER', T19: 'BRS_PREPARER',
+  T20: 'BRS_PREPARER', T21: 'BRS_REVIEWER', T22: 'BRS_PREPARER',
 };
 
 // ------------------------------------------------------------------ Oracle side (implemented in oracleBrs.ts; mocked in tests)
@@ -124,9 +125,9 @@ export async function ingestFile(db: Q, f: { channel: 'H2H' | 'EMAIL' | 'UPLOAD'
 export async function ownerOf(db: Q, type: string, accountId: number | null): Promise<{ ownerId: number | null; role: string }> {
   const o = (await db.query(`SELECT owner1_id, owner2_id FROM brs_owner WHERE status='ACTIVE' AND item_type=$1 AND (account_id=$2 OR account_id IS NULL) ORDER BY account_id NULLS LAST LIMIT 1`, [type, accountId])).rows[0];
   for (const id of [o?.owner1_id, o?.owner2_id].filter(Boolean)) {
-    if (!(await isAway(db, Number(id)))) return { ownerId: Number(id), role: DEFAULT_ROLE[type] ?? 'AP_FINANCE' };
+    if (!(await isAway(db, Number(id)))) return { ownerId: Number(id), role: DEFAULT_ROLE[type] ?? 'BRS_PREPARER' };
   }
-  return { ownerId: o?.owner1_id ? Number(o.owner1_id) : null, role: DEFAULT_ROLE[type] ?? 'AP_FINANCE' };
+  return { ownerId: o?.owner1_id ? Number(o.owner1_id) : null, role: DEFAULT_ROLE[type] ?? 'BRS_PREPARER' };
 }
 export async function queue(db: Q, q: { accountId: number | null; statementId?: number | null; lineId?: number | null; type: string; title: string; detail?: unknown }): Promise<number> {
   if (q.lineId) {
@@ -494,8 +495,9 @@ export async function monthBrs(db: Q, accountId: number, month: string) {
 /** v48k (review L7): the receipt method of a charge / drawback receipt: the one set in Settings › BRS activities for the account, else the
  *  account's row of Masters › AR receipt methods (filled from Oracle, views v1.46 V80), else Oracle's primary / most-used method. */
 export async function brsMethod(db: Q, acts: any, orgId: number, bankAccountId: unknown): Promise<number | null> {
-  const set = Number(acts?.methods?.[String(bankAccountId)] ?? 0);
-  if (set) return set;
+  // v48l (tracker row 64): the receipt method comes only from Masters › AR Receipt Methods (then Oracle's primary); the Settings
+  // per-account methods are gone (acts kept in the signature for the callers)
+  void acts;
   if (bankAccountId == null) return null;
   const m = (await db.query(`SELECT r.receipt_method_id FROM ar_receipt_method r JOIN brs_account b ON b.account_num = r.account_num
                               WHERE r.status='ACTIVE' AND r.org_id=$1 AND b.bank_account_id=$2 LIMIT 1`, [orgId, Number(bankAccountId)])).rows[0];

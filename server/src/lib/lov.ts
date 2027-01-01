@@ -47,6 +47,10 @@ const DYNAMIC: Record<string, (db: Q, parent?: string) => Promise<LovItem[]>> = 
     `SELECT u.login_id AS code, u.full_name || COALESCE(' (' || u.employee_code || COALESCE(' · ' || e.unit, '') || ')', '') AS meaning, NULL AS parent,
             jsonb_build_object('name', u.full_name, 'employeeCode', u.employee_code, 'unit', e.unit, 'userId', u.id) AS attrs
        FROM app_user u LEFT JOIN employee e ON e.code = u.employee_code WHERE u.status IN ('ACTIVE','INVITED') AND u.user_type <> 'SUPPLIER' ORDER BY u.full_name`)).rows,
+  // v48l (row 64): active AR sales persons, for the sales person rules and the invoice confirmation
+  ar_sales_person_id: async db => (await db.query(
+    `SELECT id::text AS code, salesrep || COALESCE(' (' || employee_code || ')', '') AS meaning, NULL AS parent, json_build_object('email', email, 'region', region) AS attrs
+       FROM ar_sales_person WHERE status = 'ACTIVE' ORDER BY salesrep`)).rows,
   employee_code: async db => (await db.query(
     `SELECT code, name || ' (' || code || ')' AS meaning, NULL AS parent, '{}'::jsonb AS attrs FROM employee WHERE status = 'ACTIVE' ORDER BY name`)).rows,
   work_location: async db => (await db.query(

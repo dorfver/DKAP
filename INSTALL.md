@@ -205,6 +205,25 @@ v48g is built on v48f and contains all of it. Install **only the v48g zip**; thi
 15. LOCAL-TEST.md v48f steps 1 – 15 and v48g steps 1 – 16 on UAT.
 16. Rollback: `docker compose down`, start the v48e image tag, restore the backup of step 2 (`pg_restore … --clean`). Oracle objects need no rollback: views v1.40 / v1.41 and package v4.1 only add (v48e never calls them); if needed the Oracle team re-runs package v3.9 PART 1.
 
+## 3p. v48l (31-Dec) – BRS-only roles, set-up review fixes, sales persons by rule, grouped menus (Decision Log 5.99zzzz5 – 5.99zzzz14)
+
+v48l is v48k1 plus the UAT changes tracker rows 63 – 65 (finalized by Mitesh 31-Dec 16:52, 21:06 and 21:12; build asked 21:13). It needs Oracle **views v1.47** (one new read-only view V84, no package change). Migration 067 adds the two BRS roles and the sales person rule tables, moves open BRS items to the BRS roles, drops the per-account receipt methods from the BRS activities setting and adds the GL account column of AR deduction activities.
+
+**A. Oracle (EBS_TEST first)**
+1. Toad as APPS: `Queries\DK_AP_Portal_Oracle_Views_v1.47.sql` – PC0 first (every row OK; any MISSING = stop and send the sheet), then PART v1.47 with F5: 1 view, 1 grant, 1 comment.
+2. VA99 as APPS, VA100 – VA101 as XXDK_PORTAL → sheets of `Queries\V147_VALIDATION.xlsx` (Queries\ only – customer names). Note the time Toad shows for VA100. VA101 shows where the rule file's "warehouse code 441" (IOCL Haldia) sits.
+
+**B. Portal (UAT)**
+3. Backup (`docker compose exec -T db pg_dump -Fc …` to `~/dkap-uat-before-v48l-<date>.dump`, chmod 600); tag the running images v48k1.
+4. Deploy (GitHub deploy-uat). Migration 067 runs by itself. Then `docker compose ps` – recreate the customs-reader by hand if it shows a sha256 (`docker compose up -d --no-deps --force-recreate customs-reader`). About shows v48l, 067_v48l, package 4.2, views 1.47 ("needs views 1.47" until step A is done – only the sales person of invoices needs V84).
+5. **Roles** (Administration › Users & Access › Users and Roles, a second Admin approves): BRS Preparer to the people who load statements, work the BRS queue, keep charge rules and prepare the monthly BRS; BRS Reviewer to the person who signs the monthly BRS. One person cannot hold both (refused). AP Finance and AP Manager now only **see** the BRS pages. Then Masters › Bank Reconciliation › **BRS Owners**: re-pick owners from BRS Preparer / BRS Reviewer / EXIM Team users.
+6. Masters › Bank Reconciliation › **BRS Activities** (own page now, no receipt methods – those are only in Masters › AR Receipts › AR Receipt Methods): pick the activity of each charge kind per unit.
+7. Masters › AR Receipts › **AR Sales Persons** and **AR Sales Person Rules**: upload `Claude outputs\DK_AP_AR_Sales_Person_Rules_First_Load_v1.0.xlsx` (Upload rules (Excel)); a second AR approver / AR Head approves the load – it adds the sales persons and replaces the rules. The old Oracle-salesperson rows of AR Sales Persons can be ended.
+8. AR receipts › **Invoice Sales Persons**: the AR team confirms the invoices no rule covers or whose rules disagree; only then are they in the statements.
+
+**C. Check** – LOCAL-TEST.md v48l steps 1 – 12 and the test case guide v1.2.
+Rollback: image tag v48k1 and the backup of step 3; views v1.47 only add (v48k1 never reads V84). Roles BRS_PREPARER / BRS_REVIEWER stay in the role table (unused by v48k1); open BRS items moved to them by migration 067 can be moved back with the backup.
+
 ## 3o1. v48k1 (30-Dec) – install v48k1 instead of v48k
 
 Same steps as 3o (views v1.46 already PASSED on EBS_TEST, V146_VALIDATION.xlsx); About shows v48k1, 066_v48k. Changes: sales person employee picked on the form when Oracle has none; ended Oracle users' AR limits count outside PROD; system activities left out.

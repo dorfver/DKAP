@@ -12,8 +12,10 @@ import { brsOracle } from '../lib/brs/oracleBrs.js';
 import { setBrsOracle } from '../lib/brs/jobs.js';
 import { parseCsv } from '../lib/brs/readers.js';
 
-const VIEW = ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'];
-const WORK = ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER'];
+// v48l (tracker row 63, Mitesh 31-Dec 16:52): BRS work only with the BRS roles / EXIM Team; AP Finance and AP Manager view only
+const VIEW = ['BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'];
+const WORK = ['BRS_PREPARER', 'EXIM_TEAM'];
+export const BRS_OWNER_ROLES = ['BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM'];
 const me = (req: FastifyRequest) => req.user!.id;
 let testOra: BrsOracle | null = null;
 export function setTestBrsOracle(o: BrsOracle | null) { testOra = o; setBrsOracle(o); }
@@ -38,10 +40,11 @@ export default async function brsRoutes(app: FastifyInstance) {
       SELECT a.*, (SELECT max(statement_date)::text FROM brs_statement s WHERE s.account_id=a.id) AS last_date,
              (SELECT closing FROM brs_statement s WHERE s.account_id=a.id ORDER BY statement_date DESC LIMIT 1) AS last_closing,
              (SELECT count(*) FROM brs_queue q WHERE q.account_id=a.id AND q.status='OPEN') AS open_items
-        FROM brs_account a ORDER BY a.phase, a.bank_name, a.account_num`)).rows.map(r => ({ ...r, id: Number(r.id), last_closing: num(r.last_closing), open_items: Number(r.open_items) })));
+        FROM brs_account a ORDER BY a.bank_name, a.account_num`)).rows.map(r => ({ ...r, id: Number(r.id), last_closing: num(r.last_closing), open_items: Number(r.open_items) })));
   const acctBody = z.object({ bankAccountId: z.coerce.number().int().nullish(), bankBranchId: z.coerce.number().int().nullish(), bankName: z.string().trim().max(120).nullish(), branchName: z.string().trim().max(120).nullish(),
     accountNum: z.string().trim().max(40).nullish(), fileAccount: z.string().trim().max(60).nullish(), currency: z.string().trim().length(3).default('INR'), orgId: z.coerce.number().int().nullish(),
-    format: z.enum(['BAI2', 'MT940', 'ICICI_CSV', 'TABLE', 'TYPED']), bankCode: z.string().trim().toUpperCase().max(20), channel: z.enum(['H2H', 'EMAIL', 'UPLOAD']), phase: z.coerce.number().int().min(1).max(9),
+    format: z.enum(['BAI2', 'MT940', 'ICICI_CSV', 'TABLE', 'TYPED']), bankCode: z.string().trim().toUpperCase().max(20), channel: z.enum(['H2H', 'EMAIL', 'UPLOAD']), phase: z.coerce.number().int().min(1).max(9).default(1),   // v48l: no longer on the form (Mitesh "Remove this"); kept for old rows
+   
     loadToOracle: z.boolean().default(false), autoPost: z.boolean().default(true), debitCode: z.string().trim().max(30).nullish(), creditCode: z.string().trim().max(30).nullish(),
     fileDueTime: z.string().regex(/^\d{2}:\d{2}$/).default('10:00'), active: z.boolean().default(true), note: z.string().trim().max(300).nullish() });
   app.post('/api/brs/accounts', { preHandler: requireUser('AP_ADMIN') }, async (req, reply) => {
@@ -70,7 +73,7 @@ export default async function brsRoutes(app: FastifyInstance) {
     return { id: Number(r.rows[0].id) };
   });
   // stop switch per account (B13): AP Manager or AP Admin
-  app.post('/api/brs/accounts/:id/stop', { preHandler: requireUser('AP_MANAGER', 'AP_ADMIN') }, async (req, reply) => {
+  app.post('/api/brs/accounts/:id/stop', { preHandler: requireUser('BRS_REVIEWER', 'AP_ADMIN') }, async (req, reply) => {
     const on = !!(req.body as any)?.autoPost; const note = String((req.body as any)?.note ?? '').trim();
     if (note.length < 3) return reply.code(400).send({ error: 'Give the reason' });
     await pool.query(`UPDATE brs_account SET auto_post=$2, updated_at=now() WHERE id=$1`, [Number((req.params as any).id), on]);
@@ -83,8 +86,8 @@ export default async function brsRoutes(app: FastifyInstance) {
   // (the page used /api/dk-people, which an AP Admin may not read - the list stayed empty)
   app.get('/api/brs/owner-candidates', { preHandler: requireUser('AP_ADMIN', ...VIEW) }, async () => (await pool.query(
     `SELECT u.id, u.full_name, u.employee_code, e.unit, string_agg(DISTINCT g.role_code, ', ') AS roles
-       FROM app_user u JOIN role_grant g ON g.app_user_id=u.id AND g.status='ACTIVE' AND g.role_code IN ('EXIM_TEAM','AP_FINANCE','AP_MANAGER')
-       LEFT JOIN employee e ON e.code=u.employee_code WHERE u.status IN ('ACTIVE','INVITED') GROUP BY u.id, e.unit ORDER BY u.full_name`)).rows
+       FROM app_user u JOIN role_grant g ON g.app_user_id=u.id AND g.status='ACTIVE' AND g.role_code = ANY($1::text[])
+       LEFT JOIN employee e ON e.code=u.employee_code WHERE u.status IN ('ACTIVE','INVITED') GROUP BY u.id, e.unit ORDER BY u.full_name`, [BRS_OWNER_ROLES])).rows
     .map(r => ({ id: Number(r.id), name: r.full_name, label: `${r.full_name}${r.employee_code ? ` (${r.employee_code}${r.unit ? ` · ${r.unit}` : ''})` : ''} – ${String(r.roles).replace(/_/g, ' ').toLowerCase()}` })));
   app.get('/api/brs/owners', { preHandler: requireUser(...VIEW, 'AP_ADMIN') }, async () => ({
     types: Object.entries(ITEM_TYPES).map(([code, label]) => ({ code, label })),
@@ -94,7 +97,7 @@ export default async function brsRoutes(app: FastifyInstance) {
     const b = z.object({ itemType: z.string().regex(/^T\d{1,2}$/), accountId: z.coerce.number().int().nullish(), owner1Id: z.coerce.number().int(), owner2Id: z.coerce.number().int().nullish() }).safeParse(req.body);
     if (!b.success || !ITEM_TYPES[b.data.itemType]) return reply.code(400).send({ error: 'Item type and 1st owner are needed' });
     for (const id of [b.data.owner1Id, b.data.owner2Id].filter(Boolean)) {
-      const ok = (await pool.query(`SELECT 1 FROM role_grant WHERE app_user_id=$1 AND status='ACTIVE' AND role_code IN ('EXIM_TEAM','AP_FINANCE','AP_MANAGER')`, [id])).rowCount;
+      const ok = (await pool.query(`SELECT 1 FROM role_grant WHERE app_user_id=$1 AND status='ACTIVE' AND role_code = ANY($2::text[])`, [id, BRS_OWNER_ROLES])).rowCount;
       if (!ok) return reply.code(400).send({ error: 'Owners hold the role EXIM Team, AP Finance or AP Manager (access to the BRS pages)' });
     }
     const id = Number((await pool.query(`INSERT INTO brs_owner(item_type, account_id, owner1_id, owner2_id, status, requested_by) VALUES ($1,$2,$3,$4,'PENDING',$5) RETURNING id`,
@@ -161,7 +164,7 @@ export default async function brsRoutes(app: FastifyInstance) {
     await audit(pool, { actorId: me(req), action: 'BRS_STATEMENT_TYPED', entity: 'brs_file', entityKey: String(r.fileId ?? ''), newValue: { account: a.account_num, date: b.data.date, lines: b.data.lines.length }, ip: req.ip });
     return r;
   });
-  app.post('/api/brs/statements/:id/retry', { preHandler: requireUser('AP_FINANCE', 'AP_MANAGER') }, async (req, reply) => {
+  app.post('/api/brs/statements/:id/retry', { preHandler: requireUser(...WORK) }, async (req, reply) => {
     const id = Number((req.params as any).id);
     const s = (await pool.query(`SELECT status FROM brs_statement WHERE id=$1`, [id])).rows[0];
     if (!s || !['ERROR', 'CHECK_FAILED', 'HELD'].includes(s.status)) return reply.code(400).send({ error: 'Only a statement in error, with failed checks or held can be tried again' });
@@ -195,7 +198,7 @@ export default async function brsRoutes(app: FastifyInstance) {
     const q = (await pool.query(`SELECT owner_id, owner_role, item_type FROM brs_queue WHERE id=$1`, [id])).rows[0];
     if (!q) return reply.code(404).send({ error: 'Not found' });
     // the owner, the 2nd owner, or any user of the type's role; T21 review never by the preparer (handled on the monthly BRS)
-    if (q.owner_id && Number(q.owner_id) !== me(req) && !hasRole(req.user, q.owner_role, 'AP_MANAGER')) return reply.code(403).send({ error: 'This item belongs to its owner (Masters › BRS owners)' });
+    if (q.owner_id && Number(q.owner_id) !== me(req) && !hasRole(req.user, q.owner_role, 'BRS_REVIEWER')) return reply.code(403).send({ error: 'This item belongs to its owner (Masters › BRS owners)' });
     try { await decide(pool, await ora(), id, me(req), b.data as any); }
     catch (e: any) { return reply.code(e.statusCode ?? 500).send({ error: e.message }); }
     await audit(pool, { actorId: me(req), action: `BRS_QUEUE_${b.data.action}`, entity: 'brs_queue', entityKey: String(id), newValue: b.data, ip: req.ip });
@@ -213,7 +216,7 @@ export default async function brsRoutes(app: FastifyInstance) {
   app.get('/api/brs/rules', { preHandler: requireUser(...VIEW) }, async () => (await pool.query(`SELECT r.*, u.full_name AS decided_by_name,
       (SELECT count(*) FROM brs_line l WHERE l.rule LIKE 'B4 charge rule #' || r.id || ' %') AS used FROM brs_charge_rule r LEFT JOIN app_user u ON u.id=r.decided_by ORDER BY r.bank_code, r.words`)).rows
     .map(r => ({ ...r, id: Number(r.id), limit_inr: Number(r.limit_inr), used: Number(r.used), unit: r.fixed_org_id ? ouName(r.fixed_org_id) : null })));
-  app.post('/api/brs/rules', { preHandler: requireUser('EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER') }, async (req, reply) => {
+  app.post('/api/brs/rules', { preHandler: requireUser(...WORK) }, async (req, reply) => {
     const b = z.object({ id: z.coerce.number().int().nullish(), bankCode: z.string().trim().toUpperCase().max(20), words: z.string().trim().min(3).max(120), kind: z.enum(['BANK', 'BG', 'EXPORT', 'IMPORT', 'GST']),
       unitSource: z.enum(['PAYMENT_REF', 'RECEIPT_REF', 'BG_REGISTER', 'FIXED', 'CHARGE_OF_LINE']), fixedOrgId: z.coerce.number().int().nullish(), limitInr: z.coerce.number().positive().max(10_000_000).default(50000),
       active: z.boolean().default(true), note: z.string().trim().min(3).max(300) }).safeParse(req.body);
@@ -230,7 +233,7 @@ export default async function brsRoutes(app: FastifyInstance) {
   });
 
   // ------------------------------------------------------------------ drawback scrolls (B15): EXIM Team uploads the ICEGATE report
-  app.post('/api/brs/scrolls', { preHandler: requireUser('EXIM_TEAM', 'AP_FINANCE'), bodyLimit: 15 * 1024 * 1024 }, async (req, reply) => {
+  app.post('/api/brs/scrolls', { preHandler: requireUser('EXIM_TEAM', 'BRS_PREPARER'), bodyLimit: 15 * 1024 * 1024 }, async (req, reply) => {
     const b = z.object({ fileName: z.string().max(200), base64: z.string().min(4) }).safeParse(req.body);
     if (!b.success) return reply.code(400).send({ error: 'Pick the scroll report (.xlsx or .csv)' });
     const buf = Buffer.from(b.data.base64, 'base64');
@@ -275,12 +278,13 @@ export default async function brsRoutes(app: FastifyInstance) {
     const rules = (await pool.query(`SELECT id, bank_code, words, kind, decided_at FROM brs_charge_rule WHERE to_char(decided_at,'YYYY-MM')=$1`, [q.month])).rows;   // new / changed rules of the month (B13)
     return { ...live, saved, newRules: rules };
   });
-  app.post('/api/brs/month/:what', { preHandler: requireUser('AP_FINANCE', 'AP_MANAGER') }, async (req, reply) => {
+  app.post('/api/brs/month/:what', { preHandler: requireUser('BRS_PREPARER', 'BRS_REVIEWER') }, async (req, reply) => {
     const what = (req.params as any).what as string;
     const b = z.object({ accountId: z.coerce.number().int(), month: z.string().regex(/^\d{4}-\d{2}$/), note: z.string().trim().max(500).optional() }).safeParse(req.body);
     if (!b.success || !['prepare', 'review', 'return'].includes(what)) return reply.code(400).send({ error: 'Account and month are needed' });
     const m = (await pool.query(`SELECT * FROM brs_month WHERE account_id=$1 AND month=$2`, [b.data.accountId, b.data.month])).rows[0];
     if (what === 'prepare') {
+      if (!hasRole(req.user, 'BRS_PREPARER')) return reply.code(403).send({ error: 'The BRS Preparer prepares the monthly BRS' });
       if (m?.status === 'REVIEWED') return reply.code(400).send({ error: 'Already reviewed' });
       const live = await monthBrs(pool, b.data.accountId, b.data.month);
       await pool.query(`INSERT INTO brs_month(account_id, month, bank_balance, book_balance, items, status, prepared_by, prepared_at, note) VALUES ($1,$2,$3,$4,$5,'PREPARED',$6,now(),$7)
@@ -289,7 +293,7 @@ export default async function brsRoutes(app: FastifyInstance) {
     } else {
       if (!m || m.status !== 'PREPARED') return reply.code(400).send({ error: 'Prepare it first' });
       if (Number(m.prepared_by) === me(req)) return reply.code(403).send({ error: 'The same person never prepares and reviews one monthly BRS' });
-      if (!hasRole(req.user, 'AP_MANAGER') && what === 'review') return reply.code(403).send({ error: 'The AP Manager (or the T21 owner) reviews the monthly BRS' });
+      if (!hasRole(req.user, 'BRS_REVIEWER')) return reply.code(403).send({ error: 'The BRS Reviewer reviews or returns the monthly BRS' });
       if (what === 'return' && String(b.data.note ?? '').length < 3) return reply.code(400).send({ error: 'Say what to correct' });
       await pool.query(`UPDATE brs_month SET status=$3, reviewed_by=$4, reviewed_at=now(), note=COALESCE($5, note) WHERE account_id=$1 AND month=$2`, [b.data.accountId, b.data.month, what === 'review' ? 'REVIEWED' : 'RETURNED', me(req), b.data.note ?? null]);
     }

@@ -430,7 +430,9 @@ export const MASTERS: Record<string, Master> = {
     schema: z.object({ code: z.string().trim().toUpperCase().max(20), org_id: z.coerce.number().int(), fy: opt(z.string().regex(/^\d{4}-\d{2}$/)), receivables_trx_id: z.coerce.number().int().positive(), note: opt(z.string().max(200)) }),
     // v48k (review L3): the activity is picked from Oracle's Receivables activities of the unit (views v1.46 V83); its name is filled
     lov: { code: 'ar_reason_code', org_id: 'ou', receivables_trx_id: (v: any) => ({ set: 'ora_ar_activity', parent: v.org_id != null ? String(v.org_id) : undefined }) },
-    fill: async (c, v) => ({ activity_name: (await c.query(`SELECT attrs->>'name' AS n FROM lov_value WHERE set_code='ora_ar_activity' AND code=$1`, [String(v.receivables_trx_id)])).rows[0]?.n ?? null }),
+    // v48l (row 64): the activity's GL account is kept next to it (view only)
+    fill: async (c, v) => { const a = (await c.query(`SELECT attrs FROM lov_value WHERE set_code='ora_ar_activity' AND code=$1`, [String(v.receivables_trx_id)])).rows[0]?.attrs ?? {};
+      return { activity_name: a.name ?? null, account: a.account ?? null }; },
     validate: async (c, v) => {
       const code = (await c.query(`SELECT by_year FROM ar_deduction_code WHERE code=$1 AND status='ACTIVE'`, [v.code])).rows[0];
       if (!code) return 'Unknown reason code';
@@ -524,26 +526,56 @@ export const MASTERS: Record<string, Master> = {
   },
   ar_sales_person: {
     table: 'ar_sales_person', key: 'id', keyIsNumber: true, label: 'AR sales persons (outstanding statements)', editRoles: ['AR_HEAD', 'AR_APPROVER', 'AR_TEAM'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'salesrep',
-    search: ['salesrep', 'email', 'note'],
-    schema: z.object({ salesrep: z.string().trim().min(2).max(120), employee_code: opt(z.string().trim().max(20)), org_id: opt(z.coerce.number().int()), note: opt(z.string().max(200)) }),
-    // v48k (review L5 / E2): the salesperson is picked from Oracle (views v1.46 V81); the e-mail comes from the employee master – through the
-    // employee Oracle links to the salesperson, or (v48k1: V146 VA96 shows no salesperson linked on EBS_TEST) the employee picked on the form
-    lov: { salesrep: 'ora_salesrep', org_id: 'ou', employee_code: 'employee_code' },
+    search: ['salesrep', 'employee_code', 'email', 'region', 'note'],
+    // v48l (tracker row 64, Mitesh 31-Dec 20:23 "Remove sales person from oracle"; 20:53 name match): a person of the employee master
+    // (e-mail from the master), or a Dorf Ketal e-mail of someone not in the India employee master; the master's e-mail can be replaced
+    // by a @dorfketal.com address (the request's reason says why)
+    schema: z.object({ employee_code: opt(z.string().trim().max(20)), salesrep: opt(z.string().trim().max(120)), email_given: opt(z.string().trim().toLowerCase().max(120)),
+      region: opt(z.string().trim().max(60)), note: opt(z.string().max(200)) }),
+    lov: { employee_code: 'employee_code' },
     fill: async (c, v) => {
-      const a = (await c.query(`SELECT attrs FROM lov_value WHERE set_code='ora_salesrep' AND code=$1`, [v.salesrep])).rows[0]?.attrs ?? {};
-      const code = v.employee_code ? String(v.employee_code) : a.employeeNumber ? String(a.employeeNumber) : null;
-      const e = code ? (await c.query(`SELECT code, email FROM employee WHERE code=$1`, [code])).rows[0] : null;
-      return { email: e?.email ?? null, employee_code: e?.code ?? code };
+      const e = v.employee_code ? (await c.query(`SELECT code, name, email FROM employee WHERE code=$1`, [String(v.employee_code)])).rows[0] : null;
+      return { salesrep: (v.salesrep ? String(v.salesrep) : null) ?? e?.name ?? null, email: (v.email_given ? String(v.email_given) : null) ?? e?.email ?? null, org_id: null };
     },
     validate: async (c, v) => {
-      const a = (await c.query(`SELECT attrs FROM lov_value WHERE set_code='ora_salesrep' AND code=$1`, [v.salesrep])).rows[0]?.attrs;
-      if (!a) return 'Pick the salesperson from the Oracle list';
-      const code = v.employee_code ? String(v.employee_code) : a.employeeNumber ? String(a.employeeNumber) : null;
-      if (!code) return `${v.salesrep} has no employee linked in Oracle: pick the employee (the statement goes to the employee master e-mail)`;
-      const e = (await c.query(`SELECT email FROM employee WHERE code=$1 AND status='ACTIVE'`, [code])).rows[0];
-      return !e ? `Employee ${code} is not active in the employee master` : !e.email ? `The employee master has no e-mail for employee ${code} (Master Data / HR)` : null;
+      const given = v.email_given ? String(v.email_given) : null;
+      if (given && !/^[^@\s]+@dorfketal\.com$/i.test(given)) return 'The e-mail must be a Dorf Ketal address (…@dorfketal.com)';
+      if (!v.employee_code) {
+        if (!given) return 'Pick the employee, or – for someone not in the India employee master – give the name and the Dorf Ketal e-mail';
+        if (!v.salesrep) return 'Give the sales person\'s name';
+      } else {
+        const e = (await c.query(`SELECT email FROM employee WHERE code=$1 AND status='ACTIVE'`, [String(v.employee_code)])).rows[0];
+        if (!e) return `Employee ${v.employee_code} is not active in the employee master`;
+        if (!given && !/@dorfketal\.com$/i.test(String(e.email ?? ''))) return `The employee master has no Dorf Ketal e-mail for ${v.employee_code} (${e.email || 'empty'}): give the Dorf Ketal e-mail`;
+      }
+      const dup = (await c.query(`SELECT 1 FROM ar_sales_person WHERE status='ACTIVE' AND ($1::text IS NOT NULL AND employee_code=$1 OR $2::text IS NOT NULL AND lower(email_given)=lower($2))
+                                   AND ($3::bigint IS NULL OR id<>$3)`, [v.employee_code ?? null, given, v.id != null ? Number(v.id) : null])).rowCount;
+      return dup ? 'This sales person is already in the list: change that row' : null;
     },
     end: async (c, k) => { await c.query(`UPDATE ar_sales_person SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
+  },
+  // v48l (tracker row 64): the AR sales person rules - which sales person(s) and region an outstanding invoice belongs to (Excel load on
+  // the same page; one rule changed here, maker-checker)
+  ar_sales_rule: {
+    table: 'ar_sales_rule', key: 'id', keyIsNumber: true, label: 'AR sales person rules',
+    listFrom: `(SELECT r.*, ARRAY(SELECT p.salesrep FROM ar_sales_person p WHERE p.id = ANY(r.sales_person_ids) ORDER BY p.salesrep) AS sales_person_names FROM ar_sales_rule r) x`, editRoles: ['AR_HEAD', 'AR_APPROVER', 'AR_TEAM'], approveRoles: ['AR_HEAD', 'AR_APPROVER'], order: 'priority, customer_number, id',
+    search: ['customer_number', 'customer_name', 'location_contains', 'product_contains', 'product_excludes', 'doc_type', 'warehouse_code', 'region', 'note'],
+    schema: z.object({ customer_number: opt(z.string().trim().max(30)), customer_name: opt(z.string().trim().max(120)), org_id: opt(z.coerce.number().int()),
+      location_contains: opt(z.string().trim().max(300)), product_contains: opt(z.string().trim().max(500)), product_excludes: opt(z.string().trim().max(300)),
+      doc_type: opt(z.string().trim().max(60)), warehouse_code: opt(z.string().trim().max(60)), no_statement: z.boolean().default(false),
+      sales_person_ids: z.array(z.coerce.number().int()).max(2).default([]), region: opt(z.string().trim().max(60)), priority: z.coerce.number().int().min(1).max(999).default(100),
+      note: opt(z.string().max(300)) }),
+    lov: { org_id: 'ou' },
+    validate: async (c, v) => {
+      if (!['customer_number', 'org_id', 'location_contains', 'product_contains', 'product_excludes', 'doc_type', 'warehouse_code'].some(k => v[k] != null && v[k] !== ''))
+        return 'A rule needs at least one condition (customer, unit, location, product, document type or warehouse)';
+      const ids = ((v.sales_person_ids ?? []) as unknown[]).map(Number);
+      if (!v.no_statement && !ids.length) return 'Pick one or two sales persons, or tick No statement';
+      if (ids.length && (await c.query(`SELECT count(*)::int AS n FROM ar_sales_person WHERE status='ACTIVE' AND id = ANY($1::bigint[])`, [ids])).rows[0].n !== ids.length)
+        return 'A sales person picked is not active in Masters › AR Sales Persons';
+      return null;
+    },
+    end: async (c, k) => { await c.query(`UPDATE ar_sales_rule SET status='ENDED', updated_at=now() WHERE id=$1`, [Number(k)]); },
   },
   setting: {
     table: 'setting', key: 'key', label: 'Settings', editRoles: ['AP_ADMIN', 'ADMIN'], approveRoles: ['AP_ADMIN', 'ADMIN'], order: 'key',   // per key: settingRole()

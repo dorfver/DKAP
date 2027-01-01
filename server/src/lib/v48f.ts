@@ -4,15 +4,33 @@ import { roleUsers, isAway } from './work.js';
 import type { OracleSource } from './oracle.js';
 
 // ------------------------------------------------------------------ row 13: advance % of the PO payment terms
-/** Advance % allowed by the PO payment terms: read from the terms text ("20% advance, 80% ..."); "100% advance" = 100;
- *  else the AP Admin's list Masters > Settings > advance_terms_pct (terms name -> %). null = not known (the request stops). */
-export async function advancePct(db: Q, termsName: string | null | undefined): Promise<number | null> {
+/** Advance % allowed by the PO: v48l (tracker row 64, Mitesh 31-Dec 20:23 "ok") in this order - the terms text ("20% advance, 80% ...";
+ *  "100% advance" = 100), then the PO's Note to Vendor (special instructions, "30% advance ..."), then the AP Admin's list
+ *  Masters > Settings > advance_terms_pct (terms name -> %), kept as a fallback. null = not known (the request stops). AP still confirms. */
+export async function advancePctOf(db: Q, termsName: string | null | undefined, noteToVendor?: string | null): Promise<{ pct: number; source: 'TERMS' | 'NOTE' | 'LIST' } | null> {
   const t = String(termsName ?? '').trim();
+  // a % written in the terms text ("20% advance", "100% advance") comes first; the guess "Advance …" / "against PI" = 100 % only last
+  const fromTerms = t ? pctFromNote(t) : null;
+  if (fromTerms !== null) return { pct: fromTerms, source: 'TERMS' };
+  const fromNote = pctFromNote(noteToVendor);
+  if (fromNote !== null) return { pct: fromNote, source: 'NOTE' };
   if (!t) return null;
   const list = ((await db.query(`SELECT value FROM setting WHERE key='advance_terms_pct'`)).rows[0]?.value ?? {}) as Record<string, number>;
   const hit = Object.entries(list).find(([k]) => k.trim().toLowerCase() === t.toLowerCase());
-  if (hit && Number.isFinite(Number(hit[1]))) return Number(hit[1]);
-  return pctFromTerms(t);
+  if (hit && Number.isFinite(Number(hit[1]))) return { pct: Number(hit[1]), source: 'LIST' };
+  const guess = pctFromTerms(t);
+  return guess !== null ? { pct: guess, source: 'TERMS' } : null;
+}
+export async function advancePct(db: Q, termsName: string | null | undefined, noteToVendor?: string | null): Promise<number | null> {
+  return (await advancePctOf(db, termsName, noteToVendor))?.pct ?? null;
+}
+/** % advance written in the PO's Note to Vendor: only an explicit "NN% advance" / "advance NN%" counts (no 100 % guess from other words). */
+export function pctFromNote(note: string | null | undefined): number | null {
+  const t = String(note ?? '');
+  if (!t.trim()) return null;
+  const m = /(\d{1,3}(?:\.\d+)?)\s*%\s*(?:adv|advance)\b/i.exec(t) ?? /(?:adv|advance)\s*(?:payment\s*)?(?:of\s*)?(\d{1,3}(?:\.\d+)?)\s*%/i.exec(t);
+  if (!m) return null;
+  const n = Number(m[1]); return n >= 0 && n <= 100 ? n : null;
 }
 export function pctFromTerms(t: string): number | null {
   const m = /(\d{1,3}(?:\.\d+)?)\s*%\s*(?:adv|advance)/i.exec(t) ?? /(?:adv|advance)\s*(?:of\s*)?(\d{1,3}(?:\.\d+)?)\s*%/i.exec(t);

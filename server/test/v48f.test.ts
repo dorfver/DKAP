@@ -119,14 +119,19 @@ let app: FastifyInstance; let fin: string, fin2: string, apm: string, exim: stri
 beforeAll(async () => {
   app = await freshApp();
   setOracleSource({ async select(sql: string) { if (/ageing_v/.test(sql)) throw new Error('ORA-00942'); return []; }, async call() { return {}; } });
-  finId = await makeUser('fin@dorfketal.com', ['AP_FINANCE']); await makeUser('fin2@dorfketal.com', ['AP_FINANCE']);
-  apmId = await makeUser('apm@dorfketal.com', ['AP_MANAGER']); await makeUser('exim@dorfketal.com', ['EXIM_TEAM']);
+  // v48l (row 63): BRS work with the BRS roles - "fin" users are BRS Preparers, "apm" the BRS Reviewer (AP Finance / AP Manager view only)
+  finId = await makeUser('fin@dorfketal.com', ['AP_FINANCE', 'BRS_PREPARER']); await makeUser('fin2@dorfketal.com', ['AP_FINANCE', 'BRS_PREPARER']);
+  apmId = await makeUser('apm@dorfketal.com', ['AP_MANAGER', 'BRS_REVIEWER']); await makeUser('exim@dorfketal.com', ['EXIM_TEAM']);
   await makeUser('adm1@dorfketal.com', ['AP_ADMIN']); await makeUser('adm2@dorfketal.com', ['AP_ADMIN']);
   fin = await signIn(app, 'fin@dorfketal.com'); fin2 = await signIn(app, 'fin2@dorfketal.com'); apm = await signIn(app, 'apm@dorfketal.com'); exim = await signIn(app, 'exim@dorfketal.com');
   adm1 = await signIn(app, 'adm1@dorfketal.com'); adm2 = await signIn(app, 'adm2@dorfketal.com');
   setTestBrsOracle(fakeBrs);
   await pool.query(`UPDATE setting SET value = jsonb_set(value, '{722}', '{"BANK": 13005, "BG": 13007, "methods": {"63011": 49011, "35013": 23010}}') WHERE key='brs_activities'`);
   await pool.query(`UPDATE setting SET value = value || '{"102": {"BANK": 4006, "BG": 4008, "methods": {"63011": 101018}}, "1801": {"BANK": 38026, "EXPORT": 38034, "methods": {"35013": 101015}}}' WHERE key='brs_activities'`);
+  // v48l (row 64): the receipt method of an account comes only from Masters › AR Receipt Methods (the Settings methods above are ignored)
+  for (const [acct, org, m] of [[63011, 722, 49011], [35013, 722, 23010], [63011, 102, 101018], [35013, 1801, 101015]])
+    await pool.query(`INSERT INTO ar_receipt_method(account_num, org_id, receipt_method_id, method_name, bank_account_id, source)
+                      SELECT account_num, $2, $3, 'TEST', $1, 'ORACLE' FROM brs_account WHERE bank_account_id=$1 LIMIT 1`, [acct, org, m]);
 });
 afterAll(async () => { setTestBrsOracle(null); setOracleSource(null); await app.close(); });
 const inj = (cookie: string, method: string, url: string, payload?: any) => app.inject({ method: method as any, url, headers: { cookie }, payload });

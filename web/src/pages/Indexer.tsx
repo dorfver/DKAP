@@ -137,7 +137,7 @@ function IndexerWork({ id, go, back }: { id: number; go: (id: number) => void; b
   if (editable && v.caseId) return <>
     {head}{msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}
     {supplier}
-    <SubmitInvoice key={`b${v.id}-${v.caseId}`} via={`/api/indexer/items/${v.id}`} preset={file} itemSaved={v.saved} initVerified={Object.fromEntries((v.fields ?? []).filter((f: any) => f.verified).map((f: any) => [f.key, f.verified]))} done={() => { if (nxt) go(nxt); else back(); }} />
+    <SubmitInvoice key={`b${v.id}-${v.caseId}`} onCancel={back} via={`/api/indexer/items/${v.id}`} preset={file} itemSaved={v.saved} initVerified={Object.fromEntries((v.fields ?? []).filter((f: any) => f.verified).map((f: any) => [f.key, f.verified]))} done={() => { if (nxt) go(nxt); else back(); }} />
     {actions}
   </>;
   return <>

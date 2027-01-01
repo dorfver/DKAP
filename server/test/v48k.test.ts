@@ -119,8 +119,8 @@ describe('v48k views v1.46: lists from Oracle', () => {
     await refreshLov();
     expect((await pool.query(`SELECT receipt_method_id::int AS m FROM ar_receipt_method WHERE id=$1`, [id])).rows[0].m).toBe(3001);
   });
-  it('L7: a BRS charge receipt takes the method of Settings › BRS activities, else the AR receipt method master', async () => {
-    expect(await brsMethod(pool, { methods: { 63011: 4444 } }, 722, 63011)).toBe(4444);
+  it('L7 / v48l row 64: a BRS charge receipt takes the method of the AR receipt method master (Settings methods no longer used)', async () => {
+    expect(await brsMethod(pool, { methods: { 63011: 4444 } }, 722, 63011)).toBe(3001);
     expect(await brsMethod(pool, {}, 722, 63011)).toBe(3001);
     expect(await brsMethod(pool, {}, 1193, 99001)).toBe(null);
   });
@@ -138,19 +138,22 @@ describe('v48k views v1.46: lists from Oracle', () => {
     expect((await pool.query(`SELECT activity_name FROM ar_activity_map WHERE code='KPI' AND org_id=722 AND status='ACTIVE'`)).rows[0].activity_name).toBe('KPI deduction');
     expect((await inj(appr, 'POST', '/api/masters/ar_activity_map/requests', { action: 'CREATE', reason: 'typed id', values: { code: 'LD', org_id: 722, receivables_trx_id: 12345 } })).statusCode).toBe(400);
   });
-  it('L5 / E2: an AR sales person is picked from Oracle and gets the e-mail of the employee master', async () => {
-    const r = await inj(appr, 'POST', '/api/masters/ar_sales_person/requests', { action: 'CREATE', reason: 'statements', values: { salesrep: 'R SHARMA' } });
-    expect(r.statusCode, r.body).toBe(200);
-    const cr = (await pool.query(`SELECT id FROM change_request WHERE entity='ar_sales_person' AND status='PENDING'`)).rows[0].id;
-    expect((await inj(head, 'POST', `/api/change-requests/${cr}/approve`)).statusCode).toBe(200);
-    expect((await pool.query(`SELECT email, employee_code FROM ar_sales_person WHERE salesrep='R SHARMA'`)).rows[0]).toEqual({ email: 'rohit.sharma@dorfketal.com', employee_code: 'E5501' });
-    expect((await inj(appr, 'POST', '/api/masters/ar_sales_person/requests', { action: 'CREATE', reason: 'statements', values: { salesrep: 'NO EMPLOYEE' } })).json().error).toMatch(/no employee linked in Oracle: pick the employee/);
-    // v48k1 (V146 VA96: no salesperson linked on EBS_TEST): the employee picked on the form gives the e-mail
-    expect((await inj(appr, 'POST', '/api/masters/ar_sales_person/requests', { action: 'CREATE', reason: 'statements', values: { salesrep: 'NO EMPLOYEE', employee_code: 'E7101' } })).statusCode).toBe(200);
-    const cr2 = (await pool.query(`SELECT id FROM change_request WHERE entity='ar_sales_person' AND status='PENDING'`)).rows[0].id;
-    expect((await inj(head, 'POST', `/api/change-requests/${cr2}/approve`)).statusCode).toBe(200);
-    expect((await pool.query(`SELECT email FROM ar_sales_person WHERE salesrep='NO EMPLOYEE'`)).rows[0].email).toBe('neha.joshi@dorfketal.com');
-    expect((await inj(appr, 'POST', '/api/masters/ar_sales_person/requests', { action: 'CREATE', reason: 'statements', values: { salesrep: 'Typed Name' } })).statusCode).toBe(400);
+  it('v48l row 64: an AR sales person is an employee (e-mail of the master) or a Dorf Ketal e-mail; no Oracle salesperson', async () => {
+    const ask = (values: object) => inj(appr, 'POST', '/api/masters/ar_sales_person/requests', { action: 'CREATE', reason: 'statements', values });
+    const approveLast = async () => { const cr = (await pool.query(`SELECT id FROM change_request WHERE entity='ar_sales_person' AND status='PENDING' ORDER BY id DESC`)).rows[0].id;
+      expect((await inj(head, 'POST', `/api/change-requests/${cr}/approve`)).statusCode).toBe(200); };
+    const r = await ask({ employee_code: 'E5501' });
+    expect(r.statusCode, r.body).toBe(200); await approveLast();
+    expect((await pool.query(`SELECT salesrep, email, employee_code FROM ar_sales_person WHERE employee_code='E5501' AND status='ACTIVE'`)).rows[0]).toMatchObject({ email: 'rohit.sharma@dorfketal.com', employee_code: 'E5501' });
+    expect((await ask({ employee_code: 'E5501' })).json().error).toMatch(/already in the list/);
+    // not in the India employee master: name + Dorf Ketal e-mail
+    expect((await ask({ salesrep: 'Mitul Jain' })).json().error).toMatch(/give the name and the Dorf Ketal e-mail/);
+    expect((await ask({ salesrep: 'Mitul Jain', email_given: 'mitul@gmail.com' })).json().error).toMatch(/Dorf Ketal address/);
+    expect((await ask({ salesrep: 'Mitul Jain', email_given: 'Mitul.Jain@dorfketal.com' })).statusCode).toBe(200); await approveLast();
+    expect((await pool.query(`SELECT email FROM ar_sales_person WHERE salesrep='Mitul Jain'`)).rows[0].email).toBe('mitul.jain@dorfketal.com');
+    // the master's e-mail replaced by a Dorf Ketal address
+    expect((await ask({ employee_code: 'E7101', email_given: 'n.joshi@dorfketal.com' })).statusCode).toBe(200); await approveLast();
+    expect((await pool.query(`SELECT email FROM ar_sales_person WHERE employee_code='E7101'`)).rows[0].email).toBe('n.joshi@dorfketal.com');
   });
   it('Q1: AR approval limits come from Oracle, matched to the AR approver by employee number; read-only page', async () => {
     const l = await arLimits(pool);

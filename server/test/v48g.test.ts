@@ -43,6 +43,8 @@ const fakeAr: ArOracle = {
   async clearMulti(p) { clears.push(p); return { status: 'S', message: 'reconciled' }; },
   async unrealised() { return [{ orgId: 1801, trxNumber: 'EXP/25212951', trxDate: '2026-02-01', blDate: '2026-02-05', customerName: 'DK FZE', currency: 'USD', original: 29800, balance: 29800, customerTrxId: 9004 }]; },
   async outstanding() { return [{ orgId: 102, customerName: 'ACME POLYMERS LTD', location: 'Vapi', itemDescription: 'Additive X', trxNumber: 'DOM/26120001', trxDate: '2026-11-20', dueDate: '2026-12-20', customerPo: 'PO-1', commercialInvoice: null, currency: 'INR', original: 100000, balance: 100000, salesrep: 'R SHARMA', customerTrxId: 9001 }]; },
+  // v48l (row 64): what the AR sales person rules look at (views v1.47 V84)
+  async invAttrs() { return [{ customerTrxId: 9001, orgId: 102, trxNumber: 'DOM/26120001', customerNumber: '8030', trxType: 'DOM INVOICE', billToSite: 'VAPI', billToCity: 'Vapi', shipToSite: null, shipToCity: null, items: 'Additive X', warehouses: null }]; },
 };
 const brsCalls: any[] = [];
 const fakeBrs: BrsOracle = {
@@ -272,9 +274,11 @@ describe('AR receipts end to end (G2 - G11)', () => {
   it('G14 / G15: realisation report rows with FIRC; statements for sales persons (draft, remarks, send)', async () => {
     const r = await realisation(pool, fakeAr, new Date('2026-12-25T06:00:00Z'));
     expect(r.cutOff).toBe('2026-03-25'); expect(r.rows[0].trxNumber).toBe('EXP/25212951');
-    expect(salesRows([{ orgId: 102, customerName: 'A', location: null, itemDescription: null, trxNumber: 'X', trxDate: '2026-11-20', dueDate: '2026-12-20', customerPo: null, commercialInvoice: null, currency: 'INR', original: 1, balance: 1, salesrep: null, customerTrxId: 1 }], '2026-12-25')[0].slice(6, 8)).toEqual([35, 5]);
+    expect(salesRows([{ orgId: 102, customerName: 'A', location: null, itemDescription: null, trxNumber: 'X', trxDate: '2026-11-20', dueDate: '2026-12-20', customerPo: null, commercialInvoice: null, currency: 'INR', original: 1, balance: 1, salesrep: null, customerTrxId: 1 }], '2026-12-25')[0].slice(7, 9)).toEqual([35, 5])   // v48l: Region column after the customer;
     await pool.query(`INSERT INTO ar_sales_person(salesrep, email) VALUES ('R SHARMA','rsharma@dorfketal.com')`);
     const sp = Number((await pool.query(`SELECT id FROM ar_sales_person`)).rows[0].id);
+    // v48l (row 64): the invoice reaches the sales person through a rule (customer 8030), not the Oracle salesperson
+    await pool.query(`INSERT INTO ar_sales_rule(priority, customer_number, sales_person_ids, region) VALUES (90, '8030', $1, 'Oil & field')`, [[sp]]);
     const s = await inj(prep, 'POST', '/api/ar/statements', { salesPersonIds: [sp] });
     const sid = s.json().ids[0];
     expect((await inj(prep, 'POST', `/api/ar/statements/${sid}/remarks`, { remarks: { 9001: { remark: 'Follow up' } } })).statusCode).toBe(200);

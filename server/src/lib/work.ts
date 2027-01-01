@@ -41,7 +41,7 @@ export const WORK_ROLES: Record<string, string[]> = {
   // v47g (3.70 - 3.72 point 6)
   INTAKE_SUPPLIER: ['AP_FINANCE'],
   // v48f (tracker rows 5 / 36 / 9 / 27)
-  ADVANCE_APM: ['AP_MANAGER'], EXIM_REVIEW: ['EXIM_TEAM'], ONE_TIME_VENDOR: ['AP_MANAGER'], BRS_ITEM: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER'],
+  ADVANCE_APM: ['AP_MANAGER'], EXIM_REVIEW: ['EXIM_TEAM'], ONE_TIME_VENDOR: ['AP_MANAGER'], BRS_ITEM: ['BRS_PREPARER', 'EXIM_TEAM', 'BRS_REVIEWER'],
   AGREEMENT_EXPIRY: ['AP_FINANCE', 'REQUESTER', 'APPROVER'],
   // v48g AR receipts (G6 / G11) and bank guarantees (rows 14 / 15)
   // v48h employee expenses

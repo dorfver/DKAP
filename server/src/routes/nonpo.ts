@@ -3,7 +3,7 @@
 //   in Masters) · month-end provision (I26) · supplier Payments & status (V7/V10) and Company documents (V8/V9).
 import { supplierVisibleFrom } from '../lib/poAge.js';
 import { overdueAdvances, roleApprover, todayIst } from '../lib/advances.js';
-import { advancePct, apManagerFor, poExtra, supplierBlock, blockText } from '../lib/v48f.js';
+import { advancePctOf, apManagerFor, poExtra, supplierBlock, blockText } from '../lib/v48f.js';
 import { ouName, ouNames } from '../lib/ou.js';
 import { prefillFromOracle } from './suppliers.js';
 import { defaultExpenseAccount, zeroSegmentErrors } from '../lib/gl.js';
@@ -389,12 +389,12 @@ export default async function nonpoRoutes(app: FastifyInstance) {
     const k = { vendor_id: await vendorOf(caseId, supplierNumber) };
     if (!k?.vendor_id || !oracleConfigured()) return null;
     const ora = await oracle();
-    const rows = await ora.select(`SELECT po_number, MAX(currency_code) AS currency, MAX(approved_date) AS approved_date, MAX(authorization_status) AS auth, MAX(terms_name) AS terms_name,
+    const rows = await ora.select(`SELECT po_number, MAX(currency_code) AS currency, MAX(approved_date) AS approved_date, MAX(authorization_status) AS auth, MAX(terms_name) AS terms_name, MAX(po_note_to_vendor) AS note_to_vendor,
                                           SUM(quantity * unit_price) AS value, SUM(NVL(quantity_received,0) * unit_price) AS received_value
                                      FROM apps.xxdk_ap_portal_po_v
                                     WHERE vendor_id = :v AND org_id = :o AND NVL(po_cancel_flag,'N') = 'N' AND NVL(po_closed_code,'OPEN') NOT IN ('CLOSED','FINALLY CLOSED')
                                     GROUP BY po_number ORDER BY po_number DESC`, { v: Number(k.vendor_id), o: orgId });
-    return rows.map(r => ({ poNumber: String(r.po_number), currency: r.currency, approved: r.auth === 'APPROVED', value: Number(r.value ?? 0), received: Number(r.received_value ?? 0), termsName: (r.terms_name ?? null) as string | null }));
+    return rows.map(r => ({ poNumber: String(r.po_number), currency: r.currency, approved: r.auth === 'APPROVED', value: Number(r.value ?? 0), received: Number(r.received_value ?? 0), termsName: (r.terms_name ?? null) as string | null, noteToVendor: (r.note_to_vendor ?? null) as string | null }));
   };
   app.get('/api/advances/pos', { preHandler: requireUser('REQUESTER', 'AP_FINANCE') }, async (req, reply) => {
     const q = req.query as { caseId?: string; orgId?: string; supplierNumber?: string };
@@ -445,11 +445,13 @@ export default async function nonpoRoutes(app: FastifyInstance) {
           const prev = await others(`po_number=$1 AND case_id IN (SELECT id FROM supplier_case WHERE supplier_number=$2)`, [d.poNumber, k?.supplier_number ?? d.supplierNumber]);
           // v48f (tracker row 13, Decision Log 4.55, Mitesh 18-Dec 14:29): at most the advance % of the PO terms x the PO basic value
           // (without GST), less advances already raised; the % is read from the terms text, else Masters > Settings > advance_terms_pct
-          const pct = await advancePct(pool, po.termsName);
-          if (pct === null) add('Advance within the PO terms', 'FAIL', `PO terms "${po.termsName ?? '—'}" give no advance %. The AP Admin adds the terms to Masters › Settings › advance_terms_pct (0 = no advance).`);
+          // v48l (row 64): terms text, then the PO's Note to Vendor, then the AP Admin's list
+          const got = await advancePctOf(pool, po.termsName, po.noteToVendor);
+          const pct = got?.pct ?? null;
+          if (pct === null) add('Advance within the PO terms', 'FAIL', `Neither the PO terms "${po.termsName ?? '—'}" nor the PO's Note to Vendor give an advance %. The AP Admin can add the terms to Masters › Settings › advance_terms_pct (0 = no advance).`);
           else {
             const max = Math.round(po.value * pct) / 100;
-            add('Advance within the PO terms', prev + d.amount <= max + 0.005 ? 'PASS' : 'FAIL', `This + other advances on the PO = ${inr(prev + d.amount)}; allowed ${pct}% of the PO basic value ${inr(po.value)} (without GST) = ${inr(max)} (terms "${po.termsName ?? '—'}")`);
+            add('Advance within the PO terms', prev + d.amount <= max + 0.005 ? 'PASS' : 'FAIL', `This + other advances on the PO = ${inr(prev + d.amount)}; allowed ${pct}% of the PO basic value ${inr(po.value)} (without GST) = ${inr(max)} (${got!.source === 'NOTE' ? "% from the PO's Note to Vendor – AP to confirm" : got!.source === 'LIST' ? `terms "${po.termsName ?? '—'}" in Masters › Settings › advance_terms_pct` : `terms "${po.termsName ?? '—'}"`})`);
           }
         }
       }

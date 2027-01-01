@@ -94,13 +94,16 @@ export function SettingsPage({ me, only }: { me: Me; only?: string }) {
   useEffect(() => { load(); }, []);
   const it = has(me, 'ADMIN');
   const canEdit = (k: string) => !me.readOnly && has(me, meta?.owners[k] ?? 'AP_ADMIN');
-  const shown = useMemo(() => (rows ?? []).filter(r => only ? r.key === only : !q || `${r.key} ${TITLE[r.key] ?? ''} ${r.description}`.toLowerCase().includes(q.toLowerCase())), [rows, q, only]);
+  // v48l (tracker row 64): BRS activities have their own page (Masters › Bank Reconciliation › BRS Activities), not in the Settings list
+  const shown = useMemo(() => (rows ?? []).filter(r => only ? r.key === only : r.key !== 'brs_activities' && (!q || `${r.key} ${TITLE[r.key] ?? ''} ${r.description}`.toLowerCase().includes(q.toLowerCase()))), [rows, q, only]);
   const groups = [...GROUPS.map(g => g[0]), 'Other'].map(g => [g, shown.filter(r => groupOf(r.key) === g)] as const).filter(([, rs]) => rs.length);
   if (!rows || !meta) return <>{msg && <div className={`msg ${msg.t}`}>{msg.s}</div>}<p className="small">Loading…</p></>;
 
   return <>
-    <h1>{only === 'work_sla' ? 'My work SLAs' : 'Settings'}</h1>
-    <p className="sub">{only === 'work_sla'
+    <h1>{only === 'work_sla' ? 'My Work SLAs' : only === 'brs_activities' ? 'BRS Activities' : 'Settings'}</h1>
+    <p className="sub">{only === 'brs_activities'
+      ? 'Per unit, the Oracle Receivables activity (miscellaneous cash) the portal uses for each kind of bank charge – bank, bank guarantee, export, import, GST, drawback. Picked from Oracle. The receipt method of each bank account is in Masters › AR Receipts › AR Receipt Methods. Changed by an AP Admin, approved by a second AP Admin.'
+      : only === 'work_sla'
       ? 'How many working days (Monday to Saturday) each kind of work may wait, who is told when it is overdue (level 1, then level 2 two working days later), and which work is reminded every day. Changed by an AP Admin, approved by a second AP Admin.'
       : 'The rules the portal runs by. Business settings are changed by an AP Admin and approved by a second AP Admin; the IT settings (Oracle, AI reading, mail, sign-in) by the IT Admins. A change applies once approved.'}</p>
     {!only && <div className="filters"><div className="fld wide"><label>Search</label><input placeholder="any word of a setting or its explanation" value={q} onChange={e => setQ(e.target.value)} /></div>
@@ -247,22 +250,15 @@ const BRS_KINDS: [string, string, string][] = [['BANK', 'Bank charges', 'MISCCAS
 /** Settings › BRS activities: per unit the Receivables activity of each charge kind and the receipt method of each BRS bank account,
  *  all picked from Oracle (views v1.46 V80 / V83). An account without a method here uses its row of Masters › AR receipt methods. */
 function BrsActivitiesEdit({ v, set }: { v: Record<string, any>; set: (x: any) => void }) {
-  const [accts, setAccts] = useState<any[]>([]);
-  useEffect(() => { api<any[]>('/api/brs/accounts').then(setAccts).catch(() => setAccts([])); }, []);
   const put = (o: string, k: string, x: unknown) => { const u = { ...(v[o] ?? {}) }; if (x === null || x === '') delete u[k]; else u[k] = x; set({ ...v, [o]: u }); };
-  const putM = (o: string, id: string, x: string | null) => { const u = { ...(v[o] ?? {}) }; const m = { ...(u.methods ?? {}) }; if (x) m[id] = Number(x); else delete m[id]; u.methods = m; set({ ...v, [o]: u }); };
   return <div>
-    {OU_IDS.map(o => { const u = v[o] ?? {}; const mine = accts.filter(a => a.bank_account_id && (a.org_id == null || String(a.org_id) === o));
+    {OU_IDS.map(o => { const u = v[o] ?? {};
       return <details key={o} className="card" style={{ marginTop: 8 }} open={o === OU_IDS[0]}><summary><b>{OU_NAMES[o]}</b> <span className="small mono hint">{o}</span>
-        <span className="small hint"> · {BRS_KINDS.filter(([k]) => u[k]).length} of {BRS_KINDS.length} activities · {Object.keys(u.methods ?? {}).length} methods set</span></summary>
+        <span className="small hint"> · {BRS_KINDS.filter(([k]) => u[k]).length} of {BRS_KINDS.length} activities</span></summary>
         <div className="form" style={{ gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 10, marginTop: 8 }}>
           {BRS_KINDS.map(([k, label, type]) => <div key={k}><label>{label}</label>
             <Lov set="ora_ar_activity_of" parent={`${o}:${type}`} value={u[k] != null ? String(u[k]) : null} showCode onPick={c => put(o, k, c ? Number(c) : null)} /></div>)}</div>
-        <h4 style={{ margin: '12px 0 4px' }}>Receipt method per bank account</h4>
-        {!mine.length ? <div className="small hint">No BRS bank account with an Oracle bank account id for this unit.</div>
-          : <table className="tbl compact"><tbody>{mine.map(a => <tr key={a.id}><td style={{ width: 260 }}>{a.bank_name} {String(a.account_num).replace(/.(?=.{4})/g, 'X')} <span className="small hint">{a.currency}</span></td>
-            <td><Lov set="ora_receipt_method_of" parent={`${o}:${a.bank_account_id}`} value={u.methods?.[String(a.bank_account_id)] != null ? String(u.methods[String(a.bank_account_id)]) : null}
-              showCode={false} placeholder="(Masters › AR receipt methods)" onPick={c => putM(o, String(a.bank_account_id), c)} /></td></tr>)}</tbody></table>}
+        {/* v48l (row 64): receipt methods only in Masters › AR Receipt Methods, no longer here */}
       </details>; })}
   </div>;
 }

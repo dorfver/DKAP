@@ -2,6 +2,7 @@
 // (G10), AutoReconciliation after posting, read back reconciled lines, monthly realisation report to EXIM (G14) and month-start
 // outstanding statements for the AR team to review (G15).
 import type { Q } from '../../db.js';
+import { assignAll, type Assignment } from './salesRules.js';
 import { oracle, oracleConfigured } from '../oracle.js';
 import { brsOracle } from '../brs/oracleBrs.js';
 import type { BrsOracle } from '../brs/engine.js';
@@ -90,25 +91,36 @@ export async function realisationMail(db: Q, ora: ArOracle, now = new Date()): P
 }
 
 // ------------------------------------------------------------------ G15: outstanding statements to sales persons (AR reviews, then sends)
-export const SALES_COLS = ['Customer name', 'Location', 'Item description', 'AR invoice no.', 'Invoice date', 'Due date', 'Invoice age', 'Delay', 'Customer PO no.', 'Commercial invoice no.', 'Currency', 'Invoice amount', 'Balance', 'Remark', 'Comment', 'BG number'];
+export const SALES_COLS = ['Customer name', 'Region', 'Location', 'Item description', 'AR invoice no.', 'Invoice date', 'Due date', 'Invoice age', 'Delay', 'Customer PO no.', 'Commercial invoice no.', 'Currency', 'Invoice amount', 'Balance', 'Remark', 'Comment', 'BG number'];
 export function salesRows(rows: OutstandingRow[], asOf: string, remarks: Record<string, { remark?: string; comment?: string; bg?: string }> = {}) {
   const days = (a: string | null) => a ? Math.floor((Date.parse(asOf) - Date.parse(a)) / 86_400_000) : null;
   return rows.map(r => { const k = String(r.customerTrxId); const d = days(r.dueDate);
-    return [r.customerName, r.location, r.itemDescription, r.trxNumber, r.trxDate, r.dueDate, days(r.trxDate), d != null && d > 0 ? d : 0, r.customerPo, r.commercialInvoice, r.currency, r.original, r.balance,
+    return [r.customerName, (r as OutstandingRow & { region?: string | null }).region ?? '', r.location, r.itemDescription, r.trxNumber, r.trxDate, r.dueDate, days(r.trxDate), d != null && d > 0 ? d : 0, r.customerPo, r.commercialInvoice, r.currency, r.original, r.balance,
       remarks[k]?.remark ?? '', remarks[k]?.comment ?? '', remarks[k]?.bg ?? ''] as (string | number | null)[]; });
 }
-export async function makeStatement(db: Q, ora: ArOracle, salesPersonId: number, by: number | null, now = new Date()): Promise<number> {
+/** v48l (row 64): the outstanding invoices with their sales persons by the AR sales person rules (views v1.47 V84) */
+export async function outstandingBySales(db: Q, ora: ArOracle): Promise<{ rows: OutstandingRow[]; by: Map<number, Assignment> }> {
+  const rows = await ora.outstanding(null, null);
+  const by = await assignAll(db, await ora.invAttrs());
+  return { rows, by };
+}
+export async function makeStatement(db: Q, ora: ArOracle, salesPersonId: number, by: number | null, now = new Date(), data?: { rows: OutstandingRow[]; by: Map<number, Assignment> }): Promise<number> {
   const sp = (await db.query(`SELECT * FROM ar_sales_person WHERE id=$1 AND status='ACTIVE'`, [salesPersonId])).rows[0];
   if (!sp) throw new Error('Sales person not found');
-  const rows = await ora.outstanding(sp.salesrep, sp.org_id ?? null);
-  return Number((await db.query(`INSERT INTO ar_statement(sales_person_id, as_of, rows, created_by) VALUES ($1,$2,$3,$4) RETURNING id`, [salesPersonId, ist(now).toISOString().slice(0, 10), JSON.stringify(rows), by])).rows[0].id);
+  const d = data ?? await outstandingBySales(db, ora);
+  const mine = d.rows.filter(r => { const a = d.by.get(r.customerTrxId); return !!a && !a.noStatement && a.salesPersonIds.includes(salesPersonId); })
+    .map(r => ({ ...r, salesrep: sp.salesrep, region: d.by.get(r.customerTrxId)?.region ?? null }));
+  return Number((await db.query(`INSERT INTO ar_statement(sales_person_id, as_of, rows, created_by) VALUES ($1,$2,$3,$4) RETURNING id`, [salesPersonId, ist(now).toISOString().slice(0, 10), JSON.stringify(mine), by])).rows[0].id);
 }
 export async function monthStatements(db: Q, ora: ArOracle, now = new Date()): Promise<number> {
   const period = ist(now).toISOString().slice(0, 7);
   if ((await db.query(`SELECT 1 FROM ar_report_run WHERE kind='STATEMENTS' AND period=$1`, [period])).rowCount) return 0;
   await db.query(`INSERT INTO ar_report_run(kind, period) VALUES ('STATEMENTS',$1) ON CONFLICT DO NOTHING`, [period]);
+  const d = await outstandingBySales(db, ora);
+  const persons = new Set<number>(); for (const a of d.by.values()) if (!a.noStatement) for (const p of a.salesPersonIds) persons.add(p);
+  const active = (await db.query(`SELECT id FROM ar_sales_person WHERE status='ACTIVE' AND id = ANY($1::bigint[])`, [[...persons]])).rows.map(r => Number(r.id));
   let n = 0;
-  for (const sp of (await db.query(`SELECT id FROM ar_sales_person WHERE status='ACTIVE'`)).rows) { await makeStatement(db, ora, Number(sp.id), null, now); n++; }
+  for (const id of active) { await makeStatement(db, ora, id, null, now, d); n++; }
   await db.query(`UPDATE ar_report_run SET rows=$2 WHERE kind='STATEMENTS' AND period=$1`, [period, n]);
   return n;
 }

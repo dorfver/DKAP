@@ -15,6 +15,7 @@ import { DocChecklist } from './pages/DocChecklist';
 import { Recurring } from './pages/Recurring';
 import { roleName } from './pages/Users';
 import { SettingsPage } from './pages/Settings';
+import { ArSalesInvoices, MenuGroupPage } from './pages/V48l';
 import { OracleSync } from './pages/Oracle';
 import { VendorInvite } from './pages/VendorInvite';
 import { VendorOnboarding } from './pages/VendorOnboarding';
@@ -92,11 +93,11 @@ const PAGES: Page[] = [
   { id: 'prov', label: 'Month-end provision', group: 'Invoices', roles: ['AP_FINANCE', 'CFO'] },
   { id: 'customs', label: 'Customs master', group: 'Invoices', roles: ['AP_FINANCE', 'AP_MANAGER', 'GST_TAX', 'ADMIN', 'AUDITOR'] },   // v48b (Decision Log 4.12)
   // v48f (tracker row 27): bank reconciliation - existing roles plus EXIM Team (5.29)
-  { id: 'brsst', label: 'Daily statements', group: 'Bank reconciliation', roles: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'] },
-  { id: 'brsq', label: 'Work queue', group: 'Bank reconciliation', roles: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'] },
-  { id: 'brsrules', label: 'Charge rules', group: 'Bank reconciliation', roles: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER', 'CFO'] },
-  { id: 'brsmonth', label: 'Monthly BRS', group: 'Bank reconciliation', roles: ['AP_FINANCE', 'EXIM_TEAM', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'] },
-  { id: 'brsscroll', label: 'Drawback scrolls', group: 'Bank reconciliation', roles: ['EXIM_TEAM', 'AP_FINANCE'] },
+  { id: 'brsst', label: 'Daily statements', group: 'Bank reconciliation', roles: ['BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'] },
+  { id: 'brsq', label: 'Work queue', group: 'Bank reconciliation', roles: ['BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'] },
+  { id: 'brsrules', label: 'Charge rules', group: 'Bank reconciliation', roles: ['BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER', 'CFO'] },
+  { id: 'brsmonth', label: 'Monthly BRS', group: 'Bank reconciliation', roles: ['BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER', 'CFO', 'AVP_FINANCE'] },
+  { id: 'brsscroll', label: 'Drawback scrolls', group: 'Bank reconciliation', roles: ['EXIM_TEAM', 'BRS_PREPARER', 'BRS_REVIEWER', 'AP_FINANCE'] },
   // v48g: AR receipt automation (tracker rows 40 - 54) and bank guarantees (rows 14 / 15)
   { id: 'arrc', label: 'Customer receipts', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO', 'AVP_FINANCE', 'AP_MANAGER'] },
   { id: 'aralert', label: 'Bank credit alerts', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO'] },
@@ -114,28 +115,77 @@ const PAGES: Page[] = [
   { id: 'arctl', label: 'Daily control', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO', 'AVP_FINANCE', 'AP_MANAGER'] },
   { id: 'arreal', label: 'Export realisation', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'EXIM_TEAM', 'CFO'] },
   { id: 'arstmt', label: 'Outstanding statements', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'] },
+  // v48l (row 64): sales person of each outstanding invoice by the rules; the AR team confirms the open ones
+  { id: 'arsalesinv', label: 'Invoice Sales Persons', group: 'AR receipts', roles: ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'] },
   { id: 'bg', label: 'Bank guarantees', group: 'Invoices', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'AVP_FINANCE', 'AP_ADMIN'] },
   { id: 'ageing', label: 'Current ageing', group: 'Reports', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'AVP_FINANCE', 'GST_TAX', 'DIRECT_TAX', 'EXIM_TEAM'] },   // v48f row 39
-  { id: 'approvals', label: 'Waiting for approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AR_APPROVER', 'AR_HEAD'] },
-  { id: 'users', label: 'Users and roles', group: 'Administration', roles: ['ADMIN'] },
+  { id: 'approvals', label: 'Waiting for Approval', group: 'Administration', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AR_APPROVER', 'AR_HEAD'] },
+  { id: 'users', label: 'Users and Roles', group: 'Administration', roles: ['ADMIN'] },
   // v48e (4.32): AP Admin changes Settings, My work SLAs, Work owners, Stores and QC contacts, cost centre HOD, OU and location master; others view them
   ...MASTERS.filter(m => !['agreement', 'agreement_rate', 'department_hod'].includes(m.entity)).map(m => ({ id: 'm:' + m.entity, label: m.title, group: 'Masters', roles: AR_MASTERS.includes(m.entity) ? ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD'] : EXP_MASTERS.includes(m.entity) ? ['EXP_ADMIN', 'AP_FINANCE', 'GST_TAX'] : m.entity === 'setting' ? ['AP_FINANCE', 'ADMIN', 'AP_ADMIN'] : AP_ADMIN_MASTERS.includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER', 'AP_ADMIN'] : ['work_owner', 'cost_centre_hod', 'supplier_return_flag', 'stores_contact', 'department_cost_centre'].includes(m.entity) ? ['AP_FINANCE', 'ADMIN', 'AP_MANAGER'] : ['AP_FINANCE', 'ADMIN', 'MASTER_DATA'] })),
-  { id: 'slas', label: 'My work SLAs', group: 'Masters', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AP_MANAGER'] },
-  { id: 'brsacct', label: 'Bank accounts (BRS)', group: 'Masters', roles: ['AP_ADMIN', 'AP_FINANCE', 'AP_MANAGER', 'EXIM_TEAM'] },
-  { id: 'brsown', label: 'BRS owners', group: 'Masters', roles: ['AP_ADMIN', 'AP_FINANCE', 'AP_MANAGER', 'EXIM_TEAM'] },
-  { id: 'audit', label: 'Audit trail', group: 'Administration', roles: ['ADMIN'] },
-  { id: 'oracle', label: 'Oracle connection', group: 'Administration', roles: ['ADMIN', 'AP_FINANCE'] },
-  { id: 'recon', label: 'Portal ↔ Oracle reconciliation', group: 'Administration', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'ADMIN'] },   // v47 ITGC A5
-  { id: 'apsetup', label: 'Approval set-up check', group: 'Administration', roles: ['ADMIN', 'AP_MANAGER', 'AP_FINANCE', 'CFO'] },   // v47g point 7
-  { id: 'preload', label: 'Supplier pre-load', group: 'Administration', roles: ['ADMIN'] },   // v47g point 6
-  { id: 'aisvc', label: 'AI reading service', group: 'Administration', roles: ['ADMIN'] },   // v46d: Admin only (Mitesh 30-Nov)
-  { id: 'testmail', label: 'Test mailbox (UAT)', group: 'Administration', roles: ['ADMIN'] },   // v48j (5.99zzzv): only while mail_test_mailbox is on, never PROD
+  { id: 'slas', label: 'My Work SLAs', group: 'Masters', roles: ['AP_FINANCE', 'ADMIN', 'AP_ADMIN', 'AP_MANAGER'] },
+  { id: 'brsacct', label: 'Bank Accounts (BRS)', group: 'Masters', roles: ['AP_ADMIN', 'BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER'] },
+  { id: 'brsown', label: 'BRS Owners', group: 'Masters', roles: ['AP_ADMIN', 'BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER'] },
+  // v48l (row 64): BRS activities on their own page, out of Settings
+  { id: 'brsact', label: 'BRS Activities', group: 'Masters', roles: ['AP_ADMIN', 'BRS_PREPARER', 'BRS_REVIEWER', 'EXIM_TEAM', 'AP_FINANCE', 'AP_MANAGER', 'ADMIN'] },
+  { id: 'audit', label: 'Audit Trail', group: 'Administration', roles: ['ADMIN'] },
+  { id: 'oracle', label: 'Oracle Connection', group: 'Administration', roles: ['ADMIN', 'AP_FINANCE'] },
+  { id: 'recon', label: 'Portal ↔ Oracle Reconciliation', group: 'Administration', roles: ['AP_FINANCE', 'AP_MANAGER', 'CFO', 'ADMIN'] },   // v47 ITGC A5
+  { id: 'apsetup', label: 'Approval Set-up Check', group: 'Administration', roles: ['ADMIN', 'AP_MANAGER', 'AP_FINANCE', 'CFO'] },   // v47g point 7
+  { id: 'preload', label: 'Supplier Pre-load', group: 'Administration', roles: ['ADMIN'] },   // v47g point 6
+  { id: 'aisvc', label: 'AI Reading Service', group: 'Administration', roles: ['ADMIN'] },   // v46d: Admin only (Mitesh 30-Nov)
+  { id: 'testmail', label: 'Test Mailbox (UAT)', group: 'Administration', roles: ['ADMIN'] },   // v48j (5.99zzzv): only while mail_test_mailbox is on, never PROD
   { id: 'help', label: 'User manuals', group: 'Help', roles: [] },   // v48f row 26: every signed-in user, staff and suppliers
   { id: 'myroles', label: 'My roles', group: 'My account', roles: [] },   // v48k (review U1): roles here, not in the top bar
   { id: 'account', label: 'Change password', group: 'My account', roles: [] },
   { id: 'colours', label: 'Portal colours', group: 'My account', roles: [] },   // v47 (3.47): moved from the top bar
   { id: 'about', label: 'About the portal', group: 'My account', roles: [] },   // v46f; v47: opens as a pop-up (3.47)
 ];
+/** v48l (tracker row 65, Mitesh 31-Dec 20:59 "group it based on function", 21:02 Title Case, 21:06 "ok." on the mock-up): the Masters
+ *  and Administration menus show function groups; each opens a page of its pages as tiles. Menu search still finds every page. */
+type MenuGroup = { id: string; title: string; desc: string; pages: string[] };
+const MENU_GROUPS: Record<string, MenuGroup[]> = {
+  Masters: [
+    { id: 'org', title: 'Organisation & People', desc: 'Who works where: people, units, departments and the contacts the portal writes to.',
+      pages: ['m:employee', 'm:ou_location', 'm:cost_centre_hod', 'm:department_cost_centre', 'm:stores_contact', 'm:business_line_map'] },
+    { id: 'ap', title: 'AP Bills & Approvals', desc: 'How bills are checked, coded, approved and followed up.',
+      pages: ['m:approval_matrix', 'm:expense_group', 'm:doc_checklist', 'm:recurring_schedule', 'm:advance_requester', 'm:work_owner', 'slas'] },
+    { id: 'tax', title: 'Tax & Compliance', desc: 'Tax and statutory lists the checks use (values confirmed by the tax team).',
+      pages: ['m:ineligible_hsn', 'm:tds_section_map', 'm:supplier_return_flag'] },
+    { id: 'ar', title: 'AR Receipts', desc: 'Everything the AR receipt automation reads from: bank account methods, Oracle activities, rules and people.',
+      pages: ['m:ar_receipt_method', 'm:ar_deduction_code', 'm:ar_activity_map', 'm:ar_approval_limit', 'm:ar_misc_rule', 'm:ar_utr_rule', 'm:ar_sales_person', 'm:ar_sales_rule'] },
+    { id: 'brs', title: 'Bank Reconciliation', desc: 'Bank accounts the portal reads statements for, who works each item type and the Oracle activities of bank charges.',
+      pages: ['brsacct', 'brsown', 'brsact'] },
+    { id: 'exp', title: 'Employee Expenses', desc: 'Travel policy rules and accounts for employee claims.',
+      pages: ['m:exp_grade_map', 'm:exp_limit', 'm:exp_city', 'm:exp_mileage', 'm:exp_type', 'm:exp_special_approver', 'm:exp_gst_account'] },
+    { id: 'set', title: 'Settings', desc: 'Rules the portal runs by. A change applies after a second AP Admin (IT settings: IT Admin) approves it.', pages: ['m:setting'] },
+  ],
+  Administration: [
+    { id: 'users', title: 'Users & Access', desc: 'Logins, roles, changes waiting for a second person and the record of who did what.', pages: ['users', 'approvals', 'audit'] },
+    { id: 'oracle', title: 'Oracle', desc: 'The connection to Oracle EBS and the checks against it.', pages: ['oracle', 'recon', 'apsetup'] },
+    { id: 'tools', title: 'Services & Tools', desc: 'Helper services and one-time tools.', pages: ['preload', 'aisvc', 'testmail'] },
+  ],
+};
+const TILE_DESC: Record<string, string> = {
+  'm:employee': 'HR employee file: codes, units, e-mails, managers', 'm:ou_location': 'Operating units, locations and GSTINs', 'm:cost_centre_hod': 'Head of each department / cost centre',
+  'm:department_cost_centre': 'Cost centres each department may use', 'm:stores_contact': 'Who receives GRN and QC requests', 'm:business_line_map': 'Business line of each product / client',
+  'm:approval_matrix': 'Approvers and GL accounts per bill type', 'm:expense_group': 'Groups of expense lines on non-PO bills', 'm:doc_checklist': 'Supporting documents each bill needs',
+  'm:recurring_schedule': 'Rent, AMC and other regular bills', 'm:advance_requester': 'Who may raise advances', 'm:work_owner': 'Who owns each kind of task', slas: 'Days allowed per task before escalation',
+  'm:ineligible_hsn': 'Codes with no GST input credit', 'm:tds_section_map': 'TDS section codes used on bills', 'm:supplier_return_flag': 'MSME suppliers to treat as non-MSME',
+  'm:ar_receipt_method': 'Oracle receipt method per bank account and unit', 'm:ar_deduction_code': 'Reasons customers deduct (KPI, LD, TDS…)', 'm:ar_activity_map': 'Oracle activity and GL account per reason and unit',
+  'm:ar_approval_limit': 'From Oracle, read-only', 'm:ar_misc_rule': 'Credits that are not customer receipts', 'm:ar_utr_rule': 'How the reference is read from bank text',
+  'm:ar_sales_person': 'Who gets the outstanding statements', 'm:ar_sales_rule': 'Sales person and region of each invoice', brsacct: 'Accounts, file format and channel',
+  brsown: 'Owner per item type T1 – T22', brsact: 'Oracle activity per unit and charge type', 'm:exp_grade_map': 'HR grades to policy levels', 'm:exp_limit': 'Limits per level and expense type',
+  'm:exp_city': 'Cities with the higher limits', 'm:exp_mileage': 'Rate per km by vehicle', 'm:exp_type': 'Claim types and their accounts', 'm:exp_special_approver': 'Approvers for special claim types',
+  'm:exp_gst_account': 'Input GST accounts per unit', 'm:setting': 'All portal settings, grouped by area', users: 'Create users, change access', approvals: 'Changes waiting for a second person',
+  audit: 'Every change, with Verify', oracle: 'Connection, objects and the copy of Oracle data', recon: 'Bills and payments compared with Oracle', apsetup: 'Approvers and limits checked against Oracle',
+  preload: 'Load existing suppliers before go-live', aisvc: 'Invoice reading service status', testmail: 'Mails held on UAT instead of sent',
+};
+const subOf = (id: string): { group: string; g: MenuGroup } | null => {
+  for (const [group, gs] of Object.entries(MENU_GROUPS)) for (const g of gs) if (g.pages.includes(id) || id === `mg:${group}:${g.id}`) return { group, g };
+  return null;
+};
+
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -233,10 +283,24 @@ export function App() {
   if (me.mustChangePassword) return <ChangePassword forced onDone={refresh} />;
 
   const sup = has(me, 'SUPPLIER');
-  const mine = PAGES.filter(p => p.id !== 'testmail' || about?.testMailbox).filter(p => !p.roles.length || has(me, ...p.roles)).map(p => p.id === 'home' && sup ? { ...p, group: 'Supplier' } : p);
+  const mine0 = PAGES.filter(p => p.id !== 'testmail' || about?.testMailbox).filter(p => !p.roles.length || has(me, ...p.roles)).map(p => p.id === 'home' && sup ? { ...p, group: 'Supplier' } : p);
+  // v48l (row 65): a group page for each function group the user has a page in, placed where its first page was
+  const mine: Page[] = []; const done = new Set<string>();
+  for (const p of mine0) {
+    const sg = subOf(p.id);
+    if (sg && !done.has(sg.group)) {   // all groups of this menu, in their fixed order, where its first page was
+      done.add(sg.group);
+      for (const g of MENU_GROUPS[sg.group]) if (g.pages.some(id => mine0.some(x => x.id === id))) mine.push({ id: `mg:${sg.group}:${g.id}`, label: g.title, group: sg.group, roles: [] });
+    }
+    mine.push(p);
+  }
   const cur = mine.find(p => p.id === page) ?? mine[0];
   const q = find.trim().toLowerCase();
-  const listed = q ? mine.filter(p => p.label.toLowerCase().includes(q) || p.group.toLowerCase().includes(q)) : mine;
+  const inGroup = (id: string) => !id.startsWith('mg:') && !!subOf(id);
+  const listed = q ? mine.filter(p => !p.id.startsWith('mg:') && (p.label.toLowerCase().includes(q) || p.group.toLowerCase().includes(q) || (subOf(p.id)?.g.title.toLowerCase().includes(q) ?? false)))
+    : mine.filter(p => !inGroup(p.id));
+  const curSub = subOf(cur.id);
+  const curGroupPage = curSub ? `mg:${curSub.group}:${curSub.g.id}` : null;
   const groups = [...new Set(listed.map(p => p.group))];
   const go = (id: string) => { if (id === 'about') { setAboutOpen(true); return; } if (id !== page && isDirty()) { setLeaveTo(id); return; } location.hash = id; };
   // v46d (Mitesh 30-Nov): signing out clears the screen; the next person starts on Home (an e-mail link still opens its page)
@@ -248,7 +312,8 @@ export function App() {
   };
 
   const counts: Record<string, number> = { approvals: pending, ...vend };
-  const groupCount = (g: string) => mine.filter(p => p.group === g).reduce((n, p) => n + (counts[p.id] ?? 0), 0);
+  for (const [group, gs] of Object.entries(MENU_GROUPS)) for (const g of gs) counts[`mg:${group}:${g.id}`] = g.pages.reduce((n, id) => n + (counts[id] ?? 0), 0);
+  const groupCount = (g: string) => mine.filter(p => p.group === g && !p.id.startsWith('mg:')).reduce((n, p) => n + (counts[p.id] ?? 0), 0);
   const folding = mine.length > 9;                     // roles with up to 9 pages keep every section open (v2.7e)
   // v46g point 5 (Mitesh 01-Dec, Mockup_Menu_Animation.gif): one group open at a time. menu.last: the group the user opened,
   // '' = the user closed them all, null = follow the page's group. Clicking the open group closes it.
@@ -287,7 +352,7 @@ export function App() {
             ? <button className={`grp fold ${g === cur.group ? 'cur' : ''} ${open ? 'open' : ''}`} aria-expanded={open} onClick={() => toggle(g)}>
                 <span className="gico">{ICON[g] ?? '•'}</span>{g}{!open && n > 0 && <span className="tag PENDING" style={{ marginLeft: 'auto' }}>{n}</span>}<span className="chev" aria-hidden><IconChevronRight size={16} stroke={2} /></span></button>
             : <div className="grp"><span className="gico">{ICON[g] ?? '•'}</span>{g}</div>)}
-          {(() => { const items = listed.filter(p => p.group === g).map(p => <button key={p.id} tabIndex={open ? 0 : -1} className={`nav ${p.id === cur.id ? 'on' : ''} ${g ? '' : 'top-item'}`} onClick={() => { go(p.id); if (!pinned) setOpenMenu(false); }}>
+          {(() => { const items = listed.filter(p => p.group === g).map(p => <button key={p.id} tabIndex={open ? 0 : -1} className={`nav ${p.id === cur.id || p.id === curGroupPage ? 'on' : ''} ${g ? '' : 'top-item'}`} onClick={() => { go(p.id); if (!pinned) setOpenMenu(false); }}>
               <span>{!g && <span className="gico">{PICON[p.id] ?? ''}</span>}{p.label}</span>{(counts[p.id] ?? 0) > 0 && <span className="tag PENDING">{counts[p.id]}</span>}</button>);
             // folding groups: the items slide open as tiles under the heading (v46g point 5)
             return g && folding ? <div className={`subs ${open ? 'open' : ''}`} aria-hidden={!open}><div className="subs-in">{items}</div></div> : items; })()}
@@ -298,6 +363,8 @@ export function App() {
       {me.readOnly && <div className="ro-banner" role="note">Auditor access – view and download only. Buttons that change data are refused.</div>}
       <UpdateNote a={about} onClose={() => setAbout(x => x ? { ...x, showNote: false } : x)} />
       <OracleCopyBanner staff={me.userType === 'STAFF'} />
+      {/* v48l (row 65): a page of a function group shows the way back to its group page */}
+      {curSub && !cur.id.startsWith('mg:') && curGroupPage && mine.some(x => x.id === curGroupPage) && <div className="crumb"><button className="btn ghost sm" onClick={() => go(curGroupPage)}>← {curSub.group} › {curSub.g.title}</button></div>}
       {aboutOpen && <AboutModal a={about} onClose={() => setAboutOpen(false)} />}
       {cur.id === 'colours' && <Colours me={me} onChange={setTheme} />}
       {cur.id === 'arrc' && <ArReceipts me={me} />}
@@ -387,6 +454,10 @@ export function App() {
       {cur.id === 'm:doc_checklist' && <DocChecklist key={cur.id} me={me} />}
       {cur.id === 'm:setting' && <SettingsPage key="settings" me={me} />}
       {cur.id === 'slas' && <SettingsPage key="slas" me={me} only="work_sla" />}
+      {cur.id === 'brsact' && <SettingsPage key="brsact" me={me} only="brs_activities" />}
+      {cur.id === 'arsalesinv' && <ArSalesInvoices me={me} />}
+      {cur.id.startsWith('mg:') && curSub && <MenuGroupPage key={cur.id} crumb={curSub.group} title={curSub.g.title} desc={curSub.g.desc} go={go}
+        tiles={curSub.g.pages.map(id => mine.find(x => x.id === id)).filter((x): x is Page => !!x).map(x => ({ id: x.id, label: x.label, desc: TILE_DESC[x.id] }))} />}
       {cur.id.startsWith('m:') && cur.id !== 'm:doc_checklist' && cur.id !== 'm:setting' && <Masters key={cur.id} me={me} entity={cur.id.slice(2)} />}
     </main>
     {/* v48d (4.18 point 2, Mitesh 12-Dec 21:03 "it should have about under My Account"): no version line in the menu; version and build time are in My account › About the portal */}

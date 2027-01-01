@@ -10,7 +10,8 @@ import { hasRole, requireUser } from '../lib/auth.js';
 import { ouName } from '../lib/ou.js';
 import { aiAdviceReader } from '../lib/ar/advice.js';
 import { addAdvice, approve, approveMove, arCfg, arLimits, arLog, checks, confirmCustomer, dailyControl, giveBack, levelOf, ownerDecide, planOf, prepareMove, prefill, savePlan, submit, suggest, type Plan } from '../lib/ar/engine.js';
-import { arOra, makeStatement, realisation, salesRows, SALES_COLS, sendStatement } from '../lib/ar/jobs.js';
+import { arOra, makeStatement, outstandingBySales, realisation, salesRows, SALES_COLS, sendStatement } from '../lib/ar/jobs.js';
+import { applyLoad, parseRules, resolvePersons, RULE_COLS } from '../lib/ar/salesRules.js';
 import { alertCfg, alertFromFile, confirmCredit, creditReturned, itemFromAlert } from '../lib/ar/alerts.js';
 
 const VIEW = ['AR_TEAM', 'AR_APPROVER', 'AR_HEAD', 'CFO', 'AVP_FINANCE', 'AP_MANAGER'];
@@ -298,6 +299,88 @@ export default async function arRoutes(app: FastifyInstance) {
     if (!r.rowCount) return reply.code(400).send({ error: 'Nothing waiting' });
     await audit(pool, { actorId: me(req), action: 'AR_MOVE_RETURNED', entity: 'ar_move', entityKey: String((req.params as any).id), newValue: { note }, ip: req.ip });
     return { ok: true };
+  });
+
+  // ------------------------------------------------------------------ v48l (tracker row 64): sales person of each outstanding invoice
+  // by the AR sales person rules; invoices no rule covers or whose rules disagree are confirmed by the AR preparer
+  app.get('/api/ar/sales-invoices', { preHandler: requireUser(...VIEW) }, async (_req, reply) => {
+    const ora = await arOra(); if (!ora) return reply.code(400).send({ error: 'Oracle is not connected' });
+    try {
+      const d = await outstandingBySales(pool, ora);
+      const people = new Map((await pool.query(`SELECT id, salesrep FROM ar_sales_person`)).rows.map(r => [Number(r.id), String(r.salesrep)]));
+      const nm = (ids: number[]) => ids.map(i => people.get(i) ?? `#${i}`).join(' / ');
+      const seen = new Set<number>();
+      const rows = d.rows.filter(r => !seen.has(r.customerTrxId) && seen.add(r.customerTrxId)).map(r => { const a = d.by.get(r.customerTrxId);
+        return { customerTrxId: r.customerTrxId, orgId: r.orgId, unit: ouName(r.orgId), trxNumber: r.trxNumber, trxDate: r.trxDate, customerName: r.customerName, location: r.location,
+          item: r.itemDescription, balance: r.balance, currency: r.currency, status: a?.status ?? 'NO_RULE', salesPersons: a ? nm(a.salesPersonIds) : '', noStatement: !!a?.noStatement,
+          region: a?.region ?? null, ruleId: a?.ruleId ?? null,
+          candidates: (a?.candidates ?? []).slice(0, 6).map(c => ({ ...c, salesPersons: nm(c.salesPersonIds) })) }; });
+      const count = (k: string) => rows.filter(r => r.status === k).length;
+      return { rows, counts: { RULE: count('RULE'), CONFIRMED: count('CONFIRMED'), TO_CONFIRM: count('TO_CONFIRM'), NO_RULE: count('NO_RULE') } };
+    } catch (e) { return bad(reply, e); }
+  });
+  app.post('/api/ar/sales-invoices/:id/confirm', { preHandler: requireUser(...PREP, ...APPR) }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const b = z.object({ salesPersonIds: z.array(z.coerce.number().int()).max(2).default([]), noStatement: z.boolean().default(false), region: z.string().trim().max(60).nullish(),
+      ruleId: z.coerce.number().int().nullish(), orgId: z.coerce.number().int().nullish(), trxNumber: z.string().max(40).nullish(), note: z.string().trim().min(3).max(300) }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: 'Pick the sales person(s) – or No statement – and say why (3+ characters)' });
+    if (!b.data.noStatement && !b.data.salesPersonIds.length) return reply.code(400).send({ error: 'Pick one or two sales persons, or No statement' });
+    if (b.data.salesPersonIds.length && (await pool.query(`SELECT count(*)::int AS n FROM ar_sales_person WHERE status='ACTIVE' AND id = ANY($1::bigint[])`, [b.data.salesPersonIds])).rows[0].n !== b.data.salesPersonIds.length)
+      return reply.code(400).send({ error: 'A sales person picked is not active in Masters › AR Sales Persons' });
+    const old = (await pool.query(`SELECT * FROM ar_invoice_sales WHERE customer_trx_id=$1`, [id])).rows[0] ?? null;
+    await pool.query(`INSERT INTO ar_invoice_sales(customer_trx_id, org_id, trx_number, sales_person_ids, no_statement, region, rule_id, confirmed_by, confirmed_at, note)
+                      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9)
+                      ON CONFLICT (customer_trx_id) DO UPDATE SET sales_person_ids=$4, no_statement=$5, region=$6, rule_id=$7, confirmed_by=$8, confirmed_at=now(), note=$9`,
+      [id, b.data.orgId ?? null, b.data.trxNumber ?? null, b.data.noStatement ? [] : b.data.salesPersonIds, b.data.noStatement, b.data.region ?? null, b.data.ruleId ?? null, me(req), b.data.note]);
+    await audit(pool, { actorId: me(req), action: 'AR_INVOICE_SALES_CONFIRMED', entity: 'ar_invoice_sales', entityKey: String(id), oldValue: old, newValue: b.data, ip: req.ip });
+    return { ok: true };
+  });
+  app.post('/api/ar/sales-invoices/:id/clear', { preHandler: requireUser(...PREP, ...APPR) }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    const old = (await pool.query(`DELETE FROM ar_invoice_sales WHERE customer_trx_id=$1 RETURNING *`, [id])).rows[0];
+    if (!old) return reply.code(404).send({ error: 'Not confirmed by hand' });
+    await audit(pool, { actorId: me(req), action: 'AR_INVOICE_SALES_CLEARED', entity: 'ar_invoice_sales', entityKey: String(id), oldValue: old, ip: req.ip });
+    return { ok: true };
+  });
+  // Excel load of the rules (template DK_AP_AR_Sales_Person_Rules_First_Load_v1.0.xlsx): read, report, wait for a second AR approver / AR Head
+  app.get('/api/ar/sales-rules/template-columns', { preHandler: requireUser(...VIEW) }, async () => ({ columns: RULE_COLS }));
+  app.get('/api/ar/sales-rules/loads', { preHandler: requireUser(...VIEW) }, async () => (await pool.query(`SELECT l.id, l.file_name, l.status, l.uploaded_at, l.decided_at, l.note, l.report,
+      jsonb_array_length(l.rows) AS rules, u.full_name AS uploaded_by_name, d.full_name AS decided_by_name, l.uploaded_by
+      FROM ar_sales_rule_load l LEFT JOIN app_user u ON u.id=l.uploaded_by LEFT JOIN app_user d ON d.id=l.decided_by ORDER BY l.id DESC LIMIT 50`)).rows
+    .map(r => ({ ...r, id: Number(r.id), uploaded_by: Number(r.uploaded_by) })));
+  app.get('/api/ar/sales-rules/loads/:id', { preHandler: requireUser(...VIEW) }, async (req, reply) => {
+    const l = (await pool.query(`SELECT * FROM ar_sales_rule_load WHERE id=$1`, [Number((req.params as any).id)])).rows[0];
+    return l ? { ...l, id: Number(l.id) } : reply.code(404).send({ error: 'Not found' });
+  });
+  app.post('/api/ar/sales-rules/upload', { preHandler: requireUser(...PREP, ...APPR), bodyLimit: 10 * 1024 * 1024 }, async (req, reply) => {
+    const b = z.object({ fileName: z.string().max(200), base64: z.string().min(10) }).safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: 'Pick the Excel file of the rules' });
+    if ((await pool.query(`SELECT 1 FROM ar_sales_rule_load WHERE status='PENDING'`)).rowCount) return reply.code(409).send({ error: 'A rules load is already waiting for approval: approve or reject it first' });
+    const { rows, problems } = await parseRules(Buffer.from(b.data.base64, 'base64'));
+    if (!rows.length) return reply.code(400).send({ error: problems.join('; ') || 'No rule found in the file' });
+    const { report } = await resolvePersons(pool, rows);
+    const id = Number((await pool.query(`INSERT INTO ar_sales_rule_load(file_name, rows, report, uploaded_by) VALUES ($1,$2,$3,$4) RETURNING id`,
+      [b.data.fileName, JSON.stringify(rows), JSON.stringify([...problems, ...report]), me(req)])).rows[0].id);
+    await audit(pool, { actorId: me(req), action: 'AR_SALES_RULES_UPLOADED', entity: 'ar_sales_rule_load', entityKey: String(id), newValue: { fileName: b.data.fileName, rules: rows.length, problems: problems.length + report.length }, ip: req.ip });
+    return { id, rules: rows.length, report: [...problems, ...report] };
+  });
+  app.post('/api/ar/sales-rules/loads/:id/:what', { preHandler: requireUser(...APPR) }, async (req, reply) => {
+    const { id, what } = req.params as { id: string; what: string };
+    if (!['approve', 'reject'].includes(what)) return reply.code(404).send({ error: 'Not found' });
+    const note = String((req.body as any)?.note ?? '').trim();
+    const l = (await pool.query(`SELECT * FROM ar_sales_rule_load WHERE id=$1`, [Number(id)])).rows[0];
+    if (!l || l.status !== 'PENDING') return reply.code(400).send({ error: 'This load is not waiting for approval' });
+    if (Number(l.uploaded_by) === me(req)) return reply.code(403).send({ error: 'The person who uploaded the rules never approves them' });
+    if (what === 'reject' && note.length < 3) return reply.code(400).send({ error: 'Say why it is rejected' });
+    try {
+      const out = await tx(async c => {
+        const r = what === 'approve' ? await applyLoad(c, { rows: l.rows }) : null;
+        await c.query(`UPDATE ar_sales_rule_load SET status=$2, decided_by=$3, decided_at=now(), note=$4 WHERE id=$1`, [Number(id), what === 'approve' ? 'APPROVED' : 'REJECTED', me(req), note || null]);
+        return r;
+      });
+      await audit(pool, { actorId: me(req), action: `AR_SALES_RULES_${what === 'approve' ? 'APPROVED' : 'REJECTED'}`, entity: 'ar_sales_rule_load', entityKey: id, newValue: { note, ...(out ?? {}) }, ip: req.ip });
+      return { ok: true, ...(out ?? {}) };
+    } catch (e) { return bad(reply, e); }
   });
 
   // ------------------------------------------------------------------ reports: daily control, realisation (G14), statements (G15)

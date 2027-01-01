@@ -19,6 +19,7 @@ function sodOf(held: string[], asked: string[]): string[] {
   // v48a point 11 (Decision Log 4.05 / 4.06, Mitesh "warn"): pairs that are allowed but shown in red for the second Admin
   for (const [a, b, why] of SOD_WARN) if (all.has(a) && all.has(b))
     out.push(`Warning – ${a} with ${b}${[a, b].some(x => asked.includes(x)) ? ' (asked now)' : ''}: ${why}`);
+  if (BRS_BOTH(all)) out.push(`BRS_PREPARER with BRS_REVIEWER${['BRS_PREPARER', 'BRS_REVIEWER'].some(x => asked.includes(x)) ? ' (asked now)' : ''}: not allowed – reject one of them`);
   // v47 (ITGC A8): the Auditor holds no other role
   if (all.has('AUDITOR') && all.size > 1) out.push(`AUDITOR with ${[...all].filter(r => r !== 'AUDITOR').join(', ')}: the Auditor holds no other role – reject one of them`);
   return out;
@@ -42,6 +43,9 @@ const SOD_WARN: [string, string, string][] = [
   ['AR_TEAM', 'AR_APPROVER', 'the same person could prepare a customer receipt and approve receipts (the portal still stops it on each receipt)'],
   ['AR_TEAM', 'AR_HEAD', 'the same person could prepare a customer receipt and approve receipts above the limit (the portal still stops it on each receipt)'],
 ];
+// v48l (tracker row 63, Mitesh 31-Dec 16:52 "finalized"): the BRS Preparer never also reviews - one person cannot hold both
+const BRS_BOTH = (set: Set<string>) => set.has('BRS_PREPARER') && set.has('BRS_REVIEWER');
+const BRS_BOTH_MSG = 'BRS Preparer and BRS Reviewer cannot be held by one person (the preparer never reviews the monthly BRS)';
 const ADMIN_CONFLICTS = () => config.adminWithFinance ? ['APPROVER', 'MASTER_DATA'] : ['AP_FINANCE', 'APPROVER', 'MASTER_DATA'];
 
 async function activeRoles(db: Q, userId: number): Promise<string[]> {
@@ -109,6 +113,7 @@ export default async function userRoutes(app: FastifyInstance) {
     const set = new Set(roles.map(r => r.role));
     if (set.has('ADMIN') && [...set].some(x => ADMIN_CONFLICTS().includes(x)))
       return reply.code(400).send({ error: config.adminWithFinance ? 'Admin cannot be combined with Approver or Master Data' : 'Admin cannot be combined with AP Finance, Approver or Master Data' });
+    if (BRS_BOTH(set)) return reply.code(400).send({ error: BRS_BOTH_MSG });
     if (set.size !== roles.length) return reply.code(400).send({ error: 'Each role once (pick several OUs inside the role)' });
     const id = await tx(async c => {
       const r = await c.query(
@@ -231,6 +236,7 @@ export default async function userRoutes(app: FastifyInstance) {
     if ((p.data.role === 'ADMIN' && have.some(r => ADMIN_CONFLICTS().includes(r))) ||
         (ADMIN_CONFLICTS().includes(p.data.role) && have.includes('ADMIN')))
       return reply.code(400).send({ error: config.adminWithFinance ? 'Admin cannot be combined with Approver or Master Data' : 'Admin cannot be combined with AP Finance, Approver or Master Data' });
+    if (BRS_BOTH(new Set([...have, p.data.role]))) return reply.code(400).send({ error: BRS_BOTH_MSG });
     const ids = await tx(async c => {
       const out: number[] = [];
       const rid = Number((await c.query(`INSERT INTO access_request(app_user_id, kind, reason, requested_by) VALUES ($1,'CHANGE',$2,$3) RETURNING id`, [id, p.data.reason, req.user!.id])).rows[0].id);
@@ -280,6 +286,7 @@ export default async function userRoutes(app: FastifyInstance) {
         const have = (await pool.query(`SELECT role_code FROM role_grant WHERE app_user_id=$1 AND status='ACTIVE'`, [g.app_user_id])).rows.map(r => r.role_code as string);
         if ((g.role_code === 'ADMIN' && have.some(r => ADMIN_CONFLICTS().includes(r))) || (ADMIN_CONFLICTS().includes(g.role_code) && have.includes('ADMIN')))
           return reply.code(400).send({ error: `Segregation of duties: ${g.role_code} cannot be held together with ${g.role_code === 'ADMIN' ? have.filter(r => ADMIN_CONFLICTS().includes(r)).join(', ') : 'ADMIN'}` });
+        if (BRS_BOTH(new Set([...have, g.role_code]))) return reply.code(400).send({ error: `Segregation of duties: ${BRS_BOTH_MSG}` });
         const vu = (await pool.query('SELECT valid_until FROM app_user WHERE id=$1', [g.app_user_id])).rows[0]?.valid_until;
         const aud = auditorProblem(new Set([...have, g.role_code]), vu);
         if (aud) return reply.code(400).send({ error: aud });
@@ -333,6 +340,7 @@ export default async function userRoutes(app: FastifyInstance) {
     const after = new Set([...keep.map(g => g.role), ...add.map(a => a.role)]);
     if (after.has('ADMIN') && [...after].some(x => ADMIN_CONFLICTS().includes(x)))
       return reply.code(400).send({ error: config.adminWithFinance ? 'Admin cannot be combined with Approver or Master Data' : 'Admin cannot be combined with AP Finance, Approver or Master Data' });
+    if (BRS_BOTH(after)) return reply.code(400).send({ error: BRS_BOTH_MSG });
     const aud = auditorProblem(after, d.validUntil || null);
     if (aud) return reply.code(400).send({ error: aud });
     const out = await tx(async c => {

@@ -9,7 +9,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { api, has, type Me, ouName, showIds, todayIst, daysFromToday } from '../api';
 import { V47BillCards } from './V47';
 import { CustomsCard } from './Customs';
-import { type Check, CheckTable, Field, HistoryCard, Pill, RefreshButton, SearchPanel, Select, fileToUpload, fmtD, pillKind, worst } from '../components/Ui';
+import { type Check, CheckTable, ConfirmAction, Field, HistoryCard, Pill, RefreshButton, SearchPanel, Select, fileToUpload, fmtD, pillKind, worst } from '../components/Ui';
 import { Combo, Lov, loadLov } from '../components/Lov';
 import { BillFacts, DocsCard, LateGstCard, LdOnBill, PaymentsCard, QueriesCard, TdsCard } from './NonPO';
 import { PoAccounting, PoMatchTab, PoOracleCard } from './Po';
@@ -166,7 +166,7 @@ export function ReadingPanel({ r, onClose }: { r: any; onClose: () => void }) {
   </div>;
 }
 /** via (v42 Indexer): the same page, filled for the supplier the indexer linked; endpoints under /api/indexer/items/:id. */
-export function SubmitInvoice({ edit, done, preset, onDiscard, onBack, via, saved, itemSaved, initVerified }: { edit?: any; done?: (id: number, ref?: string) => void; preset?: Up; onDiscard?: () => void; onBack?: () => void; via?: string;
+export function SubmitInvoice({ edit, done, preset, onDiscard, onBack, onCancel, via, saved, itemSaved, initVerified }: { edit?: any; done?: (id: number, ref?: string) => void; preset?: Up; onDiscard?: () => void; onBack?: () => void; onCancel?: () => void; via?: string;
   saved?: { id: number; d: any }; itemSaved?: { data: any; by: string | null; at: string } | null; initVerified?: Record<string, string> }) {
   const [setup, setSetup] = useState<any>(null);
   const [d, setD] = useState<any>(() => edit ? { ...edit, invoiceDate: edit.invoiceDate?.slice(0, 10), origInvoiceDate: edit.origInvoiceDate?.slice(0, 10) ?? '',
@@ -468,7 +468,15 @@ export function SubmitInvoice({ edit, done, preset, onDiscard, onBack, via, save
               : msg?.t === 'err' ? <span className="bad-text"><b>Not submitted:</b> {msg.s}</span>
               : <span className="hint">{warnList.length ? <>{warnList.length} warning{warnList.length > 1 ? 's' : ''} go with the invoice · <button className="linkbtn" onClick={() => setShowAll(true)}>show</button></> : null}</span>}
           <span className="hint" style={{ display: 'none' }}>{poRev ? 'PO is currently under revision and approval. Save your invoice now; you can submit it once the updated PO is confirmed (we will e-mail you).' : grnOnly ? 'A line has no GRN yet: save it as a draft. The portal e-mails you when the GRN is created.' : fails ? 'Fix the failed checks to submit.' : 'Warnings go with the invoice to Dorf Ketal Finance.'}</span>
-          <span className="prow" style={{ gap: 8 }}><button className="btn ghost" disabled={busy} onClick={() => { setD(init0.current); setFile(preset ?? null); setSupp([]); setConfirmed([]); setMsg(null); dr.setId(null); }}>Cancel</button>
+          <span className="prow" style={{ gap: 8 }}>{(() => {
+            // v48l (tracker row 64, Mitesh 31-Dec 20:23 "ok"): Cancel goes back like ← Back; it asks first only when something was changed
+            const reset = () => { setD(init0.current); setFile(preset ?? null); setSupp([]); setConfirmed([]); setMsg(null); dr.setId(null); };
+            const leave = onCancel ?? onBack;
+            if (!leave) return <button className="btn ghost" disabled={busy} onClick={reset}>Cancel</button>;
+            const changed = JSON.stringify(d) !== JSON.stringify(init0.current) || supp.length > 0 || (file?.fileName ?? null) !== (preset?.fileName ?? null);
+            return changed ? <ConfirmAction label="Cancel" question="Leave without saving what you changed?" yesLabel="Leave" disabled={busy} onConfirm={() => { reset(); leave(); }} />
+              : <button className="btn ghost" disabled={busy} onClick={leave}>Cancel</button>;
+          })()}
           {via && !edit && <button className="btn ghost" disabled={busy} onClick={saveItem}>Save</button>}
           {!via && !edit && !poMode && <button className="btn ghost" disabled={busy} onClick={() => dr.save(`${d.invoiceNum || 'No invoice number yet'}${file ? ` · ${file.fileName}` : ''}`, { d, file: file?.fileName ?? null },
             file ? (file.readingId ? { readingId: file.readingId } : { file: { fileName: file.fileName, mime: file.mime, base64: file.base64 } }) : undefined)}>Save</button>}
