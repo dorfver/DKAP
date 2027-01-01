@@ -42,24 +42,53 @@ jobs:
 
       # v48c: whole stack - the database step (migrate) runs first and the app starts only if it succeeded;
       # containers no longer in the compose file are removed
+      # v48l (01-Jan-2027): up leaves the customs reader "Running" on its old image when only its image was rebuilt,
+      # so the reader is recreated here when its running image is not the one named dkap-customs-reader:r1
       - name: Deploy application
         run: |
           docker compose -f /opt/dkap/deploy/docker-compose.yml up -d --remove-orphans
           docker compose -f /opt/dkap/deploy/docker-compose.yml logs --tail 3 migrate
+          want=$(docker image inspect -f '{{.Id}}' dkap-customs-reader:r1)
+          have=$(docker inspect -f '{{.Image}}' deploy-customs-reader-1 2>/dev/null || echo none)
+          if [ "$want" != "$have" ]; then
+            echo "customs-reader on an old image - recreating"
+            docker compose -f /opt/dkap/deploy/docker-compose.yml up -d --no-deps --force-recreate customs-reader
+          else
+            echo "customs-reader already on dkap-customs-reader:r1"
+          fi
+          docker compose -f /opt/dkap/deploy/docker-compose.yml ps
 
       # v48c: /api/health must answer "ok":true (/health always answers 200 with the login page)
+      # v48l: the customs reader must be healthy too (its health check needs up to about 40 s after a recreate)
       - name: Health check
         run: |
           for i in {1..24}; do
             if curl -fsS http://127.0.0.1:8080/api/health | grep -q '"ok":true'; then
-              echo "Portal healthy - deployment successful!"
-              exit 0
+              echo "Portal healthy"
+              break
+            fi
+            if [ "$i" -eq 24 ]; then
+              echo "Deployment health check failed!"
+              docker compose -f /opt/dkap/deploy/docker-compose.yml ps
+              docker compose -f /opt/dkap/deploy/docker-compose.yml logs --tail 50 app migrate
+              exit 1
             fi
             echo "Waiting for application..."
             sleep 5
           done
 
-          echo "Deployment health check failed!"
+          for i in {1..12}; do
+            state=$(docker inspect -f '{{.State.Health.Status}}' deploy-customs-reader-1 2>/dev/null || echo missing)
+            if [ "$state" = "healthy" ]; then
+              echo "Customs reader healthy - deployment successful!"
+              docker compose -f /opt/dkap/deploy/docker-compose.yml ps
+              exit 0
+            fi
+            echo "Waiting for customs reader ($state)..."
+            sleep 5
+          done
+
+          echo "Customs reader not healthy!"
           docker compose -f /opt/dkap/deploy/docker-compose.yml ps
-          docker compose -f /opt/dkap/deploy/docker-compose.yml logs --tail 50 app migrate
+          docker compose -f /opt/dkap/deploy/docker-compose.yml logs --tail 30 customs-reader
           exit 1
